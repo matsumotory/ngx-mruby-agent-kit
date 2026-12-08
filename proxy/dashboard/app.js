@@ -12,18 +12,12 @@ function n(x) { return num.format(x || 0); }
 function count(x, one, many) { return `${n(x)} ${x === 1 ? one : many}`; }
 function when(seconds) { return seconds ? clock.format(new Date(seconds * 1000)) : "-"; }
 
-// What an error status of a provider means, and what to do about it.
-function upstreamAdvice(status) {
-  if (status === 401 || status === 403) return "The provider refused the API key: check the key in the agent's environment";
-  if (status === 429) return "The provider's rate limit for this key: the agent waits and retries";
-  if (status === 529 || status === 503) return "The provider is overloaded: the agent retries; if it goes on, check the provider's status page";
-  if (status >= 500) return "An error of the provider or of the connection to it: the agent retries; if it goes on, check the provider's status page";
-  return "The provider refused the request: the agent shows the provider's message";
-}
+// The short form of a session id: the first 8 characters of a UUID, or the
+// whole id of a fallback group.
+function shortId(id) { return /^[0-9a-f]{8}-/i.test(id) ? id.slice(0, 8) : id; }
 
-function keyVariable(provider) {
-  return provider === "openai" ? "OPENAI_API_KEY (and start Codex with --profile agent-kit)" : "ANTHROPIC_API_KEY";
-}
+// A piece of text; alert marks it as needing action.
+function part(text, alert) { return { text, alert: !!alert }; }
 
 function el(tag, text, className) {
   const e = document.createElement(tag);
@@ -32,55 +26,96 @@ function el(tag, text, className) {
   return e;
 }
 
-function budgetText(s, limit) {
-  if (!limit) return "not set";
-  let t = `${n(s.budget_used)} of ${n(limit)}`;
-  if (s.stopped_by === "session") t += `, stopped ${when(s.stopped_at)}`;
-  return t;
+// An element whose pieces are joined by sep, with red only on the pieces
+// that need action.
+function pieces(tag, list, sep) {
+  const e = el(tag);
+  list.forEach((p, i) => {
+    if (i) e.append(sep);
+    e.append(p.alert ? el("span", p.text, "alert") : p.text);
+  });
+  return e;
 }
 
-function errorsText(s) {
-  if (!s.upstream_errors) return "none";
-  return `${n(s.upstream_errors)}, last ${s.error_status} at ${when(s.error_at)}`;
-}
-
-function requestsText(s) {
-  const parts = [`${n(s.forwarded)} forwarded`];
-  if (s.refused_budget) parts.push(`${n(s.refused_budget)} stopped by a budget`);
-  if (s.refused_credential) parts.push(`${n(s.refused_credential)} refused, no API key`);
-  if (s.refused_request) parts.push(`${n(s.refused_request)} refused, not supported`);
-  return `${n(s.requests)}: ${parts.join(", ")}`;
-}
-
-function kindsText(s) {
-  return `${n(s.input_tokens)} input, ${n(s.output_tokens)} output, ${n(s.cache_read_tokens)} cache read, ` +
-    `${n(s.cache_write_tokens)} cache write`;
+// The short id, which opens to the full id.
+function idDisclosure(id) {
+  if (shortId(id) === id) return el("span", id, "id");
+  const d = el("details");
+  d.append(el("summary", shortId(id), "id"), el("span", id, "id"));
+  return d;
 }
 
 function sourceText(s) {
   return s.forwarded ? `${s.provider}, ${s.model || "model not reported"}` : `${s.provider}, no request reached the provider`;
 }
 
+const STATUS_WORDS = { 400: "bad request", 401: "key refused", 403: "not allowed", 404: "not found",
+  429: "rate limit", 500: "server error", 502: "bad gateway", 503: "unavailable", 504: "timeout", 529: "overloaded" };
+
+function statusList(s) {
+  return Object.keys(s.errors_by_status || {}).sort().map((k) => `${k} ×${s.errors_by_status[k]}`).join(", ");
+}
+
+function statusWords(s) {
+  return Object.keys(s.errors_by_status || {}).sort()
+    .map((k) => `${k}${STATUS_WORDS[k] ? ` (${STATUS_WORDS[k]})` : ""} ×${s.errors_by_status[k]}`).join(", ");
+}
+
+// What the agent or the user can do about the statuses that the provider sent.
+function upstreamAdvice(s) {
+  const codes = Object.keys(s.errors_by_status || {}).map(Number);
+  if (codes.some((c) => c === 401 || c === 403)) return "Check the API key in the agent's environment.";
+  if (codes.every((c) => c === 429)) return "The provider limited the rate of this key; the agent may wait and retry.";
+  if (codes.every((c) => c >= 500)) return "The agent may retry; if the errors go on, check the provider's status page.";
+  return "The agent shows the provider's message.";
+}
+
+function keyVariable(provider) {
+  return provider === "openai" ? "OPENAI_API_KEY and start Codex with --profile agent-kit" : "ANTHROPIC_API_KEY";
+}
+
+function refusedText(x) { return `${count(x, "request", "requests")} refused because no API key was set`; }
+function stoppedText(x) { return `${count(x, "request", "requests")} stopped by a budget`; }
+
+function requestsParts(s) {
+  const list = [part(`${n(s.requests)}: ${n(s.forwarded)} forwarded`)];
+  if (s.refused_budget) list.push(part(stoppedText(s.refused_budget), true));
+  if (s.refused_credential) list.push(part(refusedText(s.refused_credential), true));
+  if (s.refused_request) list.push(part(`${n(s.refused_request)} refused as not supported`));
+  return list;
+}
+
+function budgetParts(s, limit) {
+  if (!limit) return [part("not set")];
+  if (s.stopped_by === "session") return [part(`stopped ${when(s.stopped_at)}`, true), part(`limit ${n(limit)}`)];
+  return [part(`${n(Math.max(limit - s.budget_used, 0))} left of ${n(limit)}`)];
+}
+
+function errorParts(s) {
+  if (!s.upstream_errors) return [part("none")];
+  return [part(statusList(s), true), part(`last ${when(s.error_at)}`)];
+}
+
 // One item per thing that stops or fails the agent, with what to do next.
-function attention(summary) {
+function attention(summary, sessions) {
   const items = [];
   const b = summary.budgets;
   if (b.day_tokens && b.day_used >= b.day_tokens) {
-    items.push(`Every session is stopped by the day budget: ${n(b.day_used)} of ${n(b.day_tokens)} tokens today. ` +
-      `It starts again at ${when(b.day_resets_at)}; to go on now, raise AGENT_KIT_BUDGET_DAY_TOKENS in kit.env and run agent-kit-start.`);
+    items.push([null, `The day budget stopped every session: ${n(b.day_used)} of ${n(b.day_tokens)} tokens used. ` +
+      `It starts again at ${when(b.day_resets_at)}; to go on now, raise AGENT_KIT_BUDGET_DAY_TOKENS in kit.env and run agent-kit-start.`]);
   }
-  for (const s of summary.sessions) {
+  for (const s of sessions) {
     if (s.stopped_by === "session") {
-      items.push([s.id, ` was stopped by its session budget at ${when(s.stopped_at)} (${n(s.budget_used)} of ${n(b.session_tokens)} tokens; ` +
-        `${count(s.refused_budget, "request", "requests")} refused since). Start a new session, or raise AGENT_KIT_BUDGET_SESSION_TOKENS in kit.env and run agent-kit-start.`]);
+      items.push([s, `was stopped by its session budget at ${when(s.stopped_at)}: ${n(s.budget_used)} tokens used of ` +
+        `${n(b.session_tokens)}; ${stoppedText(s.refused_budget)} since. Start a new session, or raise ` +
+        "AGENT_KIT_BUDGET_SESSION_TOKENS in kit.env and run agent-kit-start."]);
     }
     if (s.upstream_errors) {
-      items.push([s.id, `: ${s.provider} answered ${s.error_status} at ${when(s.error_at)} (${count(s.upstream_errors, "error", "errors")}). ` +
-        `${upstreamAdvice(s.error_status)}.`]);
+      items.push([s, `got errors from ${s.provider}: ${statusWords(s)}, the last at ${when(s.error_at)}. ${upstreamAdvice(s)}`]);
     }
     if (s.refused_credential) {
-      items.push([s.id, `: ${count(s.refused_credential, "request", "requests")} refused for want of an API key of ${s.provider} ` +
-        `(no key, or a subscription sign-in, which the proxy never relays). Set ${keyVariable(s.provider)} and start a new session.`]);
+      items.push([s, `had ${refusedText(s.refused_credential)}: the request carried no ${s.provider} key, or a subscription ` +
+        `sign-in, which the proxy never relays. Set ${keyVariable(s.provider)}, then start a new session.`]);
     }
   }
   return items;
@@ -89,13 +124,10 @@ function attention(summary) {
 function renderAttention(items) {
   const list = document.getElementById("attention-list");
   list.replaceChildren();
-  for (const item of items) {
+  for (const [s, text] of items) {
     const li = el("li");
-    if (Array.isArray(item)) {
-      li.append("Session ", el("span", item[0], "id"), item[1]);
-    } else {
-      li.textContent = item;
-    }
+    if (s) li.append("Session ", el("span", shortId(s.id), "id"), ` (${sourceText(s)}) `, text);
+    else li.textContent = text;
     list.appendChild(li);
   }
   document.getElementById("attention").hidden = items.length === 0;
@@ -104,18 +136,20 @@ function renderAttention(items) {
 function renderDay(summary) {
   const d = summary.day;
   const b = summary.budgets;
-  document.getElementById("today-h").textContent = `Today (${d.date}, UTC)`;
-  const parts = [
-    `${n(d.total_tokens)} tokens in ${n(d.requests)} requests: ${n(d.forwarded)} forwarded, ` +
-      `${n(d.refused_budget)} stopped by a budget, ${n(d.refused_credential)} refused for want of an API key; ` +
-      `the providers answered ${n(d.upstream_errors)} with an error.`,
-  ];
+  document.getElementById("today-h").textContent = `Today, ${when(b.day_starts_at)} to ${when(b.day_resets_at)}`;
+  const p = document.getElementById("day");
+  p.replaceChildren(`${n(d.total_tokens)} tokens in ${n(d.requests)} requests: ${n(d.forwarded)} forwarded`);
+  if (d.refused_budget) p.append(", ", el("span", stoppedText(d.refused_budget), "alert"));
+  if (d.refused_credential) p.append(", ", el("span", refusedText(d.refused_credential), "alert"));
+  p.append("; ");
+  if (d.upstream_errors) p.append("the providers answered ", el("span", count(d.upstream_errors, "request", "requests"), "alert"), " with an error. ");
+  else p.append("no error from the providers. ");
   if (b.day_tokens) {
-    parts.push(`Day budget: ${n(b.day_used)} of ${n(b.day_tokens)} tokens; it starts again at ${when(b.day_resets_at)}.`);
+    const left = Math.max(b.day_tokens - b.day_used, 0);
+    p.append("Day budget: ", el("span", `${n(left)} left of ${n(b.day_tokens)}`, left === 0 ? "alert" : ""), " tokens.");
   } else {
-    parts.push("No day budget is set.");
+    p.append("No day budget is set.");
   }
-  document.getElementById("day").textContent = parts.join(" ");
 }
 
 function renderTable(sessions, limit) {
@@ -124,22 +158,16 @@ function renderTable(sessions, limit) {
   for (const s of sessions) {
     const tr = el("tr");
     const first = el("td");
-    first.append(el("div", s.id, "id"), el("div", sourceText(s), "muted"));
+    first.append(idDisclosure(s.id), el("div", sourceText(s), "muted"));
+    const cell = (list) => { const td = pieces("td", list, ", "); return td; };
     tr.append(
       first, el("td", n(s.total_tokens), "num"),
-      el("td", budgetText(s, limit), s.stopped_by === "session" ? "alert" : ""),
-      el("td", errorsText(s), s.upstream_errors ? "alert" : ""),
-      el("td", requestsText(s)), el("td", kindsText(s)), el("td", when(s.last)),
+      el("td", n(s.input_tokens), "num"), el("td", n(s.output_tokens), "num"),
+      el("td", n(s.cache_read_tokens), "num"), el("td", n(s.cache_write_tokens), "num"),
+      cell(budgetParts(s, limit)), cell(requestsParts(s)), cell(errorParts(s)), el("td", when(s.last)),
     );
     rows.appendChild(tr);
   }
-}
-
-function briefText(s, limit) {
-  const parts = [`${n(s.total_tokens)} tokens`];
-  if (limit) parts.push(s.stopped_by === "session" ? `stopped by its budget ${when(s.stopped_at)}` : `budget ${n(s.budget_used)} of ${n(limit)}`);
-  parts.push(s.upstream_errors ? `${count(s.upstream_errors, "error", "errors")}, last ${s.error_status}` : "no errors");
-  return parts.join(" · ");
 }
 
 // Narrow screens: one line per session first, then the counters of each.
@@ -149,21 +177,27 @@ function renderCards(sessions, limit) {
   brief.replaceChildren();
   cards.replaceChildren();
   for (const s of sessions) {
-    const alert = s.stopped_by === "session" || s.upstream_errors;
+    const line = [part(`${n(s.total_tokens)} tokens`)];
+    if (limit) line.push(...(s.stopped_by === "session" ? [part(`budget: stopped ${when(s.stopped_at)}`, true)]
+      : [part(`budget ${n(Math.max(limit - s.budget_used, 0))} left`)]));
+    if (s.refused_credential) line.push(part(refusedText(s.refused_credential), true));
+    if (s.upstream_errors) line.push(part(`errors ${statusList(s)}`, true));
     const item = el("li");
-    item.append(el("p", s.id, "id"), el("p", briefText(s, limit), alert ? "alert" : ""));
+    const head = el("p");
+    head.append(el("span", shortId(s.id), "id"), el("span", ` · ${sourceText(s)}`, "muted"));
+    item.append(head, pieces("p", line, " · "));
     brief.appendChild(item);
 
     const li = el("li");
-    li.append(el("p", s.id, "id"), el("p", sourceText(s), "muted"));
+    li.append(idDisclosure(s.id), el("p", sourceText(s), "muted"));
     const dl = el("dl");
-    const details = [
-      ["Requests", requestsText(s)],
-      ["Input", n(s.input_tokens)], ["Output", n(s.output_tokens)],
-      ["Cache read", n(s.cache_read_tokens)], ["Cache write", n(s.cache_write_tokens)],
-      ["Last request", when(s.last)],
-    ];
-    for (const [k, v] of details) dl.append(el("dt", k), el("dd", v));
+    const figures = [["Tokens", s.total_tokens], ["Input", s.input_tokens], ["Output", s.output_tokens],
+      ["Cache read", s.cache_read_tokens], ["Cache write", s.cache_write_tokens]];
+    for (const [k, v] of figures) dl.append(el("dt", k), el("dd", n(v), "num"));
+    dl.append(el("dt", "Requests"), pieces("dd", requestsParts(s), ", "));
+    dl.append(el("dt", "Session budget"), pieces("dd", budgetParts(s, limit), ", "));
+    dl.append(el("dt", "Provider errors"), pieces("dd", errorParts(s), ", "));
+    dl.append(el("dt", "Last request"), el("dd", when(s.last)));
     li.appendChild(dl);
     cards.appendChild(li);
   }
@@ -172,38 +206,36 @@ function renderCards(sessions, limit) {
 function render(summary) {
   const sessions = summary.sessions.slice().sort((a, b) => b.total_tokens - a.total_tokens || b.last - a.last);
   const limit = summary.budgets.session_tokens;
-  renderAttention(attention(summary));
+  renderAttention(attention(summary, sessions));
   renderDay(summary);
   renderTable(sessions, limit);
   renderCards(sessions, limit);
-  document.getElementById("empty").hidden = sessions.length > 0;
-  document.getElementById("table").hidden = sessions.length === 0;
-  document.getElementById("brief").hidden = sessions.length === 0;
-  document.getElementById("details").hidden = sessions.length === 0;
+  const none = sessions.length === 0;
+  document.getElementById("empty").hidden = !none;
+  ["sessions", "brief", "details"].forEach((id) => { document.getElementById(id).hidden = none; });
   const notes = [];
   if (summary.truncated) notes.push("Only the 50 most recent sessions are listed.");
-  notes.push("Tokens are input, output and prompt-cache tokens together, as the providers reported them in their streams; " +
-    "the proxy keeps no prompt, response or credential.");
+  notes.push("Tokens are input, output, cache read and cache write tokens together, as the providers reported them " +
+    "in their streams. Times are in your time zone. The proxy keeps no prompt, response or credential.");
   document.getElementById("note").textContent = notes.join(" ");
 }
 
 async function refresh() {
   const status = document.getElementById("status");
-  const sections = document.querySelectorAll("section");
+  const parts = document.querySelectorAll("section, #note, #empty");
   try {
     const res = await fetch("/api/summary", { cache: "no-store" });
-    if (!res.ok) throw new Error(`HTTP ${res.status}`);
+    if (!res.ok) throw new Error(`status ${res.status}`);
     render(await res.json());
     lastRead = Date.now() / 1000;
     status.className = "muted";
-    status.textContent = `Model requests that went through the local proxy. Updated ${when(lastRead)}; it reads again every 5 seconds.`;
-    sections.forEach((s) => s.classList.remove("stale"));
+    status.textContent = `Model requests that went through the local proxy. Updated ${when(lastRead)}; the page reads again every 5 seconds.`;
+    parts.forEach((s) => s.classList.remove("stale"));
   } catch (e) {
     status.className = "alert";
-    status.textContent = lastRead
-      ? `Not updated since ${when(lastRead)}: the proxy did not answer (${e.message}). The figures below are from that time.`
-      : `The proxy did not answer (${e.message}). Start it with agent-kit-start.`;
-    sections.forEach((s) => s.classList.add("stale"));
+    status.textContent = "The proxy does not answer. Check it with agent-kit-status, and start it with agent-kit-start. " +
+      "This page tries again every 5 seconds" + (lastRead ? `; the figures below are from ${when(lastRead)}.` : ".");
+    parts.forEach((s) => s.classList.add("stale"));
   }
 }
 

@@ -126,10 +126,14 @@ that is a symbolic link stays a link.
   attention, with what to do next: a session stopped by its budget and
   when, the status of a provider's error and when, requests refused for
   want of an API key. Then today's totals against the day budget, and the
-  sessions of the last 7 days, most tokens first, each with its total, its
-  budget, its provider errors and its requests (forwarded, stopped by a
-  budget, refused). On a narrow screen, one summary line per session comes
-  first. `GET /api/summary` gives the same as JSON, and
+  sessions of the last 7 days, most tokens first, each with its total and
+  its tokens by kind, what is left of its budget, the statuses of its
+  provider errors and its requests (forwarded, stopped by a budget,
+  refused because no API key was set). A session is shown by the first 8
+  characters of its id, which open to the full id. On a narrow screen, one
+  summary line per session follows "Needs attention". When the proxy does
+  not answer, the page says so, names the commands that check and start
+  it, and keeps trying. `GET /api/summary` gives the same as JSON, and
   `bin/agent-kit-status` prints it.
 
 ### How an API key is told apart from a sign-in
