@@ -1,0 +1,6 @@
+#!/bin/sh
+# Stops and removes the containers of the local proxy that agent-kit-start
+# started. The records of the sessions are lost with them.
+set -eu
+ROOT=$(cd "$(dirname "$0")/.." && pwd -P)
+docker compose --project-name ngx-mruby-agent-kit --project-directory "$ROOT" -f "$ROOT/compose.yaml" down

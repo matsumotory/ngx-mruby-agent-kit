@@ -1,0 +1,20 @@
+{
+  "name": "ngx-mruby-agent-kit",
+  "interface": {
+    "displayName": "ngx-mruby agent kit"
+  },
+  "plugins": [
+    {
+      "name": "ngx-mruby-agent-kit",
+      "source": {
+        "source": "local",
+        "path": "./"
+      },
+      "policy": {
+        "installation": "AVAILABLE",
+        "authentication": "ON_INSTALL"
+      },
+      "category": "Developer Tools"
+    }
+  ]
+}
