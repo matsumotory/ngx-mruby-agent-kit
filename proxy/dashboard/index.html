@@ -10,36 +10,49 @@
 <body>
 <main>
 <h1>ngx-mruby-agent-kit</h1>
-<p class="lead">What your agent sent through the local proxy, per session. Tokens are read from the providers' streams; the proxy keeps no prompt, response or credential.</p>
+<p id="status" class="muted">Model requests that went through the local proxy. Loading…</p>
 
-<section aria-labelledby="today">
-<h2 id="today">Today (UTC)</h2>
-<p id="day">Loading…</p>
+<p id="empty" class="lead" hidden>No request yet. Run the plugin's setup skill (in Claude Code, <code>/ngx-mruby-agent-kit:setup</code>; in Codex, the skill <code>setup</code>), start a new session of the agent, and its requests appear here.</p>
+
+
+<section id="brief" class="narrow" aria-labelledby="brief-h">
+<h2 id="brief-h">Sessions, most tokens first</h2>
+<ol id="brief-list"></ol>
 </section>
 
-<section aria-labelledby="sessions">
-<h2 id="sessions">Sessions, most recent first</h2>
-<div class="scroll">
-<table>
+<section id="attention" aria-labelledby="attention-h" hidden>
+<h2 id="attention-h">Needs attention</h2>
+<ul id="attention-list"></ul>
+</section>
+
+<section aria-labelledby="today-h">
+<h2 id="today-h">Today</h2>
+<p id="day"></p>
+</section>
+
+<section id="sessions" class="wide" aria-labelledby="sessions-h">
+<h2 id="sessions-h">Sessions of the last 7 days, most tokens first</h2>
+<p id="empty" hidden>No request yet. Run the plugin's setup skill (in Claude Code, <code>/ngx-mruby-agent-kit:setup</code>; in Codex, the skill <code>setup</code>), start a new session of the agent, and its requests appear here.</p>
+<table id="table">
 <thead>
 <tr>
 <th scope="col">Session</th>
-<th scope="col">API</th>
-<th scope="col">Model</th>
-<th scope="col" class="num">Requests</th>
-<th scope="col" class="num">Refused</th>
-<th scope="col" class="num">Errors</th>
-<th scope="col" class="num">Input</th>
-<th scope="col" class="num">Output</th>
-<th scope="col" class="num">Cache read</th>
-<th scope="col" class="num">Cache write</th>
+<th scope="col" class="num">Tokens</th>
+<th scope="col">Session budget</th>
+<th scope="col">Upstream errors</th>
+<th scope="col">Requests</th>
+<th scope="col">Tokens by kind</th>
 <th scope="col">Last request</th>
 </tr>
 </thead>
 <tbody id="rows"></tbody>
 </table>
-</div>
-<p id="note"></p>
+<p id="note" class="muted"></p>
+</section>
+
+<section id="details" class="narrow" aria-labelledby="details-h">
+<h2 id="details-h">Each session</h2>
+<ol id="cards"></ol>
 </section>
 </main>
 </body>
