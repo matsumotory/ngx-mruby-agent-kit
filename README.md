@@ -9,8 +9,9 @@ ngx-mruby-agent-kit runs [ngx_mruby](https://github.com/matsumotory/ngx_mruby)
 so that you can see what the agent sends to its model API, how many tokens
 each session uses, and stop a session or a day at a token budget.
 
-It works with Claude Code and with Codex CLI. It is not made, endorsed or
-supported by Anthropic or OpenAI.
+It is built for Claude Code and Codex CLI: it has a plugin for each, and
+its tests send the requests that these agents are documented to send. It
+is not made, endorsed or supported by Anthropic or OpenAI.
 
 ## Two tracks
 
@@ -23,8 +24,9 @@ supported by Anthropic or OpenAI.
   key, or with a subscription's token, is refused with 401.
 - **Subscription track** (planned). For agents signed in to a Claude or
   ChatGPT plan, the model traffic goes to the provider directly; ngx_mruby
-  sits beside the agent and works only with what the agent itself sends to
-  a local service: its telemetry and its hook events.
+  sits beside the agent and works with what the agent itself sends to a
+  local service (its telemetry and its hook events), and with remote MCP
+  servers that authenticate with a token in a header.
 
 The design and the reasons for it are in
 [the proposal in ngx_mruby](https://github.com/matsumotory/ngx_mruby/blob/next/docs/proposals/agent-kit.md).
