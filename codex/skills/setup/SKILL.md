@@ -43,7 +43,8 @@ environment variable `OPENAI_API_KEY`, not its value.
      OpenAI bills it per token, also when a ChatGPT plan is signed in.
    - The proxy refuses a ChatGPT sign-in with 401: it never relays it.
    - To undo from a shell: `KIT/bin/agent-kit-connect codex undo`, which
-     restores `config.toml` byte for byte and removes the profile file (or
+     removes the provider block and the profile file that the setup added,
+     restoring `config.toml` byte for byte when nothing else changed it (or
      run the `undo` skill).
 
    Also give the dashboard's address, which `agent-kit-start` printed.

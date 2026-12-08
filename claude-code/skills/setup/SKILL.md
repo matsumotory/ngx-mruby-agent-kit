@@ -49,8 +49,10 @@ token into any file. The setup writes only `ANTHROPIC_BASE_URL`.
      ```
 
      (or run the `undo` skill of this plugin). It restores
-     `.claude/settings.local.json` byte for byte, or removes it if the setup
-     created it.
+     `.claude/settings.local.json` byte for byte when nothing else changed
+     it, or removes the file if the setup created it. When Claude Code has
+     saved something there since (a permission grant), it removes only the
+     `ANTHROPIC_BASE_URL` that the setup added and keeps the rest.
 
    Also give the dashboard's address, which `agent-kit-start` printed.
 

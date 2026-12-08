@@ -64,8 +64,10 @@ Claude Code session of that project. Claude Code then needs
 `ANTHROPIC_API_KEY` in its environment: the kit never writes a key. To
 undo, run `/ngx-mruby-agent-kit:undo`, or, from a shell, the command
 `agent-kit-connect claude-code undo --project <project>` from the plugin's
-`bin` directory, which `setup` shows with its full path. Undo restores the
-file byte for byte as it was, or removes it if setup created it.
+`bin` directory, which `setup` shows with its full path. Undo removes the
+line that setup added and keeps what Claude Code saved in the file since
+(such as permission grants); when nothing else changed the file, it is
+byte for byte what it was, or removed if setup created it.
 
 ## Codex CLI
 
@@ -90,7 +92,10 @@ and writes the profile file `agent-kit.config.toml` beside it, which
 selects that provider. `codex --profile agent-kit` then sends its requests
 through the proxy with the key in `OPENAI_API_KEY`; plain `codex` is
 unchanged. The `undo` skill, or `bin/agent-kit-connect codex undo`,
-restores `config.toml` byte for byte and removes the profile file.
+removes the appended block and the profile file, and keeps what Codex
+saved in `config.toml` since (such as trusted projects); when nothing else
+changed it, `config.toml` is byte for byte what it was. A `config.toml`
+that is a symbolic link stays a link.
 
 ## What the proxy does
 
@@ -117,9 +122,15 @@ restores `config.toml` byte for byte and removes the profile file.
   `other`), path, status, model, tokens and times. No header, no body, no
   credential. `docker compose --project-name ngx-mruby-agent-kit logs`
   shows them.
-- `http://127.0.0.1:18420/` is a dashboard of today's tokens and the recent
-  sessions, and `GET /api/summary` the same as JSON. `bin/agent-kit-status`
-  prints it.
+- `http://127.0.0.1:18420/` is a dashboard. It lists first what needs
+  attention, with what to do next: a session stopped by its budget and
+  when, the status of a provider's error and when, requests refused for
+  want of an API key. Then today's totals against the day budget, and the
+  sessions of the last 7 days, most tokens first, each with its total, its
+  budget, its provider errors and its requests (forwarded, stopped by a
+  budget, refused). On a narrow screen, one summary line per session comes
+  first. `GET /api/summary` gives the same as JSON, and
+  `bin/agent-kit-status` prints it.
 
 ### How an API key is told apart from a sign-in
 
@@ -129,8 +140,8 @@ reaches the provider:
 
 | Provider | Forwarded | Refused |
 |---|---|---|
-| Anthropic | `x-api-key`, or `Authorization: Bearer`, or both with the same value, holding a key that starts with `sk-ant-api` | `anthropic-beta` with an `oauth-` value (Claude Code adds one for a claude.ai sign-in); a token that starts with `sk-ant-oat`; no credential; two different credentials; any other value |
-| OpenAI | `Authorization: Bearer` with a key that starts with `sk-` (not `sk-admin-`, not `sk-ant-`) | a `chatgpt-account-id` header (Codex sends it with a ChatGPT sign-in); a JWT bearer token; no credential; any other value |
+| Anthropic | `x-api-key`, or `Authorization: Bearer`, or both with the same value, holding a key that starts with `sk-ant-api` | `anthropic-beta` with an `oauth-` value in any copy of the header (Claude Code adds one for a claude.ai sign-in); a `chatgpt-account-id` header; a token that starts with `sk-ant-oat`; no credential; two different credentials, or a credential header sent twice; any other value |
+| OpenAI | `Authorization: Bearer` with a key that starts with `sk-` (not `sk-admin-`, not `sk-ant-`) | a `chatgpt-account-id` header (Codex sends it with a ChatGPT sign-in); an `oauth-` value in `anthropic-beta`; an `x-api-key` header, which would carry another key to OpenAI; a JWT bearer token; no credential; any other value |
 
 Sources: the [Claude Code gateway compatibility guide](https://code.claude.com/docs/en/llm-gateway-protocol)
 (the OAuth capability in `anthropic-beta`, the credential headers and
@@ -144,8 +155,7 @@ Sources: the [Claude Code gateway compatibility guide](https://code.claude.com/d
 that the clients themselves use (the executable of Claude Code 2.1.221
 checks for `sk-ant-` followed by `api`, and the Codex source names
 `sk-proj-` and `sk-svcacct-` keys); the providers' pages do not document
-them. Credentials of other kinds that
-the providers accept, such as Anthropic's workload identity tokens, are
+them. Credentials of other kinds that the providers accept, such as Anthropic's workload identity tokens, are
 refused by this prototype.
 
 ### Budgets and settings

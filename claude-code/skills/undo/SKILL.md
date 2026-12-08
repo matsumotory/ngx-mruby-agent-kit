@@ -1,6 +1,6 @@
 ---
 name: undo
-description: Undo the setup of ngx-mruby-agent-kit for this project - restore .claude/settings.local.json byte for byte as it was before the setup - and optionally stop the local proxy.
+description: Undo the setup of ngx-mruby-agent-kit for this project - remove the ANTHROPIC_BASE_URL that setup added to .claude/settings.local.json, restoring the file byte for byte when nothing else changed it - and optionally stop the local proxy.
 disable-model-invocation: true
 ---
 
@@ -12,13 +12,17 @@ Run from the project root (PROJECT, its absolute path):
 "${CLAUDE_PLUGIN_ROOT}/bin/agent-kit-connect" claude-code undo --project PROJECT
 ```
 
-- It restores `.claude/settings.local.json` as it was before the setup, byte
-  for byte, or removes it (and the `.claude` directory) if the setup created
-  them. With no earlier setup, it says there is nothing to undo.
-- If the file was edited after the setup, it refuses and changes nothing, so
-  that the user's later edits are not lost. Show the user its message. Only
-  if the user then asks to discard those edits, run it again with
-  `--force`.
+- When nothing changed the file after the setup, it restores
+  `.claude/settings.local.json` as it was before, byte for byte, or removes
+  it (and the `.claude` directory) if the setup created them. With no
+  earlier setup, it says there is nothing to undo.
+- When something else changed the file after the setup (Claude Code saves
+  permission grants there), it removes only the `ANTHROPIC_BASE_URL` that
+  the setup added and keeps the other changes.
+- When `ANTHROPIC_BASE_URL` itself was changed after the setup, it refuses
+  and changes nothing. Show the user its message. Only if the user then
+  asks to discard every change made since the setup, run it again with
+  `--force`, which puts back the copy kept before the setup.
 
 Tell the user that the next Claude Code session in this project talks to
 the provider directly again; this session keeps the setting it started
