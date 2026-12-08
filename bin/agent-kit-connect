@@ -1,0 +1,14 @@
+#!/bin/sh
+# Points Claude Code or Codex at the local proxy, and undoes it byte for
+# byte. See scripts/agent_settings.py:
+#   agent-kit-connect claude-code plan|apply --yes|undo [--project DIR]
+#   agent-kit-connect codex plan|apply --yes|undo
+set -eu
+ROOT=$(cd "$(dirname "$0")/.." && pwd -P)
+command -v python3 >/dev/null 2>&1 || { echo "agent-kit-connect: python3 is required" >&2; exit 1; }
+STATE=${AGENT_KIT_STATE_DIR:-${XDG_STATE_HOME:-$HOME/.local/state}/ngx-mruby-agent-kit}
+if [ -z "${AGENT_KIT_PORT:-}" ] && [ -f "$STATE/kit.env" ]; then
+  AGENT_KIT_PORT=$(sed -n 's/^AGENT_KIT_PORT=//p' "$STATE/kit.env" | tail -1)
+  export AGENT_KIT_PORT
+fi
+exec python3 -I "$ROOT/scripts/agent_settings.py" "$@"

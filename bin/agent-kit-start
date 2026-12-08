@@ -1,0 +1,36 @@
+#!/bin/sh
+# Starts the local proxy of ngx-mruby-agent-kit on 127.0.0.1 (compose.yaml)
+# and waits until it answers. The settings come from the env file of the
+# kit's state directory, which this script creates on its first run with a
+# new control token; edit it to set a port or budgets (README.md).
+set -eu
+ROOT=$(cd "$(dirname "$0")/.." && pwd -P)
+STATE=${AGENT_KIT_STATE_DIR:-${XDG_STATE_HOME:-$HOME/.local/state}/ngx-mruby-agent-kit}
+ENV_FILE="$STATE/kit.env"
+
+command -v docker >/dev/null 2>&1 || { echo "agent-kit-start: Docker is not installed (docker not found)" >&2; exit 1; }
+docker compose version >/dev/null 2>&1 || { echo "agent-kit-start: the Docker Compose plugin is missing (docker compose)" >&2; exit 1; }
+docker info >/dev/null 2>&1 || { echo "agent-kit-start: Docker is not running" >&2; exit 1; }
+
+if [ ! -f "$ENV_FILE" ]; then
+  mkdir -p "$STATE"
+  chmod 700 "$STATE"
+  token=$(od -An -N24 -tx1 /dev/urandom | tr -d ' \n')
+  umask 077
+  cat > "$ENV_FILE" <<END
+# Settings of ngx-mruby-agent-kit, read by bin/agent-kit-start.
+# The port of the proxy on 127.0.0.1.
+AGENT_KIT_PORT=18420
+# Budgets in tokens (input, output and prompt-cache tokens together);
+# empty for no budget. Over a budget, the proxy answers 429.
+AGENT_KIT_BUDGET_DAY_TOKENS=
+AGENT_KIT_BUDGET_SESSION_TOKENS=
+# The token of the control endpoints (/api/reset). Keep it private.
+AGENT_KIT_CONTROL_TOKEN=$token
+END
+fi
+
+docker compose --project-name ngx-mruby-agent-kit --project-directory "$ROOT" \
+  -f "$ROOT/compose.yaml" --env-file "$ENV_FILE" up -d --wait
+port=$(sed -n 's/^AGENT_KIT_PORT=//p' "$ENV_FILE" | tail -1)
+echo "ngx-mruby-agent-kit: the proxy listens on http://127.0.0.1:${port:-18420} (dashboard: http://127.0.0.1:${port:-18420}/)"

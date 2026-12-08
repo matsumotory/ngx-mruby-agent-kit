@@ -1,0 +1,61 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>ngx-mruby-agent-kit</title>
+<link rel="stylesheet" href="/dashboard/style.css">
+<script src="/dashboard/app.js" defer></script>
+</head>
+<body>
+<main>
+<h1>ngx-mruby-agent-kit</h1>
+<p id="status" class="muted">Model requests that went through the local proxy. Loading…</p>
+
+<p id="empty" class="lead" hidden>No request yet. Run the plugin's setup skill (in Claude Code, <code>/ngx-mruby-agent-kit:setup</code>; in Codex, the skill <code>setup</code>), start a new session of the agent, and its requests appear here.</p>
+
+<section id="attention" aria-labelledby="attention-h" hidden>
+<h2 id="attention-h">Needs attention</h2>
+<ul id="attention-list"></ul>
+</section>
+
+<section id="brief" class="narrow" aria-labelledby="brief-h">
+<h2 id="brief-h">Sessions, most tokens first</h2>
+<ol id="brief-list"></ol>
+</section>
+
+<section aria-labelledby="today-h">
+<h2 id="today-h">Today</h2>
+<p id="day"></p>
+</section>
+
+<section id="sessions" class="wide" aria-labelledby="sessions-h">
+<h2 id="sessions-h">Sessions of the last 7 days, most tokens first</h2>
+<table id="table">
+<thead>
+<tr>
+<th scope="col">Session</th>
+<th scope="col" class="num">Tokens</th>
+<th scope="col" class="num">Input</th>
+<th scope="col" class="num">Output</th>
+<th scope="col" class="num">Cache read</th>
+<th scope="col" class="num">Cache write</th>
+<th scope="col">Session budget</th>
+<th scope="col">Requests</th>
+<th scope="col">Provider errors</th>
+<th scope="col">Last request</th>
+</tr>
+</thead>
+<tbody id="rows"></tbody>
+</table>
+</section>
+
+<section id="details" class="narrow" aria-labelledby="details-h">
+<h2 id="details-h">Each session</h2>
+<ol id="cards"></ol>
+</section>
+
+<p id="note" class="muted"></p>
+</main>
+</body>
+</html>

@@ -1,0 +1,352 @@
+"""Points an agent at the local proxy, and undoes it.
+
+    agent_settings.py claude-code plan  [--project DIR] [--port N]
+    agent_settings.py claude-code apply --yes [--project DIR] [--port N]
+    agent_settings.py claude-code undo  [--project DIR] [--force]
+    agent_settings.py codex plan  [--port N]
+    agent_settings.py codex apply --yes [--port N]
+    agent_settings.py codex undo  [--force]
+
+plan prints the files that apply would change and the exact lines it would
+add, and changes nothing. apply writes them, only with --yes: the setup
+skills run it after the user has read the plan and agreed. Before the
+first write to a file, apply keeps a copy of it (or the fact that it did
+not exist) in the state directory of the kit, with what it added.
+
+undo checks every file first and changes nothing when one of them cannot
+be undone. Then, for each file:
+- when the file is still what apply wrote, it puts the copy back, byte for
+  byte, or removes the file (and the directories) that apply created;
+- when the file changed after apply, as the agents' own settings files do
+  in normal use (Claude Code saves permission grants in
+  settings.local.json, Codex saves trusted projects in config.toml), it
+  removes only what apply added and keeps the other changes: the key
+  env.ANTHROPIC_BASE_URL when it still has the value that apply wrote, or
+  the block that apply appended to config.toml, when it is still there
+  unchanged. It refuses when what apply added was itself edited, and
+  --force then puts the copy back, discarding the later changes.
+A file that is a symbolic link stays a link: apply and undo write the file
+it points to.
+
+Claude Code: env.ANTHROPIC_BASE_URL in .claude/settings.local.json of the
+project (Claude Code reads the env block of its settings files).
+
+Codex: a provider [model_providers.ngx_mruby_agent_kit] appended to
+config.toml in CODEX_HOME (~/.codex by default), with base_url, env_key
+OPENAI_API_KEY and wire_api "responses", and a profile file
+agent-kit.config.toml beside it that selects the provider, so that
+`codex --profile agent-kit` uses the proxy and plain `codex` does not.
+
+The state directory is $AGENT_KIT_STATE_DIR, or
+${XDG_STATE_HOME:-~/.local/state}/ngx-mruby-agent-kit. No key or token is
+read or written by this script.
+"""
+import argparse
+import difflib
+import hashlib
+import json
+import os
+import stat
+import sys
+
+DEFAULT_PORT = 18420
+CODEX_PROVIDER = "ngx_mruby_agent_kit"
+CODEX_PROFILE = "agent-kit"
+
+
+def state_dir():
+    d = os.environ.get("AGENT_KIT_STATE_DIR")
+    if not d:
+        base = os.environ.get("XDG_STATE_HOME") or os.path.join(os.path.expanduser("~"), ".local", "state")
+        d = os.path.join(base, "ngx-mruby-agent-kit")
+    return d
+
+
+def record_paths(path):
+    key = hashlib.sha256(os.path.abspath(path).encode()).hexdigest()[:32]
+    d = os.path.join(state_dir(), "records")
+    return d, os.path.join(d, key + ".json"), os.path.join(d, key + ".orig")
+
+
+def read_bytes(path):
+    try:
+        with open(path, "rb") as f:
+            return f.read()
+    except FileNotFoundError:
+        return None
+
+
+def sha(data):
+    return hashlib.sha256(data).hexdigest()
+
+
+def write_file(path, data, mode=None):
+    """Writes data to path, or to the file that path links to, so that a
+    symbolic link stays a link. A new file is written in place of the old
+    one in one step (a temporary file and a rename)."""
+    target = os.path.realpath(path)
+    tmp = target + ".agent-kit.tmp"
+    with open(tmp, "wb") as f:
+        f.write(data)
+    if mode is not None:
+        os.chmod(tmp, mode)
+    os.replace(tmp, target)
+
+
+def remove_file(path):
+    os.remove(os.path.realpath(path) if os.path.islink(path) and os.path.exists(path) else path)
+
+
+def missing_dirs(path):
+    """The directories above path that do not exist, the outermost first."""
+    out = []
+    d = os.path.dirname(os.path.abspath(path))
+    while not os.path.isdir(d):
+        out.append(d)
+        d = os.path.dirname(d)
+    return list(reversed(out))
+
+
+def apply_change(path, new, added):
+    """Writes new to path, after keeping what was there before. added says
+    what apply adds, so that undo can remove only that."""
+    rec_dir, rec_json, rec_orig = record_paths(path)
+    old = read_bytes(path)
+    if os.path.exists(rec_json):
+        rec = json.load(open(rec_json))
+        if old is None or sha(old) != rec["applied_sha256"]:
+            sys.exit(f"{path} was changed after the last apply; run undo first")
+    else:
+        os.makedirs(rec_dir, mode=0o700, exist_ok=True)
+        rec = {"path": os.path.abspath(path), "existed": old is not None, "created_dirs": missing_dirs(path)}
+        if old is not None:
+            rec["mode"] = stat.S_IMODE(os.stat(path).st_mode)
+            write_file(rec_orig, old, 0o600)
+    for d in rec["created_dirs"]:
+        os.makedirs(d, exist_ok=True)
+    mode = rec.get("mode")
+    write_file(path, new, mode if mode is not None else 0o644)
+    rec["applied_sha256"] = sha(new)
+    rec["added"] = added
+    with open(rec_json + ".tmp", "w") as f:
+        json.dump(rec, f)
+    os.replace(rec_json + ".tmp", rec_json)
+
+
+def applied(path):
+    """True when apply wrote path and it has not changed since."""
+    _, rec_json, _ = record_paths(path)
+    if not os.path.exists(rec_json):
+        return False
+    now = read_bytes(path)
+    return now is not None and sha(now) == json.load(open(rec_json))["applied_sha256"]
+
+
+def plan_undo(path, force):
+    """What undo would do to path, without doing it: (action, data, note).
+    action is None (nothing to undo), "restore", "remove" or "edit"; it
+    exits with a message when the file cannot be undone."""
+    _, rec_json, rec_orig = record_paths(path)
+    if not os.path.exists(rec_json):
+        return None, None, f"{path}: nothing to undo"
+    rec = json.load(open(rec_json))
+    now = read_bytes(path)
+    if force or (now is not None and sha(now) == rec["applied_sha256"]):
+        if rec["existed"]:
+            return "restore", read_bytes(rec_orig), f"{path}: restored byte for byte as it was before apply"
+        return "remove", None, f"{path}: removed (it did not exist before apply)"
+    if now is None:
+        sys.exit(f"{path} was removed after apply; nothing of it to undo. Run undo --force to forget the record.")
+    edited = remove_added(path, now, rec["added"])
+    if edited is None:
+        sys.exit(f"{path}: what apply added was changed after apply, so undo cannot tell it apart. "
+                 "Run undo --force to restore the copy kept before apply, discarding the later changes.")
+    if not rec["existed"] and edited.strip() in (b"", b"{}"):
+        return "remove", None, f"{path}: removed (it did not exist before apply, and holds nothing else)"
+    return "edit", edited, f"{path}: removed what apply added; the changes made after apply are kept"
+
+
+def remove_added(path, now, added):
+    """now without what apply added, or None when that was edited."""
+    if added["kind"] == "json-env":
+        try:
+            data = json.loads(now)
+        except ValueError:
+            return None
+        env = data.get("env") if isinstance(data, dict) else None
+        if not isinstance(env, dict) or env.get(added["key"]) != added["value"]:
+            return None
+        del env[added["key"]]
+        if added["created_env"] and not env:
+            del data["env"]
+        return (json.dumps(data, indent=2, ensure_ascii=False) + "\n").encode()
+    if added["kind"] == "append":
+        block = added["bytes"].encode()
+        if now.count(block) != 1:
+            return None
+        return now.replace(block, b"", 1)
+    return None  # "whole": the whole file is apply's, and it was edited
+
+
+def do_undo(path, action, data, force):
+    _, rec_json, rec_orig = record_paths(path)
+    rec = json.load(open(rec_json))
+    if action == "restore":
+        write_file(path, data, rec["mode"])
+    elif action == "remove":
+        if os.path.lexists(path):
+            remove_file(path)
+        for d in reversed(rec["created_dirs"]):
+            try:
+                os.rmdir(d)
+            except OSError:
+                pass
+    elif action == "edit":
+        write_file(path, data, stat.S_IMODE(os.stat(path).st_mode))
+    if os.path.exists(rec_orig):
+        os.remove(rec_orig)
+    os.remove(rec_json)
+
+
+def undo(paths, force):
+    plans = [(p,) + plan_undo(p, force) for p in paths]  # every file is checked before any change
+    for path, action, data, note in plans:
+        if action:
+            do_undo(path, action, data, force)
+        print(note)
+
+
+def show_plan(path, old, new):
+    if old is None:
+        print(f"{path} does not exist; apply creates it with:")
+        sys.stdout.write("".join("+ " + l for l in new.decode().splitlines(True)))
+    else:
+        print(f"{path}: apply changes these lines:")
+        diff = difflib.unified_diff(old.decode().splitlines(True), new.decode().splitlines(True),
+                                    "before", "after", n=1)
+        sys.stdout.write("".join(diff))
+    if not new.endswith(b"\n"):
+        print()
+
+
+# Claude Code ---------------------------------------------------------------
+
+def claude_path(project):
+    return os.path.join(os.path.abspath(project), ".claude", "settings.local.json")
+
+
+def claude_new(path, port):
+    old = read_bytes(path)
+    data = {}
+    if old is not None and old.strip():
+        try:
+            data = json.loads(old)
+        except ValueError:
+            sys.exit(f"{path} is not valid JSON; fix it before running setup")
+        if not isinstance(data, dict):
+            sys.exit(f"{path} does not hold a JSON object")
+    env = data.get("env")
+    created_env = env is None
+    if env is None:
+        env = {}
+    if not isinstance(env, dict):
+        sys.exit(f"env in {path} is not an object")
+    if "ANTHROPIC_BASE_URL" in env:
+        sys.exit(f"{path} already sets ANTHROPIC_BASE_URL ({env['ANTHROPIC_BASE_URL']}); "
+                 "remove it, or run undo if an earlier setup wrote it")
+    value = f"http://127.0.0.1:{port}"
+    env["ANTHROPIC_BASE_URL"] = value
+    data["env"] = env
+    added = {"kind": "json-env", "key": "ANTHROPIC_BASE_URL", "value": value, "created_env": created_env}
+    return old, (json.dumps(data, indent=2, ensure_ascii=False) + "\n").encode(), added
+
+
+# Codex ---------------------------------------------------------------------
+
+def codex_home():
+    return os.environ.get("CODEX_HOME") or os.path.join(os.path.expanduser("~"), ".codex")
+
+
+def codex_paths():
+    home = codex_home()
+    return os.path.join(home, "config.toml"), os.path.join(home, CODEX_PROFILE + ".config.toml")
+
+
+def codex_new(port):
+    config, profile = codex_paths()
+    old = read_bytes(config)
+    if old is not None and f"[model_providers.{CODEX_PROVIDER}]".encode() in old:
+        sys.exit(f"{config} already has [model_providers.{CODEX_PROVIDER}]; run undo first")
+    base = old if old is not None else b""
+    if base and not base.endswith(b"\n"):
+        base += b"\n"  # the last line of the file gets its newline; undo leaves it
+    appended = "\n" if base else ""
+    appended += (
+        "# Added by ngx-mruby-agent-kit setup; its undo removes this block.\n"
+        f"[model_providers.{CODEX_PROVIDER}]\n"
+        'name = "ngx-mruby-agent-kit local proxy"\n'
+        f'base_url = "http://127.0.0.1:{port}/v1"\n'
+        'env_key = "OPENAI_API_KEY"\n'
+        'wire_api = "responses"\n'
+    )
+    new_config = base + appended.encode()
+    old_profile = read_bytes(profile)
+    new_profile = (
+        "# Added by ngx-mruby-agent-kit setup: `codex --profile agent-kit` sends the\n"
+        "# model requests through the local proxy. Its undo removes this file.\n"
+        f'model_provider = "{CODEX_PROVIDER}"\n'
+    ).encode()
+    return [(config, old, new_config, {"kind": "append", "bytes": appended}),
+            (profile, old_profile, new_profile, {"kind": "whole"})]
+
+
+def main():
+    p = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
+    p.add_argument("agent", choices=["claude-code", "codex"])
+    p.add_argument("action", choices=["plan", "apply", "undo"])
+    p.add_argument("--project", default=os.getcwd(), help="the project of Claude Code (default: this directory)")
+    p.add_argument("--port", type=int, default=int(os.environ.get("AGENT_KIT_PORT") or DEFAULT_PORT))
+    p.add_argument("--yes", action="store_true", help="apply: the user has agreed to the plan")
+    p.add_argument("--force", action="store_true", help="undo: restore the copy even if the file changed after apply")
+    a = p.parse_args()
+
+    if a.agent == "claude-code":
+        path = claude_path(a.project)
+        if a.action == "undo":
+            undo([path], a.force)
+            return
+        if applied(path):
+            print(f"{path}: already set up; nothing to change")
+            return
+        old, new, added = claude_new(path, a.port)
+        if a.action == "plan" or not a.yes:
+            show_plan(path, old, new)
+            if a.action == "apply":
+                sys.exit("apply needs --yes, after the user has agreed to the plan above")
+            return
+        apply_change(path, new, added)
+        print(f"{path}: written. Claude Code reads it when its next session starts.")
+        return
+
+    config, profile = codex_paths()
+    if a.action == "undo":
+        undo([profile, config], a.force)
+        return
+    if applied(config) and applied(profile):
+        print(f"{config} and {profile}: already set up; nothing to change")
+        return
+    changes = codex_new(a.port)
+    if a.action == "plan" or not a.yes:
+        for path, old, new, _ in changes:
+            show_plan(path, old, new)
+        if a.action == "apply":
+            sys.exit("apply needs --yes, after the user has agreed to the plan above")
+        return
+    for path, _, new, added in changes:
+        apply_change(path, new, added)
+        print(f"{path}: written")
+    print(f"Start Codex with `codex --profile {CODEX_PROFILE}` to use the proxy.")
+
+
+if __name__ == "__main__":
+    main()

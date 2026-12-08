@@ -1,0 +1,15 @@
+{
+  "name": "ngx-mruby-agent-kit",
+  "owner": {
+    "name": "matsumotory",
+    "url": "https://github.com/matsumotory"
+  },
+  "description": "ngx-mruby-agent-kit: a local ngx_mruby beside the coding agent (early prototype).",
+  "plugins": [
+    {
+      "name": "ngx-mruby-agent-kit",
+      "source": "./",
+      "description": "Early prototype. A local ngx_mruby proxy for Claude Code's requests made with your own API key: tokens per session and token budgets. A subscription sign-in is never relayed."
+    }
+  ]
+}

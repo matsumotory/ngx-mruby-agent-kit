@@ -1,0 +1,28 @@
+# The tests' additions to compose.yaml (test/run.sh): the proxy talks to
+# the mock providers of test/mock_upstream.rb instead of the real APIs, and
+# the mocks are published on 127.0.0.1 so that the tests can compare what
+# the proxy passes on with what the mock sends. No real provider is called.
+services:
+  proxy:
+    volumes:
+      - ./test/upstreams.mock.conf:/etc/nginx/kit-upstreams.conf:ro
+    depends_on:
+      mock:
+        condition: service_healthy
+
+  mock:
+    image: ruby:3.4-slim
+    init: true
+    command: ["ruby", "/mock/mock_upstream.rb"]
+    volumes:
+      - ./test/mock_upstream.rb:/mock/mock_upstream.rb:ro
+    ports:
+      - "127.0.0.1:${AGENT_KIT_TEST_MOCK_ANTHROPIC_PORT:-18431}:9001"
+      - "127.0.0.1:${AGENT_KIT_TEST_MOCK_OPENAI_PORT:-18432}:9002"
+    healthcheck:
+      test: ["CMD", "ruby", "-rsocket", "-e", "Socket.tcp('127.0.0.1', 9001, connect_timeout: 1).close; Socket.tcp('127.0.0.1', 9002, connect_timeout: 1).close"]
+      start_period: 30s
+      start_interval: 1s
+      interval: 30s
+      timeout: 3s
+      retries: 3

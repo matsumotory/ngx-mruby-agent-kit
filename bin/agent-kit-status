@@ -1,0 +1,22 @@
+#!/bin/sh
+# Shows whether the local proxy runs, and the records of today and of the
+# recent sessions from /api/summary.
+#   agent-kit-status          the summary
+#   agent-kit-status --reset  clears the records and the budgets' counters
+set -eu
+ROOT=$(cd "$(dirname "$0")/.." && pwd -P)
+STATE=${AGENT_KIT_STATE_DIR:-${XDG_STATE_HOME:-$HOME/.local/state}/ngx-mruby-agent-kit}
+ENV_FILE="$STATE/kit.env"
+port=18420
+[ -f "$ENV_FILE" ] && port=$(sed -n 's/^AGENT_KIT_PORT=//p' "$ENV_FILE" | tail -1)
+port=${port:-18420}
+
+docker compose --project-name ngx-mruby-agent-kit --project-directory "$ROOT" -f "$ROOT/compose.yaml" ps
+if [ "${1:-}" = "--reset" ]; then
+  token=$(sed -n 's/^AGENT_KIT_CONTROL_TOKEN=//p' "$ENV_FILE" | tail -1)
+  # The token goes to curl on its standard input, not on the command line.
+  printf 'header = "Authorization: Bearer %s"\n' "$token" | curl -fsS -X POST -K - "http://127.0.0.1:$port/api/reset"
+  echo
+  exit 0
+fi
+curl -fsS "http://127.0.0.1:$port/api/summary" | python3 -I -m json.tool
