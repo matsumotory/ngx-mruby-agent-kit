@@ -50,9 +50,16 @@ module Kit
       :other
     end
 
-    def refusal(kind)
+    # The message of a 401. A sign-in is named by the mark that the request
+    # carries: an oauth- value in anthropic-beta is a claude.ai sign-in,
+    # anything else Codex's ChatGPT sign-in.
+    def refusal(kind, headers)
       case kind
       when :oauth
+        if Kit.oauth_beta?(headers) && !Kit.chatgpt_account?(headers)
+          return 'this path of the local proxy forwards OpenAI API keys only; the request carries a claude.ai ' \
+                 'sign-in (an OAuth capability in anthropic-beta), which the proxy never relays'
+        end
         'this local proxy forwards OpenAI API keys only; it does not relay a ChatGPT sign-in. ' \
           'Give the provider of config.toml an API key in env_key (billed per token)'
       when :none

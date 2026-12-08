@@ -186,6 +186,7 @@ refusals = [
     ("an x-api-key beside an OpenAI key", "/v1/responses",
      {"authorization": f"Bearer {OPENAI_KEY}", "x-api-key": ANTHROPIC_KEY}, "other"),
 ]
+refusal_texts = {}
 for name, path, hdrs, kind in refusals:
     status, hs, data = request(PROXY, "POST", path, hdrs, MESSAGES_BODY if "messages" in path else RESPONSES_BODY)
     body = as_json(data)
@@ -193,6 +194,20 @@ for name, path, hdrs, kind in refusals:
     fmt_ok = (body.get("type") == "error" and err.get("type") == "authentication_error") if "messages" in path \
         else (err.get("code") == "invalid_api_key")
     check(status == 401 and fmt_ok and "x-mock-provider" not in hs, f"401 for {name}", f"{status} {data[:120]!r}")
+    refusal_texts[name] = err.get("message", "")
+check("ChatGPT" in refusal_texts["chatgpt-account-id on the Messages API"]
+      and "claude.ai" not in refusal_texts["chatgpt-account-id on the Messages API"],
+      "the refusal of a ChatGPT sign-in on the Messages API names the ChatGPT sign-in")
+check("claude.ai" in refusal_texts["the OAuth capability on the Responses API"]
+      and "ChatGPT" not in refusal_texts["the OAuth capability on the Responses API"],
+      "the refusal of a claude.ai sign-in on the Responses API names the claude.ai sign-in")
+
+# --- Authorization sent twice: nginx itself answers 400 before any handler
+# runs ("client sent duplicate header line"), so it never reaches a provider
+for path, key in [("/v1/messages", ANTHROPIC_KEY), ("/v1/responses", OPENAI_KEY)]:
+    status, hs, _ = request(PROXY, "POST", path, [("authorization", f"Bearer {key}"), ("authorization", f"Bearer {key}")],
+                            MESSAGES_BODY if "messages" in path else RESPONSES_BODY)
+    check(status == 400 and "x-mock-provider" not in hs, f"Authorization sent twice on {path} is refused", str(status))
 
 # --- the other forms of an Anthropic API key pass
 status, hs, _ = request(PROXY, "POST", "/v1/messages", {"authorization": f"Bearer {ANTHROPIC_KEY}"}, MESSAGES_BODY)
@@ -202,10 +217,15 @@ status, hs, _ = request(PROXY, "POST", "/v1/messages",
                         {"authorization": f"Bearer {ANTHROPIC_KEY}", "x-api-key": ANTHROPIC_KEY}, MESSAGES_BODY)
 check(status == 200 and hs.get("x-mock-authorization") == f"Bearer {ANTHROPIC_KEY}"
       and hs.get("x-mock-x-api-key") == ANTHROPIC_KEY, "the same Anthropic key in both headers is forwarded unchanged")
+before = (session_row(summary(), "anthropic-without-session") or {}).get("forwarded", 0)
 status, _, _ = request(PROXY, "POST", "/v1/messages",
                        [("x-api-key", ANTHROPIC_KEY), ("x-claude-code-session-id", "dup-1"),
                         ("x-claude-code-session-id", "dup-2")], MESSAGES_BODY)
 check(status == 200, "a session header sent twice does not fail the request", str(status))
+dup = session_row(summary(), "anthropic-without-session")
+check(dup is not None and dup["forwarded"] == before + 1 and session_row(summary(), "dup-1") is None
+      and session_row(summary(), "dup-2") is None,
+      "a request with the session header sent twice counts under anthropic-without-session", json.dumps(dup))
 
 # --- HEAD /api/hello goes on without any credential
 status, hs, _ = request(PROXY, "HEAD", "/api/hello",
@@ -257,7 +277,7 @@ check(s["day"]["requests"] == 4 and s["day"]["forwarded"] == 3 and s["day"]["ref
       "summary: the day counts every request as the sessions do", json.dumps(s["day"]))
 request(PROXY, "POST", "/v1/responses", openai_headers("sess-two", **{"x-mock-status": "529"}), RESPONSES_BODY)
 two = session_row(summary(), "sess-two")
-check(two["upstream_errors"] == 1 and two["error_status"] == 529 and two["error_at"] and two["forwarded"] == 2
+check(two["upstream_errors"] == 1 and two["errors_by_status"] == {"529": 1} and two["error_status"] == 529 and two["error_at"] and two["forwarded"] == 2
       and two["requests"] == 2, "summary: an error of the provider, with its status and time", json.dumps(two))
 check(len(json.dumps(s)) < 200_000 and len(s["sessions"]) <= 50, "summary is bounded")
 

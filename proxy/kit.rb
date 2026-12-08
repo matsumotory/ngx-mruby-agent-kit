@@ -113,7 +113,7 @@ module Kit
     kind = provider.classify(h)
     v.kit_credential = kind.to_s
     return reject(r, provider, 400, 'the WebSocket transport is not supported by this proxy') unless header(h, 'Upgrade').empty?
-    return reject(r, provider, 401, provider.refusal(kind)) unless kind == :api_key
+    return reject(r, provider, 401, provider.refusal(kind, h)) unless kind == :api_key
 
     over = over_budget(sid)
     if over
@@ -242,6 +242,7 @@ module Kit
       tokens.each { |f, n| sessions.incr("#{k}#{f}", n, ttl) }
     end
     if upstream_error
+      sessions.incr("#{key}err:#{status}", 1, SESSION_TTL)
       sessions.set("#{key}error_status", status, SESSION_TTL)
       sessions.set("#{key}error_at", now, SESSION_TTL)
     end
@@ -271,6 +272,9 @@ module Kit
         row[f] = sessions.get("#{key}#{f}")
       end
       counts(sessions, key, row)
+      # The provider's error statuses of the session and how often each came.
+      row['errors_by_status'] = {}
+      sessions.keys("#{key}err:", 64).each { |k| row['errors_by_status'][k.split(':').last] = sessions.get(k).to_i }
       row['budget_used'] = budget.get("session:#{sid}").to_i
       row
     end
@@ -282,6 +286,7 @@ module Kit
       'day' => totals,
       'budgets' => {
         'day_tokens' => @day_budget, 'day_used' => budget.get("day:#{day}").to_i,
+        'day_starts_at' => Time.now.to_i + seconds_to_midnight - 86_400,
         'day_resets_at' => Time.now.to_i + seconds_to_midnight, 'session_tokens' => @session_budget
       },
       'sessions' => rows,

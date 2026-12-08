@@ -56,9 +56,16 @@ module Kit
       :other
     end
 
-    def refusal(kind)
+    # The message of a 401. A sign-in is named by the mark that the request
+    # carries: chatgpt-account-id is Codex's ChatGPT sign-in, anything else
+    # a claude.ai sign-in.
+    def refusal(kind, headers)
       case kind
       when :oauth
+        if Kit.chatgpt_account?(headers) && !Kit.oauth_beta?(headers)
+          return 'this path of the local proxy forwards Anthropic API keys only; the request carries a ChatGPT ' \
+                 'sign-in (chatgpt-account-id), which the proxy never relays'
+        end
         'this local proxy forwards Anthropic API keys only; it does not relay a claude.ai sign-in. ' \
           'Set ANTHROPIC_API_KEY (billed per token), or remove ANTHROPIC_BASE_URL to use your subscription directly'
       when :none
