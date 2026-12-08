@@ -55,16 +55,34 @@ terms:
   the usage of each response and can stop a request (a budget answered
   with 429 and `retry-after`).
 - **Subscription track.** ngx_mruby sits beside the agent. It receives
-  only what the agent itself is documented to send to a service of the
-  user's choice (its telemetry, its hook events) and answers its hooks.
-  The model traffic goes from the agent to the provider directly.
+  what the agent itself is documented to send to a service of the user's
+  choice (its telemetry and its hook events), answers its hooks, and may
+  stand in front of remote MCP servers that authenticate with a token in
+  a header. The model traffic goes from the agent to the provider
+  directly.
 
-These rules hold in both tracks. A change that breaks one of them is not
-merged:
+Rules of the API key track:
 
-- Never relay a subscription sign-in. A request without an API key, or
-  with a subscription's OAuth token, is refused (401), and the
-  subscription track never stands between the agent and the provider.
+- The proxy of the model requests forwards a request only when it carries
+  an API key of the provider. A request without an API key, or with a
+  subscription's OAuth token, is refused with 401 and does not reach the
+  provider.
+- Tell the user, during setup, what the setup changes and what it costs:
+  with an API key set, the agent bills that key per token, also when a
+  subscription is signed in.
+
+Rules of the subscription track:
+
+- Never ask for, store or forward a subscription's token. The kit never
+  stands between the agent and the provider in this track; the telemetry
+  and hook endpoints receive requests without an API key by design.
+- A hook endpoint answers quickly: the agent's hook gets a timeout of
+  seconds, not the agents' default of minutes, and fails open (the tool
+  runs) unless the user chooses to block.
+
+Rules of both tracks. A change that breaks one of them is not merged:
+
+- Never relay a subscription sign-in.
 - Never store, log or display a key or a token, in the proxy's logs, the
   dashboard, the tests' output or an error message.
 - Log no prompt, response or tool input by default. The dashboard shows
@@ -76,21 +94,25 @@ merged:
   rotation of keys or accounts to gain quota, and no handler or skill that
   does so.
 - Listen on 127.0.0.1 only. Refuse a request whose `Host` is not a local
-  name, refuse a cross-site `Origin`, send no CORS headers, and require a
-  token for every control endpoint (an endpoint that changes state).
-- Tell the user, during setup, what the setup changes and what it costs:
-  with an API key set, the agent bills that key per token, also when a
-  subscription is signed in.
+  name, refuse a cross-site `Origin`, and send no CORS headers. Require a
+  token for every control endpoint (one that changes state) and for the
+  hook endpoint, whose answers decide whether a tool runs.
+- Show the user what a setup changes before it writes anything, write only
+  after the user agrees, and give a way to undo it.
 
 ### Names and brands
 
 The kit's names (the repository, the plugins, the commands, the skills)
 do not contain a provider's or an agent's marks: no "Claude", "Anthropic",
-"GPT" or a model name in a name. The README and the plugin descriptions
-state, in plain text and accurately, which agents the kit works with. A
-change that names a provider's API or client checks the provider's
-published terms and brand rules first, and its pull request lists the
-pages that it read, with the date.
+"GPT" or a model name in a name. What the pages allow is to state facts
+in plain text: Anthropic's legal and compliance page for Claude Code
+allows saying accurately that a product runs Claude Code, and OpenAI's
+brand page asks that a reference to a model be precise and accurate. So
+the README and the plugin descriptions say, in plain body text and not in
+a heading or a name, which agents the kit works with, and nothing more
+than has been checked. A change that names a provider's API or client
+checks the provider's published terms and brand rules first, and its
+pull request lists the pages that it read, with the date.
 
 ## Branches and pull requests
 
@@ -105,16 +127,21 @@ pages that it read, with the date.
 - Every pull request is reviewed by an agent or a person that did not
   write it. The reviewer posts the findings on the pull request, split into
   "must fix" (blocks the merge) and "should fix".
-- A pull request is merged when all of these hold:
-  1. the review is recorded on the pull request and no "must fix" item is
+- The session or person that owns a pull request (its author, or one that
+  took it over in a comment on it) merges it when all of these hold:
+  1. the change is inside the agreed scope: the proposal in ngx_mruby, an
+     issue of this repository, or a fix of a defect with its evidence;
+  2. the review is recorded on the pull request and no "must fix" item is
      open;
-  2. CI passed on the head commit;
-  3. the body quotes the local run of the checks (see "Build and test")
+  3. CI passed on the head commit;
+  4. the body quotes the local run of the checks (see "Build and test")
      on the head commit, or on a commit whose later changes the body
      names;
-  4. it has no conflict with `main`;
-  5. it discloses no secret and no unpublished vulnerability.
-  The repository merges by squash: the commit on `main` takes the pull
+  5. it has no conflict with `main`;
+  6. it discloses no secret and no unpublished vulnerability.
+  When a condition cannot be met, the owner of the pull request says on
+  it which condition and why, and asks the repository's owner instead of
+  merging. The repository merges by squash: the commit on `main` takes the pull
   request's title as its subject and its description as its body.
 - Commit messages: the subject says what changed. The body says what
   changed, why, and what was checked. The pull request's description says
