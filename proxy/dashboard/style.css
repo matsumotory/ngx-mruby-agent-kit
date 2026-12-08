@@ -1,0 +1,40 @@
+/* Two text sizes (the heading and the rest), system fonts, no image and
+   nothing from another host. */
+:root {
+  color-scheme: light dark;
+  --fg: #1d2329;
+  --muted: #5a6570;
+  --line: #d5dbe1;
+  --bg: #ffffff;
+  --alert: #a3261b;
+}
+@media (prefers-color-scheme: dark) {
+  :root { --fg: #e6eaee; --muted: #a2acb6; --line: #39424b; --bg: #15191d; --alert: #ff8a7d; }
+}
+body { margin: 0; background: var(--bg); color: var(--fg);
+  font: 15px/1.6 system-ui, -apple-system, "Segoe UI", sans-serif; }
+main { max-width: 88rem; margin: 0 auto; padding: 1.5rem 1.25rem 3rem; }
+h1 { font-size: 1.35rem; margin: 0 0 .25rem; }
+h2 { font-size: 15px; margin: 2rem 0 .5rem; }
+.lead, #note { color: var(--muted); margin: 0; max-width: 46rem; }
+#day { margin: 0; }
+.over { color: var(--alert); font-weight: 600; }
+.scroll { overflow-x: auto; }
+table { border-collapse: collapse; width: 100%; }
+th, td { text-align: left; padding: .4rem .75rem .4rem 0; border-bottom: 1px solid var(--line); white-space: nowrap; }
+th { font-weight: 600; color: var(--muted); }
+.num { text-align: right; font-variant-numeric: tabular-nums; }
+td.id { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; }
+/* Below 1280px the eleven columns do not fit: each session becomes a block
+   of label and value pairs, and the session id wraps instead of being cut. */
+@media (max-width: 1280px) {
+  main { padding: 1rem .9rem 2rem; }
+  thead { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+  table, tbody, tr, td { display: block; }
+  tr { padding: .5rem 0; border-bottom: 1px solid var(--line); }
+  td { display: grid; grid-template-columns: 8.5rem 1fr; gap: .75rem; padding: .1rem 0; border: 0;
+    white-space: normal; text-align: left; }
+  td::before { content: attr(data-label); color: var(--muted); font-family: system-ui, -apple-system, "Segoe UI", sans-serif; }
+  td.id { overflow-wrap: anywhere; }
+  .num { text-align: left; }
+}

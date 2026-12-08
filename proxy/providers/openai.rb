@@ -1,0 +1,92 @@
+# The OpenAI Responses API (Codex's model traffic with a provider of its
+# config.toml). nginx.conf runs this file once, after kit.rb.
+module Kit
+  module OpenAI
+    NAME = 'openai'
+    ORIGIN_VARIABLE = :kit_openai_origin
+    HOST_VARIABLE = :kit_openai_host
+    ERROR_CODES = { 400 => 'invalid_request_error', 401 => 'invalid_api_key', 403 => 'permission_denied',
+                    404 => 'not_found', 429 => 'rate_limit_exceeded' }.freeze
+
+    module_function
+
+    def api_name(uri)
+      uri == '/v1/models' ? 'models' : 'responses'
+    end
+
+    # Codex sends the id of its session in session-id, and of the thread
+    # in thread-id (build_session_headers in codex-rs/codex-api of the
+    # Codex source, the same in Codex CLI 0.174.0).
+    def session_id(headers)
+      headers['session-id']
+    end
+
+    # The kind of credential that the request carries:
+    #
+    # - :oauth when the request has chatgpt-account-id, which Codex sends
+    #   with the token of a ChatGPT sign-in, or when the Bearer token is a
+    #   JWT (three dot-separated parts starting with eyJ), the form of that
+    #   token;
+    # - :none without an Authorization header;
+    # - :api_key for a Bearer token that starts with "sk-", the form of the
+    #   OpenAI API keys (project keys sk-proj-..., service account keys
+    #   sk-svcacct-...), except an Admin API key (sk-admin-...) and an
+    #   Anthropic key (sk-ant-...);
+    # - :other for anything else.
+    def classify(headers)
+      return :oauth unless headers['chatgpt-account-id'].to_s.empty?
+
+      authorization = headers['Authorization'].to_s
+      return :none if authorization.empty?
+
+      token = Kit.bearer(authorization)
+      return :other unless token
+      return :oauth if token.start_with?('eyJ') && token.count('.') == 2
+      return :other if token.start_with?('sk-admin-') || token.start_with?('sk-ant-')
+      return :api_key if token.start_with?('sk-')
+
+      :other
+    end
+
+    def refusal(kind)
+      case kind
+      when :oauth
+        'this local proxy forwards OpenAI API keys only; it does not relay a ChatGPT sign-in. ' \
+          'Give the provider of config.toml an API key in env_key (billed per token)'
+      when :none
+        'no API key: set the variable that env_key of the provider in config.toml names (billed per token)'
+      else
+        'the credential is not an OpenAI API key; this local proxy forwards OpenAI API keys only'
+      end
+    end
+
+    # The error format of the OpenAI API.
+    def error_body(status, message)
+      { 'error' => { 'message' => message, 'type' => status == 429 ? 'rate_limit_error' : 'invalid_request_error',
+                     'param' => nil, 'code' => ERROR_CODES[status] } }
+    end
+
+    # The terminal event of a Responses stream carries the whole response,
+    # with its model and usage. input_tokens counts the cached tokens
+    # inside it; the records count the tokens read from the cache and
+    # written to it apart, as the Messages API does.
+    def read_usage(e, store)
+      response = e.json('response')
+      return unless response.is_a?(Hash)
+
+      store[:model] = response['model'] if response['model'].is_a?(String)
+      usage = response['usage']
+      return unless usage.is_a?(Hash)
+
+      input = usage['input_tokens'].is_a?(Integer) ? usage['input_tokens'] : 0
+      details = usage['input_tokens_details'].is_a?(Hash) ? usage['input_tokens_details'] : {}
+      read = details['cached_tokens'].is_a?(Integer) ? details['cached_tokens'] : 0
+      write = details['cache_write_tokens'].is_a?(Integer) ? details['cache_write_tokens'] : 0
+      uncached = input - read - write
+      store[:input_tokens] = uncached < 0 ? 0 : uncached
+      store[:cache_read_tokens] = read
+      store[:cache_write_tokens] = write
+      store[:output_tokens] = usage['output_tokens'] if usage['output_tokens'].is_a?(Integer)
+    end
+  end
+end

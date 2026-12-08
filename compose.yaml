@@ -1,0 +1,27 @@
+# The local proxy of the API key track: ngx_mruby on the image that
+# ngx_mruby publishes, with the configuration, the Ruby code and the
+# dashboard of proxy/ mounted read-only. It listens on 127.0.0.1 only.
+#
+# bin/agent-kit-start runs it with the project name ngx-mruby-agent-kit and
+# an env file of the kit's settings (README.md lists them).
+services:
+  proxy:
+    image: ghcr.io/matsumotory/ngx_mruby:3.0.0-beta.1-nginx1.31.10
+    ports:
+      - "127.0.0.1:${AGENT_KIT_PORT:-18420}:8080"
+    volumes:
+      - ./proxy/nginx.conf:/etc/nginx/nginx.conf:ro
+      - ./proxy:/etc/nginx/kit:ro
+      - ./proxy/upstreams.conf:/etc/nginx/kit-upstreams.conf:ro
+    environment:
+      AGENT_KIT_BUDGET_DAY_TOKENS: ${AGENT_KIT_BUDGET_DAY_TOKENS:-}
+      AGENT_KIT_BUDGET_SESSION_TOKENS: ${AGENT_KIT_BUDGET_SESSION_TOKENS:-}
+      AGENT_KIT_CONTROL_TOKEN: ${AGENT_KIT_CONTROL_TOKEN:-}
+      NGINX_ENTRYPOINT_QUIET_LOGS: "1"
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "-o", "/dev/null", "http://127.0.0.1:8080/api/summary"]
+      start_period: 30s
+      start_interval: 1s
+      interval: 30s
+      timeout: 3s
+      retries: 3

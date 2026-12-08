@@ -1,0 +1,46 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>ngx-mruby-agent-kit</title>
+<link rel="stylesheet" href="/dashboard/style.css">
+<script src="/dashboard/app.js" defer></script>
+</head>
+<body>
+<main>
+<h1>ngx-mruby-agent-kit</h1>
+<p class="lead">What your agent sent through the local proxy, per session. Tokens are read from the providers' streams; the proxy keeps no prompt, response or credential.</p>
+
+<section aria-labelledby="today">
+<h2 id="today">Today (UTC)</h2>
+<p id="day">Loading…</p>
+</section>
+
+<section aria-labelledby="sessions">
+<h2 id="sessions">Sessions, most recent first</h2>
+<div class="scroll">
+<table>
+<thead>
+<tr>
+<th scope="col">Session</th>
+<th scope="col">API</th>
+<th scope="col">Model</th>
+<th scope="col" class="num">Requests</th>
+<th scope="col" class="num">Refused</th>
+<th scope="col" class="num">Errors</th>
+<th scope="col" class="num">Input</th>
+<th scope="col" class="num">Output</th>
+<th scope="col" class="num">Cache read</th>
+<th scope="col" class="num">Cache write</th>
+<th scope="col">Last request</th>
+</tr>
+</thead>
+<tbody id="rows"></tbody>
+</table>
+</div>
+<p id="note"></p>
+</section>
+</main>
+</body>
+</html>
