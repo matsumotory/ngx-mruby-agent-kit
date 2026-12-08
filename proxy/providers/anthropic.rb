@@ -7,6 +7,9 @@ module Kit
     # block (with its scheme) and its host.
     ORIGIN_VARIABLE = :kit_anthropic_origin
     HOST_VARIABLE = :kit_anthropic_host
+    # Claude Code names its session in this header, the same for every
+    # request of the session (Claude Code gateway compatibility guide).
+    SESSION_HEADER = 'x-claude-code-session-id'
     ERROR_TYPES = { 400 => 'invalid_request_error', 401 => 'authentication_error', 403 => 'permission_error',
                     404 => 'not_found_error', 429 => 'rate_limit_error' }.freeze
 
@@ -16,32 +19,27 @@ module Kit
       uri == '/v1/messages/count_tokens' ? 'messages.count_tokens' : (uri == '/v1/models' ? 'models' : 'messages')
     end
 
-    # Claude Code names its session in this header, the same for every
-    # request of the session (Claude Code gateway compatibility guide).
-    def session_id(headers)
-      headers['x-claude-code-session-id']
-    end
-
     # The kind of credential that the request carries:
     #
     # - :oauth when anthropic-beta has an OAuth capability (a value that
-    #   starts with "oauth-"), which Claude Code adds when it authenticates
-    #   with a claude.ai sign-in, or when the credential is an OAuth access
-    #   token (sk-ant-oat...);
+    #   starts with "oauth-", in any copy of the header), which Claude Code
+    #   adds when it authenticates with a claude.ai sign-in; when the
+    #   request has chatgpt-account-id, the mark of a ChatGPT sign-in; or
+    #   when the credential is an OAuth access token (sk-ant-oat...);
     # - :none without x-api-key and without a Bearer token;
     # - :api_key when the one credential (x-api-key, or a Bearer token, or
     #   both with the same value, as Claude Code's apiKeyHelper sends it)
     #   has the form of an Anthropic API key, sk-ant-api..., the form that
     #   Claude Code itself checks for;
     # - :other for anything else: two different credentials, an
-    #   Authorization header that is not a Bearer token, an Admin API key,
-    #   a key of another provider.
+    #   Authorization header that is not a Bearer token, a credential header
+    #   that came twice, an Admin API key, a key of another provider.
     def classify(headers)
-      beta = headers['anthropic-beta'].to_s
-      return :oauth if beta.split(',').any? { |value| value.strip.downcase.start_with?('oauth-') }
+      return :oauth if Kit.oauth_beta?(headers) || Kit.chatgpt_account?(headers)
+      return :other if Kit.repeated?(headers, 'x-api-key') || Kit.repeated?(headers, 'Authorization')
 
-      key = headers['x-api-key'].to_s.strip
-      authorization = headers['Authorization'].to_s
+      key = Kit.header(headers, 'x-api-key').strip
+      authorization = Kit.header(headers, 'Authorization')
       token = Kit.bearer(authorization)
       return :other if !authorization.empty? && token.nil?
 

@@ -28,11 +28,16 @@ OAUTH_TOKEN = "sk-ant-oat01-TESTOAUTH-not-real-1234567890"
 CHATGPT_JWT = "eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiJ0ZXN0In0.TESTSIGNATUREnotreal"
 SECRETS = [ANTHROPIC_KEY, OPENAI_KEY, OAUTH_TOKEN, CHATGPT_JWT, CONTROL_TOKEN, "TESTKEY", "TESTOAUTH"]
 
+# A word of the prompt and the text of the mock's answers, which must never
+# reach the proxy's log.
+PROMPT_MARKER = "PROMPT-MARKER-7f3a"
+RESPONSE_MARKER = "mock-text"
 MESSAGES_BODY = json.dumps({"model": "claude-test", "max_tokens": 10, "stream": True,
-                            "messages": [{"role": "user", "content": "hello é"}],
+                            "messages": [{"role": "user", "content": f"hello é {PROMPT_MARKER}"}],
                             "system": [{"type": "text", "text": "x", "cache_control": {"type": "ephemeral"}}]},
                            separators=(",", ":")).encode()
-RESPONSES_BODY = json.dumps({"model": "gpt-test", "stream": True, "input": "hello", "store": False}).encode()
+RESPONSES_BODY = json.dumps({"model": "gpt-test", "stream": True, "input": f"hello {PROMPT_MARKER}",
+                             "store": False}).encode()
 
 failures = []
 cors_seen = []
@@ -49,10 +54,10 @@ def check(cond, name, detail=""):
 def request(port, method, path, headers=None, body=None, host=None):
     """Returns (status, headers dict with lower-case names, body bytes)."""
     c = http.client.HTTPConnection("127.0.0.1", port, timeout=30)
-    h = {"Host": host or f"127.0.0.1:{port}"}
-    h.update(headers or {})
+    pairs = [("Host", host or f"127.0.0.1:{port}")]
+    pairs += list(headers.items()) if isinstance(headers, dict) else list(headers or [])
     c.putrequest(method, path, skip_host=True, skip_accept_encoding=True)
-    for k, v in h.items():
+    for k, v in pairs:
         c.putheader(k, v)
     if body is not None:
         c.putheader("Content-Length", str(len(body)))
@@ -170,6 +175,16 @@ refusals = [
      {"authorization": f"Bearer {CHATGPT_JWT}", "chatgpt-account-id": "acct-test", "session-id": "s-chatgpt"}, "oauth"),
     ("a JWT without chatgpt-account-id", "/v1/responses", {"authorization": f"Bearer {CHATGPT_JWT}"}, "oauth"),
     ("an Anthropic key on the Responses API", "/v1/responses", {"authorization": f"Bearer {ANTHROPIC_KEY}"}, "other"),
+    ("the OAuth capability in a second anthropic-beta header", "/v1/messages",
+     [("x-api-key", ANTHROPIC_KEY), ("anthropic-beta", "prompt-caching-2024-07-31"), ("anthropic-beta", "oauth-2025-04-20")],
+     "oauth"),
+    ("x-api-key sent twice", "/v1/messages", [("x-api-key", ANTHROPIC_KEY), ("x-api-key", ANTHROPIC_KEY)], "other"),
+    ("chatgpt-account-id on the Messages API", "/v1/messages",
+     {"x-api-key": ANTHROPIC_KEY, "chatgpt-account-id": "acct-test"}, "oauth"),
+    ("the OAuth capability on the Responses API", "/v1/responses",
+     {"authorization": f"Bearer {OPENAI_KEY}", "anthropic-beta": "oauth-2025-04-20"}, "oauth"),
+    ("an x-api-key beside an OpenAI key", "/v1/responses",
+     {"authorization": f"Bearer {OPENAI_KEY}", "x-api-key": ANTHROPIC_KEY}, "other"),
 ]
 for name, path, hdrs, kind in refusals:
     status, hs, data = request(PROXY, "POST", path, hdrs, MESSAGES_BODY if "messages" in path else RESPONSES_BODY)
@@ -178,6 +193,19 @@ for name, path, hdrs, kind in refusals:
     fmt_ok = (body.get("type") == "error" and err.get("type") == "authentication_error") if "messages" in path \
         else (err.get("code") == "invalid_api_key")
     check(status == 401 and fmt_ok and "x-mock-provider" not in hs, f"401 for {name}", f"{status} {data[:120]!r}")
+
+# --- the other forms of an Anthropic API key pass
+status, hs, _ = request(PROXY, "POST", "/v1/messages", {"authorization": f"Bearer {ANTHROPIC_KEY}"}, MESSAGES_BODY)
+check(status == 200 and hs.get("x-mock-authorization") == f"Bearer {ANTHROPIC_KEY}" and hs.get("x-mock-x-api-key") == "-",
+      "an Anthropic key in Authorization: Bearer only is forwarded unchanged", str(status))
+status, hs, _ = request(PROXY, "POST", "/v1/messages",
+                        {"authorization": f"Bearer {ANTHROPIC_KEY}", "x-api-key": ANTHROPIC_KEY}, MESSAGES_BODY)
+check(status == 200 and hs.get("x-mock-authorization") == f"Bearer {ANTHROPIC_KEY}"
+      and hs.get("x-mock-x-api-key") == ANTHROPIC_KEY, "the same Anthropic key in both headers is forwarded unchanged")
+status, _, _ = request(PROXY, "POST", "/v1/messages",
+                       [("x-api-key", ANTHROPIC_KEY), ("x-claude-code-session-id", "dup-1"),
+                        ("x-claude-code-session-id", "dup-2")], MESSAGES_BODY)
+check(status == 200, "a session header sent twice does not fail the request", str(status))
 
 # --- HEAD /api/hello goes on without any credential
 status, hs, _ = request(PROXY, "HEAD", "/api/hello",
@@ -215,7 +243,8 @@ request(PROXY, "POST", "/v1/responses",
 request(PROXY, "POST", "/v1/messages", {"x-claude-code-session-id": "sess-one"}, MESSAGES_BODY)
 s = summary()
 one, two = session_row(s, "sess-one"), session_row(s, "sess-two")
-check(one is not None and one["requests"] == 3 and one["refused"] == 1 and one["input_tokens"] == 40
+check(one is not None and one["requests"] == 3 and one["forwarded"] == 2 and one["refused_credential"] == 1
+      and one["refused_budget"] == 0 and one["input_tokens"] == 40 and one["total_tokens"] == 287
       and one["output_tokens"] == 7 and one["cache_read_tokens"] == 200 and one["cache_write_tokens"] == 40
       and one["model"] == "claude-test" and one["provider"] == "anthropic",
       "summary: the session of the Messages API", json.dumps(one))
@@ -223,7 +252,13 @@ check(two is not None and two["requests"] == 1 and two["input_tokens"] == 7 and 
       and two["cache_read_tokens"] == 50 and two["cache_write_tokens"] == 0 and two["model"] == "gpt-test"
       and two["provider"] == "openai",
       "summary: the session of the Responses API", json.dumps(two))
-check(s["day"]["requests"] == 3 and s["day"]["input_tokens"] == 47, "summary: the totals of the day", json.dumps(s["day"]))
+check(s["day"]["requests"] == 4 and s["day"]["forwarded"] == 3 and s["day"]["refused_credential"] == 1
+      and s["day"]["input_tokens"] == 47 and s["day"]["total_tokens"] == 348,
+      "summary: the day counts every request as the sessions do", json.dumps(s["day"]))
+request(PROXY, "POST", "/v1/responses", openai_headers("sess-two", **{"x-mock-status": "529"}), RESPONSES_BODY)
+two = session_row(summary(), "sess-two")
+check(two["upstream_errors"] == 1 and two["error_status"] == 529 and two["error_at"] and two["forwarded"] == 2
+      and two["requests"] == 2, "summary: an error of the provider, with its status and time", json.dumps(two))
 check(len(json.dumps(s)) < 200_000 and len(s["sessions"]) <= 50, "summary is bounded")
 
 # --- budgets: 429 with retry-after
@@ -237,6 +272,10 @@ check(first[0] == 200 and second[0] == 429 and second[1].get("retry-after") == "
       "the session budget answers 429 with retry-after", f"{first[0]} {second[0]} {second[1].get('retry-after')}")
 other = request(PROXY, "POST", "/v1/messages", anthropic_headers("sess-other"), MESSAGES_BODY)
 check(other[0] == 200, "another session still passes")
+stopped = session_row(summary(), "sess-budget")
+check(stopped["stopped_by"] == "session" and stopped["stopped_at"] and stopped["refused_budget"] == 1
+      and stopped["budget_used"] >= 1000 and stopped["forwarded"] == 1,
+      "summary: the session stopped by its budget, with the time", json.dumps(stopped))
 request(PROXY, "POST", "/v1/responses", openai_headers("sess-big", **{"x-mock-input": "100000"}), RESPONSES_BODY)
 day = request(PROXY, "POST", "/v1/responses", openai_headers("sess-after"), RESPONSES_BODY)
 ra = int(day[1].get("retry-after", "0"))
@@ -269,6 +308,8 @@ check(status == 403, "a cross-site Origin gets 403, also with the control token"
 status, _, _ = request(PROXY, "POST", "/v1/messages",
                        anthropic_headers("s-origin", origin="http://attacker.example"), MESSAGES_BODY)
 check(status == 403, "an API request with a cross-site Origin gets 403")
+status, _, _ = request(PROXY, "POST", "/v1/messages", anthropic_headers("s-origin", origin="null"), MESSAGES_BODY)
+check(status == 403, "Origin: null gets 403")
 status, _, _ = request(PROXY, "GET", "/api/summary", {"origin": f"http://127.0.0.1:{PROXY}"})
 check(status == 200, "the proxy's own origin is accepted")
 
@@ -295,6 +336,7 @@ for l in lines:
     except ValueError:
         failures.append("log line is JSON")
 check(len(parsed) > 40, "the access log has one JSON line per request", str(len(parsed)))
+check(PROMPT_MARKER not in log and RESPONSE_MARKER not in log, "no prompt or response text in the proxy's log")
 leaked = [s for s in SECRETS if s in log]
 check(not leaked, "no key or token in the proxy's log", f"{len(leaked)} found")
 kinds = {p["credential"] for p in parsed}

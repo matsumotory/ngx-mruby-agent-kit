@@ -34,7 +34,7 @@ require 'json'
 require 'socket'
 
 module MockUpstream
-  TEXT = 'hi '
+  TEXT = 'mock-text '
 
   module_function
 

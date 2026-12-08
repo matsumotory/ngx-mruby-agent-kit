@@ -11,7 +11,7 @@ module Kit
   SESSIONS = 'agent_kit_sessions'
   # Records of a session are kept for 7 days after its last request.
   SESSION_TTL = 7 * 86_400
-  # The counter of a day is kept for 2 days.
+  # The counters of a day are kept for 2 days.
   DAY_TTL = 2 * 86_400
   # retry-after of a used-up session budget: the session cannot go on, so
   # the agent should not retry it (Claude Code shows the error at once for
@@ -22,9 +22,11 @@ module Kit
   # A session id is kept when it is 1 to 128 of these characters;
   # otherwise the request counts under the fallback of its provider.
   SESSION_ID = /\A[A-Za-z0-9._:-]{1,128}\z/
-  # The fields that count, in the order of /api/summary.
-  COUNTERS = %w[requests refused errors input_tokens output_tokens cache_read_tokens cache_write_tokens].freeze
   TOKEN_FIELDS = %w[input_tokens output_tokens cache_read_tokens cache_write_tokens].freeze
+  # What became of a request. Every request of the API paths counts once in
+  # requests and once in one of these.
+  OUTCOMES = %w[forwarded refused_credential refused_budget refused_request].freeze
+  REFUSALS = { 400 => 'refused_request', 401 => 'refused_credential', 429 => 'refused_budget' }.freeze
 
   module_function
 
@@ -47,14 +49,6 @@ module Kit
     n > 0 ? n : nil
   end
 
-  def day_budget
-    @day_budget
-  end
-
-  def session_budget
-    @session_budget
-  end
-
   # The date of today in UTC (YYYY-MM-DD), which the budget of the day uses.
   def today(now = Time.now.utc)
     format('%04d-%02d-%02d', now.year, now.month, now.day)
@@ -64,6 +58,33 @@ module Kit
   # again.
   def seconds_to_midnight(now = Time.now.utc)
     86_400 - (now.hour * 3600 + now.min * 60 + now.sec)
+  end
+
+  # A request header as one String. Headers_in#[] returns an Array for a
+  # header that came more than once; its values are joined with ", ", as
+  # HTTP allows for a header whose value is a list.
+  def header(headers, name)
+    value = headers[name]
+    value.is_a?(Array) ? value.map(&:to_s).join(', ') : value.to_s
+  end
+
+  # True when the header came more than once.
+  def repeated?(headers, name)
+    value = headers[name]
+    value.is_a?(Array) && value.length > 1
+  end
+
+  # True when anthropic-beta has an OAuth capability (a value that starts
+  # with "oauth-"), which Claude Code adds when it authenticates with a
+  # claude.ai sign-in (Claude Code gateway compatibility guide).
+  def oauth_beta?(headers)
+    header(headers, 'anthropic-beta').split(',').any? { |value| value.strip.downcase.start_with?('oauth-') }
+  end
+
+  # True when the request has the header that Codex sends with a ChatGPT
+  # sign-in.
+  def chatgpt_account?(headers)
+    !header(headers, 'chatgpt-account-id').strip.empty?
   end
 
   # The Bearer token of an Authorization header, or nil. The scheme is
@@ -81,24 +102,24 @@ module Kit
   # and otherwise sends it on to the provider unchanged.
   def admit(r, provider)
     v = Nginx::Var.new
+    h = r.headers_in
     v.kit_api = provider.api_name(r.uri)
-    sid = provider.session_id(r.headers_in)
-    sid = "#{provider::NAME}-without-session" unless sid && sid =~ SESSION_ID
+    sid = h[provider::SESSION_HEADER]
+    sid = "#{provider::NAME}-without-session" unless sid.is_a?(String) && sid =~ SESSION_ID
     v.kit_session = sid
     r.store[:session] = sid
     r.store[:provider] = provider::NAME
 
-    unless r.headers_in['Upgrade'].to_s.empty?
-      v.kit_credential = provider.classify(r.headers_in).to_s
-      return reject(r, provider, 400, 'the WebSocket transport is not supported by this proxy')
-    end
-
-    kind = provider.classify(r.headers_in)
+    kind = provider.classify(h)
     v.kit_credential = kind.to_s
+    return reject(r, provider, 400, 'the WebSocket transport is not supported by this proxy') unless header(h, 'Upgrade').empty?
     return reject(r, provider, 401, provider.refusal(kind)) unless kind == :api_key
 
     over = over_budget(sid)
-    return reject(r, provider, 429, over[0], over[1]) if over
+    if over
+      r.store[:budget] = over[2]
+      return reject(r, provider, 429, over[0], over[1])
+    end
 
     r.store[:forwarded] = true
     route(v, provider)
@@ -113,7 +134,7 @@ module Kit
       admit(r, Anthropic)
     elsif OpenAI.classify(h) == :api_key
       admit(r, OpenAI)
-    elsif !h['anthropic-version'].to_s.empty? || !h['x-api-key'].to_s.empty?
+    elsif !header(h, 'anthropic-version').empty? || !header(h, 'x-api-key').empty?
       admit(r, Anthropic)
     else
       admit(r, OpenAI)
@@ -137,17 +158,17 @@ module Kit
     v.kit_upstream_host = v.send(provider::HOST_VARIABLE)
   end
 
-  # [message, retry-after] when the session or the day has used up its
-  # budget of tokens, or nil.
+  # [message, retry-after, which budget] when the session or the day has
+  # used up its budget of tokens, or nil.
   def over_budget(sid)
     return nil unless @day_budget || @session_budget
 
     dict = Nginx::SharedDict[BUDGET]
     if @session_budget && dict.get("session:#{sid}").to_i >= @session_budget
-      return ["the token budget of this session (#{@session_budget}) is used up", SESSION_RETRY_AFTER]
+      return ["the token budget of this session (#{@session_budget}) is used up", SESSION_RETRY_AFTER, 'session']
     end
     if @day_budget && dict.get("day:#{today}").to_i >= @day_budget
-      return ["the token budget of the day (#{@day_budget}, UTC) is used up", seconds_to_midnight]
+      return ["the token budget of the day (#{@day_budget}, UTC) is used up", seconds_to_midnight, 'day']
     end
 
     nil
@@ -156,7 +177,6 @@ module Kit
   # Answers the request itself, with a JSON error body in the format of the
   # provider's API.
   def reject(r, provider, status, message, retry_after = nil)
-    r.store[:refused] = true
     r.content_type = 'application/json'
     r.headers_out['retry-after'] = retry_after.to_s if retry_after
     Nginx.rputs JSON.generate(provider.error_body(status, message))
@@ -169,10 +189,9 @@ module Kit
     provider.read_usage(Nginx::Filter::Event.new, r.store)
   end
 
-  # The log handler: assigns the variables of the log line, adds the
-  # request to the records of its session and charges its tokens to the
-  # budgets. A request that the proxy did not send on (a refusal) counts
-  # as refused and charges nothing.
+  # The log handler: assigns the variables of the log line, charges the
+  # tokens of a forwarded request to the budgets, and adds the request to
+  # the records of its session and of its day.
   def record(r)
     store = r.store
     sid = store[:session]
@@ -188,10 +207,26 @@ module Kit
       v.set("kit_#{f}", n.to_i.to_s)
     end
     v.kit_model = store[:model].to_s if store[:model]
-
     status = v.status.to_i
-    sessions = Nginx::SharedDict[SESSIONS]
+    total = tokens.values.inject(0) { |a, b| a + b }
+    day = today
+
+    # The budgets first, apart from the records: a full zone of records must
+    # not let tokens escape the budget.
+    if store[:forwarded] && total > 0
+      begin
+        budget = Nginx::SharedDict[BUDGET]
+        budget.incr("day:#{day}", total, DAY_TTL)
+        budget.incr("session:#{sid}", total, SESSION_TTL)
+      rescue Nginx::SharedDict::FullError => e
+        Nginx.errlogger Nginx::LOG_ERR, "agent kit: the budget dictionary is full: #{e.message}"
+      end
+    end
+
+    outcome = store[:forwarded] ? 'forwarded' : (REFUSALS[status] || 'refused_request')
+    upstream_error = store[:forwarded] && status >= 400
     now = Time.now.to_i
+    sessions = Nginx::SharedDict[SESSIONS]
     key = "s:#{sid}:"
     sessions.set("i:#{sid}", now, SESSION_TTL)
     sessions.set("#{key}first", now, SESSION_TTL) unless sessions.get("#{key}first")
@@ -199,50 +234,55 @@ module Kit
     sessions.set("#{key}provider", store[:provider].to_s, SESSION_TTL)
     sessions.set("#{key}model", store[:model].to_s, SESSION_TTL) if store[:model]
     sessions.set("#{key}status", status, SESSION_TTL)
-    sessions.incr("#{key}requests", 1, SESSION_TTL)
-    sessions.incr("#{key}refused", 1, SESSION_TTL) if store[:refused]
-    sessions.incr("#{key}errors", 1, SESSION_TTL) if store[:forwarded] && status >= 400
-    tokens.each { |f, n| sessions.incr("#{key}#{f}", n, SESSION_TTL) }
-
-    total = tokens.values.inject(0) { |a, b| a + b }
-    return unless store[:forwarded] && total > 0
-
-    day = today
-    sessions.incr("d:#{day}:requests", 1, DAY_TTL)
-    tokens.each { |f, n| sessions.incr("d:#{day}:#{f}", n, DAY_TTL) }
-    budget = Nginx::SharedDict[BUDGET]
-    budget.incr("day:#{day}", total, DAY_TTL)
-    budget.incr("session:#{sid}", total, SESSION_TTL)
+    [key, "d:#{day}:"].each do |k|
+      ttl = k == key ? SESSION_TTL : DAY_TTL
+      sessions.incr("#{k}requests", 1, ttl)
+      sessions.incr("#{k}#{outcome}", 1, ttl)
+      sessions.incr("#{k}upstream_errors", 1, ttl) if upstream_error
+      tokens.each { |f, n| sessions.incr("#{k}#{f}", n, ttl) }
+    end
+    if upstream_error
+      sessions.set("#{key}error_status", status, SESSION_TTL)
+      sessions.set("#{key}error_at", now, SESSION_TTL)
+    end
+    if outcome == 'refused_budget'
+      sessions.set("#{key}stopped_at", now, SESSION_TTL) unless sessions.get("#{key}stopped_at")
+      sessions.set("#{key}stopped_last", now, SESSION_TTL)
+      sessions.set("#{key}stopped_by", store[:budget].to_s, SESSION_TTL)
+    end
   rescue Nginx::SharedDict::FullError => e
-    Nginx.errlogger Nginx::LOG_ERR, "agent kit: a shared dictionary is full: #{e.message}"
+    Nginx.errlogger Nginx::LOG_ERR, "agent kit: the records dictionary is full: #{e.message}"
   end
 
   # GET /api/summary: the day's totals and the most recent sessions, as
   # JSON. The output is bounded: at most SUMMARY_SESSIONS sessions.
   def summary(r)
     sessions = Nginx::SharedDict[SESSIONS]
+    budget = Nginx::SharedDict[BUDGET]
     ids = sessions.keys('i:', 1024)
     seen = ids.map { |k| [k[2..-1], sessions.get(k).to_i] }
     seen.sort! { |a, b| b[1] <=> a[1] }
     listed = seen[0, SUMMARY_SESSIONS] || []
     rows = listed.map do |sid, _|
       key = "s:#{sid}:"
-      row = { 'id' => sid, 'provider' => sessions.get("#{key}provider"), 'model' => sessions.get("#{key}model"),
-              'first_seen' => sessions.get("#{key}first"), 'last_seen' => sessions.get("#{key}last"),
-              'last_status' => sessions.get("#{key}status") }
-      COUNTERS.each { |f| row[f] = sessions.get("#{key}#{f}").to_i }
+      row = { 'id' => sid }
+      %w[provider model].each { |f| row[f] = sessions.get("#{key}#{f}") }
+      %w[first last status error_status error_at stopped_at stopped_last stopped_by].each do |f|
+        row[f] = sessions.get("#{key}#{f}")
+      end
+      counts(sessions, key, row)
+      row['budget_used'] = budget.get("session:#{sid}").to_i
       row
     end
     day = today
-    totals = { 'date' => day, 'requests' => sessions.get("d:#{day}:requests").to_i }
-    TOKEN_FIELDS.each { |f| totals[f] = sessions.get("d:#{day}:#{f}").to_i }
-    budget = Nginx::SharedDict[BUDGET]
+    totals = { 'date' => day }
+    counts(sessions, "d:#{day}:", totals)
     body = {
       'generated_at' => Time.now.to_i,
       'day' => totals,
       'budgets' => {
         'day_tokens' => @day_budget, 'day_used' => budget.get("day:#{day}").to_i,
-        'session_tokens' => @session_budget
+        'day_resets_at' => Time.now.to_i + seconds_to_midnight, 'session_tokens' => @session_budget
       },
       'sessions' => rows,
       'truncated' => seen.length > SUMMARY_SESSIONS || ids.length >= 1024
@@ -253,6 +293,12 @@ module Kit
     Nginx.return Nginx::HTTP_OK
   end
 
+  # The counters under prefix into row, with the total of the tokens.
+  def counts(dict, prefix, row)
+    (['requests', 'upstream_errors'] + OUTCOMES + TOKEN_FIELDS).each { |f| row[f] = dict.get("#{prefix}#{f}").to_i }
+    row['total_tokens'] = TOKEN_FIELDS.inject(0) { |sum, f| sum + row[f] }
+  end
+
   # POST /api/reset with the control token: removes every record and every
   # counter of the budgets.
   def reset(r)
@@ -261,7 +307,7 @@ module Kit
     return plain_error(r, 405, 'use POST') unless r.method == 'POST'
     return plain_error(r, 403, 'the control endpoints are off: no AGENT_KIT_CONTROL_TOKEN') unless @control_token
 
-    given = bearer(r.headers_in['Authorization'])
+    given = repeated?(r.headers_in, 'Authorization') ? nil : bearer(header(r.headers_in, 'Authorization'))
     unless given && same_string?(given, @control_token)
       v.kit_credential = given ? 'other' : 'none'
       return plain_error(r, 401, 'this endpoint needs the control token of the kit')

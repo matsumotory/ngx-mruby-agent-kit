@@ -5,6 +5,10 @@ module Kit
     NAME = 'openai'
     ORIGIN_VARIABLE = :kit_openai_origin
     HOST_VARIABLE = :kit_openai_host
+    # Codex sends the id of its session in session-id, and of the thread
+    # in thread-id (build_session_headers in codex-rs/codex-api of the
+    # Codex source, the same in Codex CLI 0.174.0).
+    SESSION_HEADER = 'session-id'
     ERROR_CODES = { 400 => 'invalid_request_error', 401 => 'invalid_api_key', 403 => 'permission_denied',
                     404 => 'not_found', 429 => 'rate_limit_exceeded' }.freeze
 
@@ -14,29 +18,27 @@ module Kit
       uri == '/v1/models' ? 'models' : 'responses'
     end
 
-    # Codex sends the id of its session in session-id, and of the thread
-    # in thread-id (build_session_headers in codex-rs/codex-api of the
-    # Codex source, the same in Codex CLI 0.174.0).
-    def session_id(headers)
-      headers['session-id']
-    end
-
     # The kind of credential that the request carries:
     #
     # - :oauth when the request has chatgpt-account-id, which Codex sends
-    #   with the token of a ChatGPT sign-in, or when the Bearer token is a
-    #   JWT (three dot-separated parts starting with eyJ), the form of that
-    #   token;
+    #   with the token of a ChatGPT sign-in; when anthropic-beta has an
+    #   OAuth capability, the mark of a claude.ai sign-in; or when the
+    #   Bearer token is a JWT (three dot-separated parts starting with eyJ),
+    #   the form of the ChatGPT token;
     # - :none without an Authorization header;
     # - :api_key for a Bearer token that starts with "sk-", the form of the
     #   OpenAI API keys (project keys sk-proj-..., service account keys
     #   sk-svcacct-...), except an Admin API key (sk-admin-...) and an
     #   Anthropic key (sk-ant-...);
-    # - :other for anything else.
+    # - :other for anything else: an x-api-key header (the OpenAI API does
+    #   not read it, and it would carry another provider's key to OpenAI),
+    #   an Authorization header that came twice.
     def classify(headers)
-      return :oauth unless headers['chatgpt-account-id'].to_s.empty?
+      return :oauth if Kit.chatgpt_account?(headers) || Kit.oauth_beta?(headers)
+      return :other unless Kit.header(headers, 'x-api-key').strip.empty?
+      return :other if Kit.repeated?(headers, 'Authorization')
 
-      authorization = headers['Authorization'].to_s
+      authorization = Kit.header(headers, 'Authorization')
       return :none if authorization.empty?
 
       token = Kit.bearer(authorization)
