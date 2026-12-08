@@ -55,6 +55,22 @@ if "$CONNECT" claude-code undo --project "$P" >/dev/null 2>&1; then not_ok "undo
 "$CONNECT" claude-code undo --force --project "$P" >/dev/null
 same "$P/.claude/settings.local.json" "$T/before.json" "undo --force restores the copy kept before apply"
 
+# --- Claude Code, which saves a permission grant after apply
+"$CONNECT" claude-code apply --yes --project "$P" >/dev/null
+python3 -I -c 'import json,sys; p=sys.argv[1]; d=json.load(open(p)); d["permissions"]["allow"].append("Bash(make)"); open(p,"w").write(json.dumps(d, indent=2))' "$P/.claude/settings.local.json"
+"$CONNECT" claude-code undo --project "$P" >/dev/null && ok "undo accepts a file that the agent changed after apply" || not_ok "undo accepts a file that the agent changed after apply"
+v=$(python3 -I -c 'import json,sys; d=json.load(open(sys.argv[1])); print(sorted(d["env"]), d["permissions"]["allow"])' "$P/.claude/settings.local.json")
+[ "$v" = "['FOO'] ['Bash(ls)', 'Bash(make)']" ] && ok "undo removes only ANTHROPIC_BASE_URL and keeps the agent's change" || not_ok "undo removes only ANTHROPIC_BASE_URL and keeps the agent's change ($v)"
+cp -p "$T/before.json" "$P/.claude/settings.local.json"
+
+P3="$T/project3"
+mkdir -p "$P3"
+"$CONNECT" claude-code apply --yes --project "$P3" >/dev/null
+printf '{"env":{"ANTHROPIC_BASE_URL":"http://127.0.0.1:18499"},"permissions":{"allow":["Read"]}}\n' > "$P3/.claude/settings.local.json"
+"$CONNECT" claude-code undo --project "$P3" >/dev/null
+v=$(cat "$P3/.claude/settings.local.json" | tr -d ' \n')
+[ "$v" = '{"permissions":{"allow":["Read"]}}' ] && ok "undo of a file that apply created keeps what the agent added" || not_ok "undo of a file that apply created keeps what the agent added ($v)"
+
 # --- Codex, with a config.toml without a final newline
 mkdir -p "$CODEX_HOME"
 printf 'model = "gpt-x"\n\n[profiles.old]\nmodel = "y"' > "$CODEX_HOME/config.toml"
@@ -75,6 +91,35 @@ fi
 "$CONNECT" codex undo >/dev/null
 same "$CODEX_HOME/config.toml" "$T/before.toml" "codex undo restores config.toml byte for byte"
 [ ! -e "$CODEX_HOME/agent-kit.config.toml" ] && ok "codex undo removes the profile file" || not_ok "codex undo removes the profile file"
+
+# --- Codex, which saves a trusted project after apply
+"$CONNECT" codex apply --yes >/dev/null
+printf '\n[projects."/work"]\ntrust_level = "trusted"\n' >> "$CODEX_HOME/config.toml"
+"$CONNECT" codex undo >/dev/null && ok "codex undo accepts a config.toml that Codex changed after apply" || not_ok "codex undo accepts a config.toml that Codex changed after apply"
+{ cat "$T/before.toml"; printf '\n\n[projects."/work"]\ntrust_level = "trusted"\n'; } > "$T/expected.toml"
+same "$CODEX_HOME/config.toml" "$T/expected.toml" "codex undo removes only the appended block and keeps the trusted project"
+[ ! -e "$CODEX_HOME/agent-kit.config.toml" ] && ok "codex undo removes the profile file then" || not_ok "codex undo removes the profile file then"
+cp -p "$T/before.toml" "$CODEX_HOME/config.toml"
+
+# --- Codex, with an edited profile: undo changes nothing
+"$CONNECT" codex apply --yes >/dev/null
+cp -p "$CODEX_HOME/config.toml" "$T/applied.toml"
+printf 'model = "other"\n' >> "$CODEX_HOME/agent-kit.config.toml"
+if "$CONNECT" codex undo >/dev/null 2>&1; then not_ok "codex undo refuses an edited profile file"; else ok "codex undo refuses an edited profile file"; fi
+same "$CODEX_HOME/config.toml" "$T/applied.toml" "the refused codex undo leaves config.toml as it was"
+[ -f "$CODEX_HOME/agent-kit.config.toml" ] && ok "the refused codex undo leaves the profile file" || not_ok "the refused codex undo leaves the profile file"
+"$CONNECT" codex undo --force >/dev/null
+same "$CODEX_HOME/config.toml" "$T/before.toml" "codex undo --force restores config.toml"
+
+# --- Codex, with config.toml as a symbolic link
+mkdir -p "$T/dotfiles"
+mv "$CODEX_HOME/config.toml" "$T/dotfiles/config.toml"
+ln -s "$T/dotfiles/config.toml" "$CODEX_HOME/config.toml"
+"$CONNECT" codex apply --yes >/dev/null
+[ -L "$CODEX_HOME/config.toml" ] && grep -q ngx_mruby_agent_kit "$T/dotfiles/config.toml" && ok "codex apply writes through a symbolic link and keeps it" || not_ok "codex apply writes through a symbolic link and keeps it"
+"$CONNECT" codex undo >/dev/null
+[ -L "$CODEX_HOME/config.toml" ] && ok "codex undo keeps the symbolic link" || not_ok "codex undo keeps the symbolic link"
+same "$T/dotfiles/config.toml" "$T/before.toml" "codex undo restores the linked file byte for byte"
 
 # --- Codex, without CODEX_HOME
 rm -rf "$CODEX_HOME"
