@@ -4,15 +4,21 @@ at the kit and back.
 
     agent-kit-mcp list
     agent-kit-mcp add NAME URL [--allow TOOL,TOOL] [--allow-unpinned]
+    agent-kit-mcp set NAME [--allow TOOL,TOOL | --allow-more TOOL,TOOL | --every-tool]
+                           [--allow-unpinned | --no-allow-unpinned]
     agent-kit-mcp remove NAME
     agent-kit-mcp url NAME
     agent-kit-mcp connect claude-code NAME plan|apply|undo [--yes] [--project DIR] [--allow ...] [--allow-unpinned]
-    agent-kit-mcp connect codex NAME plan|apply|undo [--yes] [--allow ...] [--allow-unpinned]
+    agent-kit-mcp connect codex NAME plan|apply|undo [--yes] [--project DIR] [--allow ...] [--allow-unpinned]
     agent-kit-mcp pins [NAME]
-    agent-kit-mcp diff NAME TOOL
-    agent-kit-mcp accept NAME [TOOL]
+    agent-kit-mcp diff NAME [TOOL]
+    agent-kit-mcp accept NAME TOOL HASH
     agent-kit-mcp forget NAME
     agent-kit-mcp save-pins
+
+add registers a new server; on a name that is registered already with the
+same URL, it changes only the settings that it is given, as set does. set
+changes the settings of a registered server and keeps the others.
 
 The registration is servers.json in the directory mcp of the kit's state
 directory; the proxy reads it when agent-kit-start runs. The pins live in
@@ -33,20 +39,28 @@ of the server:
   Code rewrites that file while it runs, so the kit does not write it.
   connect prints the claude mcp commands that move the server, with a
   placeholder for each header value, for the user to run.
+- Claude Code uses one definition of a name: local scope before project
+  scope before user scope, without merging them. A name that more than one
+  scope defines is refused, because the kit could change a definition
+  that Claude Code does not use.
 - Codex, a server of config.toml in CODEX_HOME: the value of its url = line
-  is replaced in place, as for .mcp.json.
+  is replaced in place, as for .mcp.json. A name that a project's
+  .codex/config.toml defines is refused: Codex reads those files above the
+  user's config.toml, and the kit does not change them.
 
 A server whose entry has no header (no token in a header) is refused: it
 may sign in with OAuth, and an OAuth token must not pass through the kit.
 
-A URL is printed without its query, which may hold a key; `url NAME`
-prints the whole URL for the user's own terminal.
+A URL is printed as its scheme and host only, because its path or its
+query may hold a key; `url NAME` prints the whole URL for the user's own
+terminal.
 """
 import argparse
 import hashlib
 import json
 import os
 import re
+import shlex
 import stat
 import sys
 import urllib.error
@@ -58,6 +72,11 @@ from agent_settings import DEFAULT_PORT, kit_env, read_bytes, sha, state_dir, wr
 NAME = re.compile(r"^[A-Za-z0-9_-]{1,64}$")
 URL = re.compile(r"^(https?)://([^/?#\s@]+)(/[^#\s]*)?$")
 PLACEHOLDER = "<your {}>"
+# How much of a change's hash diff prints and accept gives back (the proxy
+# compares as many hexadecimal digits).
+HASH_SHOWN = 16
+# This command, as the user runs it from any directory.
+SELF = shlex.quote(os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "bin", "agent-kit-mcp"))
 
 
 def port():
@@ -77,8 +96,12 @@ def servers_path():
 
 
 def shown(url):
-    """A URL without its query, which may hold a key."""
-    return url.split("?", 1)[0] + ("?…" if "?" in url else "")
+    """The scheme and host of a URL: its path or its query may hold a key."""
+    m = URL.match(url)
+    if not m:
+        return "<a URL that is not valid>"
+    rest = m.group(3) or ""
+    return f"{m.group(1)}://{m.group(2)}" + ("/…" if rest not in ("", "/") else "")
 
 
 def load_servers():
@@ -110,6 +133,10 @@ def check_url(url):
 
 
 def register(name, url, allow, allow_unpinned):
+    """Registers a server. On a name that is registered already with the
+    same URL, only the settings that are given change: an allow-list or
+    the permission for tools that are not pinned is never dropped because
+    an option was left out."""
     if not NAME.match(name):
         sys.exit("the name is 1 to 64 letters, digits, '_' or '-'")
     check_url(url)
@@ -117,13 +144,41 @@ def register(name, url, allow, allow_unpinned):
     old = d["servers"].get(name)
     if old is not None and old.get("url") != url:
         sys.exit(f"{name} is registered already with another URL ({shown(old.get('url', ''))}); remove it first")
-    entry = {"url": url}
+    entry = dict(old) if isinstance(old, dict) else {"url": url}
     if allow is not None:
         entry["allow"] = allow
     if allow_unpinned:
         entry["allow_unpinned"] = True
     d["servers"][name] = entry
     save_servers(d)
+    return entry
+
+
+def change(name, allow=None, more=None, every=False, unpinned=None):
+    """Changes the settings of a registered server, and keeps the others."""
+    d = load_servers()
+    entry = d["servers"].get(name)
+    if not isinstance(entry, dict):
+        sys.exit(f"{name} is not registered; register it with agent-kit-mcp add")
+    if every:
+        entry.pop("allow", None)
+    elif allow is not None:
+        entry["allow"] = allow
+    elif more:
+        if not isinstance(entry.get("allow"), list):
+            sys.exit(f"{name} allows every tool already")
+        entry["allow"] = entry["allow"] + [t for t in more if t not in entry["allow"]]
+    if unpinned is True:
+        entry["allow_unpinned"] = True
+    elif unpinned is False:
+        entry.pop("allow_unpinned", None)
+    save_servers(d)
+    return entry
+
+
+def describe(entry):
+    allow = ", ".join(entry["allow"]) if isinstance(entry.get("allow"), list) else "every tool"
+    return f"allowed: {allow}" + ("; tools that are not pinned allowed" if entry.get("allow_unpinned") else "")
 
 
 def unregister(name):
@@ -186,21 +241,39 @@ def show_pins(name):
 
 
 def diff(name, tool):
+    """Shows each change that waits (of one tool, or of every tool of the
+    server) and the command that accepts that change and no other: it
+    names the change's hash, and the proxy refuses it when the description
+    changed again since."""
     import difflib
     data = control("GET", "/api/mcp/pins")
-    old, _ = pin_text(data.get("pins", {}).get(f"pin:{name}:{tool}"))
-    new, at = pin_text(data.get("changes", {}).get(f"chg:{name}:{tool}"))
-    if new is None and at is None:
-        print(f"{name} {tool}: no change waits for accept")
-        return
-    if old is None or new is None:
-        print(f"{name} {tool}: the description is longer than the kit keeps; compare it in the agent or at the server")
-        return
+    prefix = f"chg:{name}:"
+    keys = [f"{prefix}{tool}"] if tool is not None else sorted(k for k in data.get("changes", {}) if k.startswith(prefix))
+    shown_any = False
 
     def lines(text):
         return json.dumps(json.loads(text), indent=2, sort_keys=True).splitlines(True)
 
-    sys.stdout.write("".join(difflib.unified_diff(lines(old), lines(new), "pinned", "changed")))
+    for key in keys:
+        t = key[len(prefix):]
+        value = data.get("changes", {}).get(key)
+        if value is None:
+            continue
+        shown_any = True
+        try:
+            h = json.loads(value).get("h", "")
+        except ValueError:
+            h = ""
+        old, _ = pin_text(data.get("pins", {}).get(f"pin:{name}:{t}"))
+        new, _ = pin_text(value)
+        print(f"== {name} {t}")
+        if old is None or new is None:
+            print("The description is longer than the kit keeps; compare it in the agent or at the server.")
+        else:
+            sys.stdout.write("".join(difflib.unified_diff(lines(old), lines(new), "pinned", "changed")))
+        print(f"\nTo accept this change, and only this one:\n  {SELF} accept {name} {shlex.quote(t)} {h[:HASH_SHOWN]}\n")
+    if not shown_any:
+        print(f"{name}" + (f" {tool}" if tool is not None else "") + ": no change waits for accept")
 
 
 # Claude Code ----------------------------------------------------------------
@@ -237,22 +310,68 @@ def http_entry_problem(entry, header_keys):
     return None
 
 
-def claude_code(a):
-    project = os.path.abspath(a.project)
-    path = os.path.join(project, ".mcp.json")
+def claude_scopes(project, name):
+    """The definitions of name that Claude Code reads for the project, in its
+    order of precedence: [(scope, path, entry)], local, project, user."""
+    found = []
+    path = claude_json_path()
+    d = {}
     raw = read_bytes(path)
-    entry = None
     if raw is not None:
         try:
-            entry = (json.loads(raw).get("mcpServers") or {}).get(a.name)
+            d = json.loads(raw)
+        except ValueError:
+            d = {}
+    if not isinstance(d, dict):
+        d = {}
+    # The project's entry, keyed by its path; a path that names the same
+    # directory another way (a symbolic link, a doubled "/") counts.
+    for key, value in (d.get("projects") or {}).items():
+        if isinstance(value, dict) and os.path.realpath(key) == os.path.realpath(project):
+            if name in (value.get("mcpServers") or {}):
+                found.append(("local", path, value["mcpServers"][name]))
+            break
+    mcp_json = os.path.join(project, ".mcp.json")
+    raw = read_bytes(mcp_json)
+    if raw is not None:
+        try:
+            servers = json.loads(raw).get("mcpServers") or {}
         except (ValueError, AttributeError):
-            sys.exit(f"{path} is not a JSON object; fix it first")
-    if entry is not None or os.path.exists(record_path(path, a.name)):
+            sys.exit(f"{mcp_json} is not a JSON object; fix it first")
+        if name in servers:
+            found.append(("project", mcp_json, servers[name]))
+    if name in (d.get("mcpServers") or {}):
+        found.append(("user", path, d["mcpServers"][name]))
+    return found
+
+
+def claude_code(a):
+    project = os.path.abspath(a.project)
+    mcp_json = os.path.join(project, ".mcp.json")
+    if a.action == "undo":
+        if os.path.exists(record_path(mcp_json, a.name)):
+            return url_unswap(a, mcp_json, record_path(mcp_json, a.name))
+        return claude_printed(a, project, None, None)
+    if os.path.exists(record_path(mcp_json, a.name)):
+        print(f"{mcp_json}: {a.name} already points at the kit; nothing to change")
+        return
+    found = claude_scopes(project, a.name)
+    if not found:
+        sys.exit(f"no MCP server named {a.name} in {mcp_json} or in {claude_json_path()} "
+                 f"(for the project {project} or for the user)")
+    if len(found) > 1:
+        where = ", ".join(f"{scope} scope ({path})" for scope, path, _ in found)
+        sys.exit(f"{a.name} is defined in more than one scope: {where}. Claude Code uses only the definition of the "
+                 f"first, {found[0][0]} scope, and does not merge them, so the kit could change a definition that "
+                 "Claude Code does not use. Remove the definitions that you do not use (claude mcp remove "
+                 f"{a.name} --scope <scope>), then run this again.")
+    scope, path, entry = found[0]
+    if scope == "project":
         return url_swap(a, path, entry, "json", ("headers", "headersHelper"))
-    return claude_printed(a, project)
+    return claude_printed(a, project, scope, entry)
 
 
-def claude_printed(a, project):
+def claude_printed(a, project, scope, entry):
     """A server of ~/.claude.json: the commands for the user."""
     path = claude_json_path()
     rec = record_path(path, a.name)
@@ -261,35 +380,29 @@ def claude_printed(a, project):
             print(f"{a.name}: nothing to undo")
             return
         r = json.load(open(rec))
-        url = r["url"] if "?" not in r["url"] else f"\"$(agent-kit-mcp url {a.name})\""
-        unregister(a.name) if r.get("registered") else None
+        keyed = "?" in r["url"] or shown(r["url"]).endswith("/…")
+        url = f"\"$({SELF} url {a.name})\"" if keyed else shlex.quote(r["url"])
         os.remove(rec)
-        print(f"{a.name}: removed from the kit. Run these to point Claude Code at the server again "
-              f"(the header values are yours to fill in; the kit never read them):\n")
-        print(f"  claude mcp remove {a.name} --scope {r['scope']}")
-        print("  " + add_command(a.name, r["scope"], url, r["headers"], r["helper"]))
+        if keyed:
+            # The URL may hold a key, so it is not printed: the command
+            # reads it from the kit's registration, which stays until the
+            # user has run it.
+            print(f"{a.name}: run these to point Claude Code at the server again (the header values are yours to "
+                  "fill in; the kit never read them). The last one removes the server from the kit, after the "
+                  "URL was read from it:\n")
+        else:
+            if r.get("registered"):
+                unregister(a.name)
+            print(f"{a.name}: removed from the kit. Run these to point Claude Code at the server again "
+                  "(the header values are yours to fill in; the kit never read them):\n")
+        for line in commands(a.name, r["scope"], r.get("project"), url, r["headers"], r["helper"]):
+            print("  " + line)
+        if keyed:
+            print(f"  {SELF} remove {a.name}")
         return
-    raw = read_bytes(path)
-    scope, entry = None, None
-    if raw is not None:
-        try:
-            d = json.loads(raw)
-        except ValueError:
-            d = {}
-        # The project's entry, keyed by its path; a path that names the same
-        # directory another way (a symbolic link, a doubled "/") counts.
-        local = {}
-        for key, value in (d.get("projects") or {}).items():
-            if isinstance(value, dict) and os.path.realpath(key) == os.path.realpath(project):
-                local = value.get("mcpServers") or {}
-                break
-        if a.name in local:
-            scope, entry = "local", local[a.name]
-        elif a.name in (d.get("mcpServers") or {}):
-            scope, entry = "user", d["mcpServers"][a.name]
-    if entry is None:
-        sys.exit(f"no MCP server named {a.name} in {os.path.join(project, '.mcp.json')} or in {path} "
-                 f"(for the project {project} or for the user)")
+    if os.path.exists(rec):
+        print(f"{a.name} is registered in the kit already; run the commands that apply printed, or undo first")
+        return
     problem = http_entry_problem(entry, ("headers", "headersHelper"))
     if problem:
         sys.exit(f"{a.name} cannot be put behind the kit: {problem}")
@@ -302,9 +415,12 @@ def claude_printed(a, project):
     print(f"apply registers {a.name} in the kit ({servers_path()}) with its URL {shown(url)}"
           + (f", allowed tools {', '.join(a.allow_list)}" if a.allow_list is not None else "")
           + (", tools that are not pinned allowed" if a.allow_unpinned else "")
-          + ", and prints these commands for you to run, with your header values in place of the placeholders:\n")
-    print(f"  claude mcp remove {a.name} --scope {scope}")
-    print("  " + add_command(a.name, scope, kit_url(a.name), headers, helper))
+          + ", and prints these commands for you to run, with your header values in place of the placeholders"
+          + (f". Run them in the project's directory, because a local-scope server belongs to the project that "
+             "the command runs in" if scope == "local" else "")
+          + ":\n")
+    for line in commands(a.name, scope, project if scope == "local" else None, kit_url(a.name), headers, helper):
+        print("  " + line)
     if a.action == "plan" or not a.yes:
         if a.action == "apply":
             sys.exit("\napply needs --yes, after the user has agreed to the plan above")
@@ -313,14 +429,28 @@ def claude_printed(a, project):
     os.makedirs(os.path.dirname(rec), mode=0o700, exist_ok=True)
     with open(rec, "w") as f:
         json.dump({"kind": "printed", "url": url, "scope": scope, "headers": headers, "helper": helper,
-                   "registered": True}, f)
+                   "project": project if scope == "local" else None, "registered": True}, f)
+    os.chmod(rec, 0o600)
     print(f"\n{servers_path()}: {a.name} registered. Run agent-kit-start to load it, then the commands above.")
 
 
+def commands(name, scope, project, url, headers, helper):
+    """claude mcp remove and add for a server of ~/.claude.json. A local-scope
+    server belongs to the project of the directory where the command runs
+    (Claude Code's MCP page), so its commands start in that directory."""
+    cd = f"cd {shlex.quote(project)} && " if project else ""
+    return [f"{cd}claude mcp remove {name} --scope {scope}", cd + add_command(name, scope, url, headers, helper)]
+
+
 def add_command(name, scope, url, headers, helper):
+    """url is a shell word already (quoted, or a command substitution)."""
     if helper:
-        return (f"claude mcp add-json {name} --scope {scope} "
-                f"'{{\"type\":\"http\",\"url\":\"{url}\",\"headersHelper\":\"{PLACEHOLDER.format('headersHelper command')}\"}}'")
+        # add-json takes the static headers and the helper together; Claude
+        # Code merges what the helper prints into the static headers.
+        hs = ",".join(f"{json.dumps(h)}:{json.dumps(PLACEHOLDER.format(h + ' value'))}" for h in headers)
+        body = (f'{{"type":"http","url":"\'{url}\'"' + (f',"headers":{{{hs}}}' if headers else "")
+                + f',"headersHelper":"{PLACEHOLDER.format("headersHelper command")}"}}')
+        return f"claude mcp add-json {name} --scope {scope} '{body}'"
     hs = " ".join(f"--header \"{h}: {PLACEHOLDER.format(h + ' value')}\"" for h in headers)
     return f"claude mcp add --transport http --scope {scope} {name} {url} {hs}".rstrip()
 
@@ -332,19 +462,55 @@ def codex_config():
     return os.path.join(home, "config.toml")
 
 
+def codex_project_files(project):
+    """The project config files of Codex for a directory: .codex/config.toml
+    of each directory from the project root (the nearest directory above
+    with .git, Codex's default marker) down to the directory, or of the
+    directory alone when none has .git (Codex's advanced configuration
+    page). The user's config.toml is not one of them."""
+    chain = []
+    d = os.path.abspath(project)
+    while True:
+        chain.append(d)
+        if os.path.exists(os.path.join(d, ".git")):
+            break
+        parent = os.path.dirname(d)
+        if parent == d:
+            chain = chain[:1]
+            break
+        d = parent
+    user = os.path.realpath(codex_config())
+    files = [os.path.join(x, ".codex", "config.toml") for x in reversed(chain)]
+    return [f for f in files if os.path.isfile(f) and os.path.realpath(f) != user]
+
+
+def toml_servers(path, raw):
+    try:
+        import tomllib
+    except ImportError:
+        sys.exit("python3 3.11 or later is needed to read config.toml (tomllib)")
+    try:
+        return tomllib.loads(raw.decode()).get("mcp_servers") or {}
+    except (ValueError, UnicodeDecodeError) as e:
+        sys.exit(f"{path} is not valid TOML: {e}")
+
+
 def codex(a):
     path = codex_config()
     raw = read_bytes(path)
     entry = None
-    if a.action != "undo" and raw is not None and not os.path.exists(record_path(path, a.name)):
-        try:
-            import tomllib
-        except ImportError:
-            sys.exit("python3 3.11 or later is needed to read config.toml (tomllib)")
-        try:
-            entry = (tomllib.loads(raw.decode()).get("mcp_servers") or {}).get(a.name)
-        except (ValueError, UnicodeDecodeError) as e:
-            sys.exit(f"{path} is not valid TOML: {e}")
+    if a.action != "undo" and not os.path.exists(record_path(path, a.name)):
+        # A project's .codex/config.toml comes before the user's file in
+        # Codex's order of precedence; the kit does not change it, so a
+        # server that one defines would not reach the kit.
+        layers = [f for f in codex_project_files(a.project) if a.name in toml_servers(f, read_bytes(f))]
+        if layers:
+            sys.exit(f"{a.name} is defined in a project's config file of Codex ({', '.join(layers)}), which Codex "
+                     f"reads above {path} for a trusted project. The kit changes only {path}, so Codex could keep "
+                     "connecting to the server directly. Point that definition at the kit by hand "
+                     f"({kit_url(a.name)}), or move the server to {path} and run this again.")
+        if raw is not None:
+            entry = toml_servers(path, raw).get(a.name)
         if entry is None:
             sys.exit(f"no [mcp_servers.{a.name}] in {path}")
         if isinstance(entry, dict) and "url" in entry:
@@ -454,6 +620,15 @@ def main():
     s.add_argument("url")
     s.add_argument("--allow", help="the tools that may run, separated by commas (default: every tool)")
     s.add_argument("--allow-unpinned", action="store_true", help="let tools run that the kit could not pin")
+    s = sub.add_parser("set")
+    s.add_argument("name")
+    g = s.add_mutually_exclusive_group()
+    g.add_argument("--allow", help="the tools that may run, separated by commas (replaces the list)")
+    g.add_argument("--allow-more", help="tools to add to the allow-list, separated by commas")
+    g.add_argument("--every-tool", action="store_true", help="remove the allow-list: every tool may run")
+    g = s.add_mutually_exclusive_group()
+    g.add_argument("--allow-unpinned", dest="unpinned", action="store_const", const=True)
+    g.add_argument("--no-allow-unpinned", dest="unpinned", action="store_const", const=False)
     s = sub.add_parser("remove")
     s.add_argument("name")
     s = sub.add_parser("url")
@@ -463,17 +638,18 @@ def main():
     s.add_argument("name")
     s.add_argument("action", choices=["plan", "apply", "undo"])
     s.add_argument("--yes", action="store_true", help="apply: the user has agreed to the plan")
-    s.add_argument("--project", default=os.getcwd(), help="claude-code: the project (default: this directory)")
+    s.add_argument("--project", default=os.getcwd(), help="the project (default: this directory)")
     s.add_argument("--allow")
     s.add_argument("--allow-unpinned", action="store_true")
     s = sub.add_parser("pins")
     s.add_argument("name", nargs="?")
     s = sub.add_parser("diff")
     s.add_argument("name")
-    s.add_argument("tool")
+    s.add_argument("tool", nargs="?")
     s = sub.add_parser("accept")
     s.add_argument("name")
-    s.add_argument("tool", nargs="?")
+    s.add_argument("tool")
+    s.add_argument("hash", help="the hash that agent-kit-mcp diff printed for the change")
     s = sub.add_parser("forget")
     s.add_argument("name")
     sub.add_parser("save-pins")
@@ -485,13 +661,14 @@ def main():
             print("no MCP server is registered in the kit")
         for name in sorted(d["servers"]):
             e = d["servers"][name]
-            allow = ", ".join(e["allow"]) if isinstance(e.get("allow"), list) else "every tool"
-            print(f"{name}: {shown(e.get('url', ''))} -> {kit_url(name)}; allowed: {allow}"
-                  + ("; tools that are not pinned allowed" if e.get("allow_unpinned") else ""))
+            print(f"{name}: {shown(e.get('url', ''))} -> {kit_url(name)}; {describe(e)}")
     elif a.cmd == "add":
-        register(a.name, a.url, allow_list(a.allow), a.allow_unpinned)
-        print(f"{servers_path()}: {a.name} registered. Run agent-kit-start to load it, and point the agent at "
-              f"{kit_url(a.name)}.")
+        e = register(a.name, a.url, allow_list(a.allow), a.allow_unpinned)
+        print(f"{servers_path()}: {a.name} registered ({describe(e)}). Run agent-kit-start to load it, and point the "
+              f"agent at {kit_url(a.name)}.")
+    elif a.cmd == "set":
+        e = change(a.name, allow_list(a.allow), allow_list(a.allow_more), a.every_tool, a.unpinned)
+        print(f"{servers_path()}: {a.name} {describe(e)}. Run agent-kit-start to load it.")
     elif a.cmd == "remove":
         print(f"{a.name}: " + ("removed. Run agent-kit-start to unload it." if unregister(a.name) else "not registered"))
     elif a.cmd == "url":
@@ -507,7 +684,7 @@ def main():
     elif a.cmd == "diff":
         diff(a.name, a.tool)
     elif a.cmd == "accept":
-        out = control("POST", "/api/mcp/accept", {"server": a.name, "tool": a.tool})
+        out = control("POST", "/api/mcp/accept", {"server": a.name, "tool": a.tool, "hash": a.hash.lower()})
         print(f"{a.name}: accepted {', '.join(out.get('accepted', [])) or 'nothing (no change was waiting)'}")
         save_pins(quiet=True)
     elif a.cmd == "forget":

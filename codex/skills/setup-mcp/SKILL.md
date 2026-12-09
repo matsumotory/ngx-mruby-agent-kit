@@ -29,7 +29,9 @@ or URLs with keys. Use only the output of the commands below.
 
    Show the user its whole output, unchanged. If it refuses the server
    (no header token, so it may sign in with OAuth; not a table of its own;
-   a URL with a variable), tell the user why and stop.
+   a URL with a variable; a server that a project's `.codex/config.toml`
+   defines, which Codex reads before the user's file and the kit does not
+   change), tell the user why and stop.
 
 4. Before asking, tell the user these points, in your own words:
 
@@ -39,9 +41,10 @@ or URLs with keys. Use only the output of the commands below.
    - The kit stops a call of a tool outside the allow-list; it pins the
      description and input schema of each tool when it first reads them,
      and stops a tool whose description or schema changes until the user
-     accepts the change (`KIT/bin/agent-kit-mcp diff` and `accept`); it
-     stops the tools that it could not pin, unless the user chooses
-     `--allow-unpinned`. To keep a tool out of the model's context, Codex
+     accepts the change (`KIT/bin/agent-kit-mcp diff`, which prints the
+     `accept` command for that change); it stops the tools that it could
+     not pin, and every call to the server after a list that it could not
+     read, unless the user chooses `--allow-unpinned`. To keep a tool out of the model's context, Codex
      has `enabled_tools` and `disabled_tools` for the server.
    - It counts the calls per server, tool and day; it keeps no argument,
      result or token. A server that asks for an OAuth sign-in is not

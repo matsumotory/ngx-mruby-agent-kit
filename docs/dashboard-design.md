@@ -26,7 +26,9 @@ The reader is the developer who runs the agent. They open the page:
    do about it (a budget used up, a provider's error, a refused
    credential, a prompt stopped at the day's threshold, a tool call
    stopped by a rule, an MCP tool whose description changed, an MCP server
-   that asks for OAuth, an MCP tool call that the kit stopped);
+   that asks for OAuth, an MCP server whose list of tools the kit could not
+   read, a full store of pinned descriptions, an MCP tool call that the
+   kit stopped);
 2. to see what today's work used: requests, tokens, and for the
    subscription track the estimated cost at list price;
 3. to compare sessions and projects: which used the most, with which
@@ -137,14 +139,15 @@ In order, each section shown only when it has something to show:
    - tool calls stopped by the rules: when, session, tool, rule, reason;
    - the rules in force, with where each comes from.
 5. **MCP servers behind the kit**:
-   - servers: where each relays to (without the URL's query), the allowed
-     tools, the state of the pins (how many, which changed, a list that
-     could not be read, OAuth), and today's requests, calls, stopped calls
-     and errors;
+   - servers: where each relays to (the scheme and host of its URL only,
+     since a path or a query may hold a key), the allowed tools, the state
+     of the pins (how many, which changed, a list that could not be read,
+     OAuth), and today's requests, calls, stopped calls and errors;
    - tool calls of the day per server and tool: calls, stopped calls with
      their reasons, errors, total and longest time, last call;
    - tool calls stopped by the kit: when, server, tool, and the reason that
-     the agent got.
+     the agent got, after the words "stopped" and the kind of stop, in red
+     at both widths.
 6. The notes: what the figures are and what the kit does not keep.
 
 A section of a track that has no data is hidden; when no source has

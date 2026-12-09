@@ -8,4 +8,4 @@
 set -eu
 ROOT=$(cd "$(dirname "$0")/.." && pwd -P)
 command -v python3 >/dev/null 2>&1 || { echo "agent-kit-mcp: python3 is required" >&2; exit 1; }
-exec python3 -I "$ROOT/scripts/mcp_settings.py" "$@"
+exec python3 -I -B "$ROOT/scripts/mcp_settings.py" "$@"

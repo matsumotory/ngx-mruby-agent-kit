@@ -8,16 +8,24 @@
 #   (removed, so that the kit can read a list of tools). The response comes
 #   back as it arrives, as JSON or as a stream of events, unchanged. The kit
 #   never stores, logs or shows the token.
+# - The kit relays a POST only when its body is one JSON-RPC message (an
+#   object with "jsonrpc": "2.0"); a batch or any other body is refused.
 # - A tools/call of a tool outside the server's allow-list, of a tool whose
-#   description or input schema changed since the kit first read it, or of
-#   a tool that the kit has not read (unless the server allows that) is
-#   answered by the kit with a JSON-RPC error that says why, and does not
-#   reach the server.
+#   description or input schema changed since the kit first read it, of a
+#   tool that the kit has not read, and of any tool of a server whose last
+#   list the kit could not read (unless the server allows tools that are
+#   not pinned) is answered by the kit with a JSON-RPC error that says why,
+#   and does not reach the server.
 # - The kit reads each tools/list response to pin the description and the
-#   input schema of each tool: an SSE response with the event filter, a
-#   JSON response with a Content-Length with the body filter. A JSON
-#   response without a Content-Length passes unread (the body filter of the
-#   ngx_mruby image does not read it), and its tools stay not pinned.
+#   input schema of each tool: an SSE response with the event filter (also
+#   on a GET stream, where a 2025-11-25 server may send the response of a
+#   list again), a JSON response with a Content-Length with the body
+#   filter. A JSON response without a Content-Length passes unread (the
+#   body filter of the ngx_mruby image does not read it), and so does a
+#   compressed one; the server is then marked, and its calls are stopped
+#   until a list is read.
+# - When the zone of the pins is full, the server whose list could not be
+#   recorded is marked in the same way, so that no change goes unnoticed.
 # - A server that answers 401 with an OAuth challenge (resource_metadata)
 #   is marked: the kit relays nothing more to it, because an OAuth token is
 #   bound to the server and must not pass through another party.
@@ -27,9 +35,13 @@ module Kit
   module MCP
     # Records of the calls (counts per day), and the recent stopped calls.
     DICT = 'agent_kit_mcp'
-    # The pins, the changes waiting for the user, and the marks of the
-    # servers (OAuth, a list that could not be read). Never evicted.
+    # The pins and the changes waiting for the user. Never evicted.
     PINS = 'agent_kit_mcp_pins'
+    # The marks of the servers (OAuth, a list that could not be read, the
+    # time of the last list read) and of a full PINS zone. A zone of their
+    # own, so that a full PINS zone cannot keep a mark from being written.
+    # Never evicted; a few entries per registered server.
+    MARKS = 'agent_kit_mcp_marks'
     DIR = '/etc/nginx/kit-mcp'
     NAME = /\A[A-Za-z0-9_-]{1,64}\z/
     URL = %r{\A(https?)://([^/?#\s@]+)(/[^#\s]*)?\z}
@@ -37,11 +49,22 @@ module Kit
     # size, so that the user can see what changed; a longer one keeps its
     # hash only.
     TEXT_MAX = 16_384
+    # The longest tool name that the kit pins and names in a command: the
+    # 128 characters of the MCP specification. A longer name is not pinned,
+    # so its calls are stopped.
+    TOOL_MAX = 128
     # The code of the error that the kit gives a stopped call: the one that
     # the MCP specification gives a call of an unknown tool.
     STOP_CODE = -32_602
+    # The stopped calls that the summary lists, kept in a ring of this many
+    # entries (st:0 ... st:19).
     RECENT_STOPS = 20
+    # The tools of a day that the summary lists (the index ti:<day>).
+    DAY_TOOLS_MAX = 2000
     STOP_KINDS = %w[not_allowed changed not_pinned].freeze
+    # How much of a change's hash agent-kit-mcp diff prints, and accept
+    # must give back.
+    HASH_SHOWN = 16
 
     @servers = {}
     @load_errors = []
@@ -112,19 +135,21 @@ module Kit
         'url' => scheme + '://' + hostport + rest,
         'host' => hostport,
         'sni' => host,
-        # What the dashboard shows: no query, which may hold a key.
-        'where' => scheme + '://' + hostport + rest.split('?')[0],
+        # What the dashboard shows: the scheme and the host only. Some
+        # servers put a key in the path (/s/<key>/mcp) or in the query.
+        'where' => scheme + '://' + hostport,
         'allow' => entry['allow'],
         'allow_unpinned' => entry['allow_unpinned'] == true
       }
     end
 
     # mruby_init_worker: puts the pins, the changes and the marks that
-    # pins.json kept (bin/agent-kit-mcp save-pins) back into the zone, when
-    # the zone does not have them already (after a reload it has them).
+    # pins.json kept (bin/agent-kit-mcp save-pins) back into their zones,
+    # when the zones do not have them already (after a reload they have
+    # them).
     def restore
-      dict = Nginx::SharedDict[PINS]
-      %w[pins changes marks].each do |group|
+      [['pins', PINS], ['changes', PINS], ['marks', MARKS]].each do |group, zone|
+        dict = Nginx::SharedDict[zone]
         entries = @saved[group]
         next unless entries.is_a?(Hash)
 
@@ -150,7 +175,7 @@ module Kit
       v.kit_mcp_server = name
       r.store[:mcp] = name
       route(v, server)
-      mark = Nginx::SharedDict[PINS].get("oauth:#{name}")
+      mark = Nginx::SharedDict[MARKS].get("oauth:#{name}")
       if mark
         r.store[:refused] = true
         return answer(r, 403, error_body(nil, -32_600,
@@ -164,8 +189,9 @@ module Kit
       msg = read_message(r)
       if msg.is_a?(String)
         r.store[:refused] = true
-        return answer(r, 400, error_body(nil, msg == 'batch' ? -32_600 : -32_700, msg == 'batch' ?
-          'ngx-mruby-agent-kit does not relay a batch of JSON-RPC messages; send each message in a request of its own' :
+        return answer(r, 400, error_body(nil, msg == 'not_message' ? -32_600 : -32_700, msg == 'not_message' ?
+          'ngx-mruby-agent-kit relays a body only when it is one JSON-RPC message, an object with "jsonrpc": "2.0"; ' \
+          'it does not relay a batch: send each message in a request of its own' :
           'ngx-mruby-agent-kit could not read the body as one JSON-RPC message, and did not relay it'))
       end
 
@@ -223,14 +249,14 @@ module Kit
       v.kit_mcp_sni = server['sni']
     end
 
-    # [method, id, params.name] of the body, or 'invalid' or 'batch'.
+    # [method, id, params.name] of the body, or 'invalid' (not JSON, or a
+    # member given twice on the path that the kit reads) or 'not_message'
+    # (a batch, or anything that is not one JSON-RPC message).
     def read_message(r)
-      first = begin
-        r.body_json(0)
-      rescue Nginx::JSONError, ArgumentError, RuntimeError, TypeError
-        nil
-      end
-      return 'batch' unless first.nil?
+      # body_json gives nil for a member of a body that is not an object,
+      # so an array (a batch, whatever its first element) or a scalar has
+      # no "jsonrpc" of "2.0".
+      return 'not_message' unless r.body_json('jsonrpc') == '2.0'
 
       method = r.body_json('method')
       id = r.body_json('id')
@@ -260,33 +286,52 @@ module Kit
       hn == tool ? nil : 'Header mismatch: Mcp-Name is not the name of the tool in the body'
     end
 
+    # A tool's name as one word of a shell command, quoted when it needs
+    # it; nil for a name longer than the specification allows.
+    def shell_word(tool)
+      return nil if tool.length > TOOL_MAX || tool.empty?
+      return tool if tool =~ %r{\A[A-Za-z0-9._/:@+=,-]+\z}
+
+      "'" + tool.split("'", -1).join("'\\''") + "'"
+    end
+
+    # A tool's name as the text of a reason or of the dashboard: the name
+    # itself, cut to the specification's length.
+    def shown(tool)
+      tool.length > TOOL_MAX ? tool[0, TOOL_MAX] + '...' : tool
+    end
+
     # [kind, reason] when the kit stops the call, or nil.
     def check_call(name, server, tool)
-      shown = Telemetry.name(tool)
+      text = shown(tool)
+      word = shell_word(tool)
       allow = server['allow']
       if allow && !allow.include?(tool)
-        return ['not_allowed', "the tool #{shown} is not in the kit's allow-list for the MCP server #{name}. " \
-                               'Ask the user to add it if it is needed.']
+        how = word ? "agent-kit-mcp set #{name} --allow-more #{word}" : "agent-kit-mcp set #{name} --allow-more"
+        return ['not_allowed', "the tool #{text} is not in the kit's allow-list for the MCP server #{name}. If it is " \
+                               "needed, the user can add it with #{how}, then agent-kit-start."]
       end
 
-      dict = Nginx::SharedDict[PINS]
-      change = parse(dict.get("chg:#{name}:#{tool}"))
+      change = parse(Nginx::SharedDict[PINS].get("chg:#{name}:#{tool}"))
       if change
-        return ['changed', "the description or the input schema of #{shown} on #{name} changed since the kit first " \
-                           "read it (#{time_text(change['at'])}). It runs again after the user reviews and accepts the " \
-                           "change with agent-kit-mcp accept #{name} #{shown}."]
+        how = word ? "agent-kit-mcp diff #{name} #{word}" : "agent-kit-mcp diff #{name}"
+        return ['changed', "the description or the input schema of #{text} on #{name} changed since the kit first " \
+                           "read it (#{time_text(change['at'])}). It runs again after the user reviews the change with " \
+                           "#{how} and accepts it with the command that diff prints."]
       end
-      return nil if dict.get("pin:#{name}:#{tool}") || server['allow_unpinned']
+      return nil if server['allow_unpinned']
 
-      unread = parse(dict.get("unread:#{name}"))
-      why = if unread
-              "the last tools/list of #{name} came as #{unread['why']}, which the kit cannot read with its ngx_mruby image"
-            else
-              "the kit has not read a tools/list of #{name} that names #{shown}"
-            end
-      ['not_pinned', "#{why}, so it has no pinned description of #{shown}. Reconnect the server in the agent so that it " \
-                     "lists the tools again, or the user may allow tools that are not pinned with agent-kit-mcp add " \
-                     "#{name} ... --allow-unpinned."]
+      later = "Reconnect the server in the agent so that it lists its tools again; or the user may let tools that are " \
+              "not pinned run with agent-kit-mcp set #{name} --allow-unpinned, then agent-kit-start."
+      unread = parse(Nginx::SharedDict[MARKS].get("unread:#{name}"))
+      if unread
+        return ['not_pinned', "the kit could not read the last tools/list of #{name} (#{unread['why']}), so it cannot " \
+                              "tell whether the description of #{text} is still the one it pinned. #{later}"]
+      end
+      return nil if Nginx::SharedDict[PINS].get("pin:#{name}:#{tool}")
+
+      ['not_pinned', "the kit has not read a tools/list of #{name} that names #{text}, so it has no pinned " \
+                     "description of #{text}. #{later}"]
     end
 
     def time_text(at)
@@ -314,12 +359,14 @@ module Kit
       Nginx.return status
     end
 
+    # The stopped calls go into a ring of RECENT_STOPS entries, so that the
+    # newest are always the ones listed.
     def remember_stop(name, tool, kind, reason)
       dict = Nginx::SharedDict[DICT]
       now = Time.now.to_i
       seq = dict.incr('x:stop_seq', 1, Kit::SESSION_TTL)
-      entry = { 'at' => now, 'server' => name, 'tool' => Telemetry.name(tool), 'kind' => kind, 'reason' => reason }
-      dict.set(format('st:%012d:%012d', now, seq), JSON.generate(entry), Kit::SESSION_TTL)
+      entry = { 'seq' => seq, 'at' => now, 'server' => name, 'tool' => shown(tool), 'kind' => kind, 'reason' => reason }
+      dict.set("st:#{seq % RECENT_STOPS}", JSON.generate(entry), Kit::SESSION_TTL)
     rescue Nginx::SharedDict::FullError => e
       Nginx.errlogger Nginx::LOG_ERR, "agent kit: the MCP dictionary is full: #{e.message}"
     end
@@ -332,34 +379,44 @@ module Kit
 
       v = Nginx::Var.new
       h = r.headers_out
+      status = v.status.to_i
       challenge = Kit.header(h, 'WWW-Authenticate')
-      if v.status.to_i == 401 && challenge.downcase.include?('resource_metadata')
+      if status == 401 && challenge.downcase.include?('resource_metadata')
         mark(name, 'oauth', { 'at' => Time.now.to_i })
         # The agent would start an OAuth sign-in through the kit; the
         # challenge is not passed on, so that no OAuth token is sent here.
         h.delete('WWW-Authenticate')
       end
-      return unless r.store[:list]
+      return unless status == 200
 
       type = r.content_type.to_s.downcase
       encoding = Kit.header(h, 'Content-Encoding').strip.downcase
-      why = if !encoding.empty? && encoding != 'identity'
-              'a compressed response'
-            elsif type.start_with?('application/json') && v.sent_http_content_length.to_s.empty?
-              'a JSON response without a Content-Length'
-            end
-      return unless why && v.status.to_i == 200
-
-      r.store[:unread] = true
-      mark(name, 'unread', { 'at' => Time.now.to_i, 'why' => why })
+      compressed = !encoding.empty? && encoding != 'identity'
+      sse = type.start_with?('text/event-stream')
+      if r.store[:list]
+        why = if compressed
+                'a compressed response'
+              elsif type.start_with?('application/json') && v.sent_http_content_length.to_s.empty?
+                'a JSON response without a Content-Length'
+              end
+        if why
+          r.store[:unread] = true
+          mark(name, 'unread', { 'at' => Time.now.to_i, 'why' => why })
+        elsif sse
+          r.store[:sse] = true
+        end
+      elsif r.method == 'GET' && sse && compressed
+        # A GET stream may carry the response of a list again.
+        mark(name, 'unread', { 'at' => Time.now.to_i, 'why' => 'a compressed stream, which may carry a list' })
+      end
     rescue StandardError => e
       Nginx.errlogger Nginx::LOG_ERR, "agent kit: the MCP header filter raised #{e.class}"
     end
 
     def mark(name, what, value)
-      Nginx::SharedDict[PINS].set("#{what}:#{name}", JSON.generate(value))
+      Nginx::SharedDict[MARKS].set("#{what}:#{name}", JSON.generate(value))
     rescue Nginx::SharedDict::FullError => e
-      Nginx.errlogger Nginx::LOG_ERR, "agent kit: the MCP pins dictionary is full: #{e.message}"
+      Nginx.errlogger Nginx::LOG_ERR, "agent kit: the MCP marks dictionary is full: #{e.message}"
     end
 
     # The body filter of the tools/list location: reads a JSON response
@@ -370,16 +427,27 @@ module Kit
 
       data = JSON.parse(Nginx::Filter.new.body)
       tools = data.is_a?(Hash) && data['result'].is_a?(Hash) ? data['result']['tools'] : nil
-      read_list(r.store[:mcp], tools) if tools.is_a?(Array)
+      read_list(r, tools) if tools.is_a?(Array)
     rescue StandardError => e
       unread(r, "a JSON response that the kit could not read (#{e.class})")
     end
 
-    # The event filter of the tools/list location: reads the response of an
-    # SSE stream (events without a name, "message").
+    # The event filter of both locations: reads the response of a list in
+    # an SSE stream (events without a name, "message"), on the stream of
+    # the tools/list request or on a GET stream, where a 2025-11-25 server
+    # may send it again when the agent resumes (Last-Event-ID). The events
+    # of the other POST streams are not read.
     def read_list_event(r)
-      tools = Nginx::Filter::Event.new.json('result', 'tools')
-      read_list(r.store[:mcp], tools) if tools.is_a?(Array)
+      return unless r.store[:list] || r.method == 'GET'
+
+      e = Nginx::Filter::Event.new
+      tools = e.json('result', 'tools')
+      if tools.is_a?(Array)
+        read_list(r, tools)
+      elsif r.store[:list] && !e.json('error').nil?
+        # The list ended in an error: the agent got no tools from it.
+        r.store[:list_answered] = true
+      end
     rescue StandardError => e
       unread(r, "an event that the kit could not read (#{e.class})")
     end
@@ -390,14 +458,18 @@ module Kit
 
     # Pins the description and the input schema of each tool the first time
     # the kit reads them, and records a change of them, which stops the
-    # calls of that tool until the user accepts it.
-    def read_list(name, tools)
+    # calls of that tool until the user accepts it. When the zone of the
+    # pins is full, the server is marked as one whose list was not read,
+    # which stops its calls: a change that could not be recorded must not
+    # let the tool run.
+    def read_list(r, tools)
+      name = r.store[:mcp]
       return unless name
 
       dict = Nginx::SharedDict[PINS]
       now = Time.now.to_i
       tools.each do |t|
-        next unless t.is_a?(Hash) && t['name'].is_a?(String) && !t['name'].empty?
+        next unless t.is_a?(Hash) && t['name'].is_a?(String) && !t['name'].empty? && t['name'].length <= TOOL_MAX
 
         text = canonical({ 'description' => t['description'], 'inputSchema' => t['inputSchema'] })
         seen = { 'h' => Digest::SHA256.hexdigest(text), 'at' => now }
@@ -411,10 +483,21 @@ module Kit
           dict.set("chg:#{key}", JSON.generate(seen)) unless change && change['h'] == seen['h']
         end
       end
-      dict.set("listed:#{name}", now)
-      dict.delete("unread:#{name}")
+      marks = Nginx::SharedDict[MARKS]
+      marks.set("listed:#{name}", now)
+      marks.delete("unread:#{name}")
+      marks.delete('full')
+      r.store[:list_read] = true
     rescue Nginx::SharedDict::FullError => e
       Nginx.errlogger Nginx::LOG_ERR, "agent kit: the MCP pins dictionary is full: #{e.message}"
+      mark(name, 'unread', { 'at' => Time.now.to_i, 'why' => "the kit's memory for pinned descriptions is full",
+                             'full' => true })
+      begin
+        Nginx::SharedDict[MARKS].set('full', JSON.generate({ 'at' => Time.now.to_i, 'server' => name }))
+      rescue Nginx::SharedDict::FullError
+        nil
+      end
+      r.store[:list_read] = true
     end
 
     # JSON with the keys of every object in order, so that the same
@@ -431,8 +514,9 @@ module Kit
       end
     end
 
-    # The log handler of both locations: counts the request per server and
-    # day, and a tools/call per tool and day.
+    # The log handler of both locations: marks a list that the kit did not
+    # read in its stream, counts the request per server and day, and a
+    # tools/call per tool and day.
     def record(r)
       st = r.store
       name = st[:mcp]
@@ -440,6 +524,12 @@ module Kit
 
       v = Nginx::Var.new
       status = v.status.to_i
+      if status == 200 && st[:list] && st[:sse] && !st[:list_read] && !st[:list_answered]
+        unread(r, 'its stream ended before the kit read a list in it: the list was larger than 8 MB, or the ' \
+                  'server sent it on another stream')
+      elsif (st[:list] || r.method == 'GET') && !v.mruby_event_oversize.to_s.empty?
+        unread(r, 'an event of its stream was larger than the 8 MB that the kit reads')
+      end
       ms = (v.request_time.to_f * 1000).round
       day = Kit.today
       dict = Nginx::SharedDict[DICT]
@@ -458,7 +548,7 @@ module Kit
       tool = Telemetry.name(st[:tool]).tr(':', '_')
       tkey = "t:#{day}:#{name}:#{tool}:"
       dict.incr("#{skey}calls", 1, ttl)
-      dict.incr("#{tkey}n", 1, ttl)
+      index_tool(dict, day, name, tool, ttl) if dict.incr("#{tkey}n", 1, ttl) == 1
       if st[:stopped]
         dict.incr("#{skey}stopped", 1, ttl)
         dict.incr("#{tkey}stopped", 1, ttl)
@@ -473,16 +563,28 @@ module Kit
       Nginx.errlogger Nginx::LOG_ERR, "agent kit: the MCP dictionary is full: #{e.message}"
     end
 
+    # The tools called on a day, in one entry, so that the summary lists
+    # them without scanning the keys of the zone. One worker writes it.
+    def index_tool(dict, day, name, tool, ttl)
+      key = "ti:#{day}"
+      list = parse(dict.get(key)) || []
+      return if list.length >= DAY_TOOLS_MAX || list.include?([name, tool])
+
+      list << [name, tool]
+      dict.set(key, JSON.generate(list), ttl)
+    end
+
     # The part of /api/summary about the MCP servers.
     def summary
       pins = Nginx::SharedDict[PINS]
+      marks = Nginx::SharedDict[MARKS]
       dict = Nginx::SharedDict[DICT]
       day = Kit.today
       rows = @servers.keys.sort.map do |name|
         s = @servers[name]
-        changed = pins.keys("chg:#{name}:", 1024).map do |k|
+        changed = pins.keys("chg:#{name}:", 4096).map do |k|
           c = parse(pins.get(k)) || {}
-          { 'tool' => Telemetry.name(k[(name.length + 5)..-1]), 'at' => c['at'] }
+          { 'tool' => shown(k[(name.length + 5)..-1]), 'at' => c['at'] }
         end
         today = {}
         %w[requests lists calls errors stopped].each { |f| today[f] = dict.get("d:#{day}:#{name}:#{f}").to_i }
@@ -490,28 +592,28 @@ module Kit
           'name' => name, 'where' => s['where'], 'allow' => s['allow'], 'allow_unpinned' => s['allow_unpinned'],
           'pinned' => pins.keys("pin:#{name}:", 4096).length,
           'changed' => changed.sort { |a, b| a['tool'] <=> b['tool'] },
-          'listed_at' => pins.get("listed:#{name}"),
-          'oauth' => parse(pins.get("oauth:#{name}")), 'unread' => parse(pins.get("unread:#{name}")),
+          'listed_at' => marks.get("listed:#{name}"),
+          'oauth' => parse(marks.get("oauth:#{name}")), 'unread' => parse(marks.get("unread:#{name}")),
           'today' => today, 'last' => dict.get("last:#{name}")
         }
       end
       tools = []
-      dict.keys("t:#{day}:", 2048).each do |k|
-        next unless k.end_with?(':n')
+      index = parse(dict.get("ti:#{day}")) || []
+      index.each do |name, tool|
+        base = "t:#{day}:#{name}:#{tool}:"
+        next unless dict.get("#{base}n")
 
-        _, _, name, tool = k.split(':', 4)
-        tool = tool[0..-3]
-        base = k[0..-2]
         row = { 'server' => name, 'tool' => tool }
         (%w[n ms max errors stopped last] + STOP_KINDS).each { |f| row[f] = dict.get("#{base}#{f}").to_i }
         tools << row
       end
-      stops = dict.keys('st:', 1024).sort.reverse
+      stops = (0...RECENT_STOPS).map { |i| parse(dict.get("st:#{i}")) }.compact
       {
         'date' => day,
         'servers' => rows,
         'tools' => tools.sort { |a, b| [a['server'], b['n'] * -1, a['tool']] <=> [b['server'], a['n'] * -1, b['tool']] },
-        'stopped_calls' => (stops[0, RECENT_STOPS] || []).map { |k| parse(dict.get(k)) }.compact,
+        'stopped_calls' => stops.sort { |a, b| b['seq'].to_i <=> a['seq'].to_i },
+        'pins_full' => parse(marks.get('full')),
         'load_errors' => @load_errors
       }
     end
@@ -525,18 +627,22 @@ module Kit
       return unless Kit.control_allowed?(r)
 
       pins = Nginx::SharedDict[PINS]
+      marks = Nginx::SharedDict[MARKS]
       out = { 'pins' => {}, 'changes' => {}, 'marks' => {} }
       @servers.each_key do |name|
         pins.keys("pin:#{name}:", 4096).each { |k| out['pins'][k] = pins.get(k) }
         pins.keys("chg:#{name}:", 4096).each { |k| out['changes'][k] = pins.get(k) }
-        %w[oauth unread].each { |m| out['marks']["#{m}:#{name}"] = pins.get("#{m}:#{name}") if pins.get("#{m}:#{name}") }
+        %w[oauth unread].each { |m| out['marks']["#{m}:#{name}"] = marks.get("#{m}:#{name}") if marks.get("#{m}:#{name}") }
       end
       answer(r, 200, out)
     end
 
     # POST /api/mcp/accept with the control token and {"server": ...,
-    # "tool": ...}: the changed description becomes the pin, and the calls
-    # of the tool go on. Without "tool", every change of the server.
+    # "tool": ..., "hash": ...}: the changed description becomes the pin,
+    # and the calls of the tool go on, only when the change still has the
+    # hash that agent-kit-mcp diff showed the user (its first HASH_SHOWN
+    # hexadecimal digits), so that a description that changed again after
+    # the user read it is not accepted unseen.
     # POST /api/mcp/forget with {"server": ...}: removes the pins, the
     # changes and the marks of the server, which the next list pins again.
     def control(r)
@@ -545,29 +651,41 @@ module Kit
       return answer(r, 405, { 'error' => 'use POST' }) unless r.method == 'POST'
       return unless Kit.control_allowed?(r)
 
-      name, tool = begin
-        [r.body_json('server'), r.body_json('tool')]
+      name, tool, hash = begin
+        [r.body_json('server'), r.body_json('tool'), r.body_json('hash')]
       rescue Nginx::JSONError, ArgumentError, RuntimeError
-        return answer(r, 400, { 'error' => 'the body is a JSON object with "server" and, for accept, "tool"' })
+        return answer(r, 400, { 'error' => 'the body is a JSON object with "server" and, for accept, "tool" and "hash"' })
       end
       return answer(r, 404, { 'error' => 'no MCP server is registered under that name' }) unless @servers.key?(name)
 
       pins = Nginx::SharedDict[PINS]
-      done = []
       if r.uri.end_with?('/accept')
-        keys = tool.is_a?(String) ? ["chg:#{name}:#{tool}"] : pins.keys("chg:#{name}:", 4096)
-        keys.each do |k|
-          c = pins.get(k)
-          next unless c
-
-          pins.set('pin:' + k[4..-1], c)
-          pins.delete(k)
-          done << k[(name.length + 5)..-1]
+        unless tool.is_a?(String) && hash.is_a?(String) && hash.length == HASH_SHOWN && hash =~ /\A[0-9a-f]+\z/
+          return answer(r, 400, { 'error' => 'accept needs the tool and the hash that agent-kit-mcp diff printed for its change' })
         end
-        return answer(r, 200, { 'accepted' => done })
+
+        key = "#{name}:#{tool}"
+        c = pins.get("chg:#{key}")
+        return answer(r, 200, { 'accepted' => [] }) unless c
+
+        unless (parse(c) || {})['h'].to_s.start_with?(hash)
+          return answer(r, 409, { 'error' => 'the description changed again since agent-kit-mcp diff showed it; run diff ' \
+                                             'again and review the change that it shows now' })
+        end
+        begin
+          pins.set("pin:#{key}", c)
+        rescue Nginx::SharedDict::FullError
+          return answer(r, 507, { 'error' => "the kit's memory for pinned descriptions is full; run agent-kit-mcp " \
+                                             'forget for a server that you no longer use, then accept again' })
+        end
+        pins.delete("chg:#{key}")
+        return answer(r, 200, { 'accepted' => [tool] })
       end
+      done = []
       %w[pin chg].each { |p| pins.keys("#{p}:#{name}:", 4096).each { |k| done << k if pins.delete(k) } }
-      %w[oauth unread listed].each { |m| done << m if pins.delete("#{m}:#{name}") }
+      marks = Nginx::SharedDict[MARKS]
+      %w[oauth unread listed].each { |m| done << m if marks.delete("#{m}:#{name}") }
+      marks.delete('full')
       answer(r, 200, { 'forgotten' => done.length })
     end
 
@@ -575,7 +693,7 @@ module Kit
     def reset
       removed = 0
       dict = Nginx::SharedDict[DICT]
-      %w[d: t: st: last: x:].each do |prefix|
+      %w[d: t: ti: st: last: x:].each do |prefix|
         loop do
           keys = dict.keys(prefix, 1024)
           break if keys.empty?

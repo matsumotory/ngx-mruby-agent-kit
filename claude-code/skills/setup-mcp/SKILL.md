@@ -36,8 +36,9 @@ below, which leaves them out.
 
    Show the user its whole output, unchanged, in a code block. If it
    refuses the server (no header token, so it may sign in with OAuth; not
-   an HTTP server; a URL with a variable), tell the user why, in your own
-   words, and stop.
+   an HTTP server; a URL with a variable; a name that more than one scope
+   defines, of which Claude Code uses only one), tell the user why, in your
+   own words, and stop.
 
 4. Before asking, tell the user these points, in your own words:
 
@@ -51,9 +52,11 @@ below, which leaves them out.
    - The kit stops a call of a tool outside the allow-list; it pins the
      description and input schema of each tool when it first reads them,
      and stops a tool whose description or schema changes until the user
-     accepts the change (`agent-kit-mcp diff` and `accept`); it stops the
-     tools that it could not pin, such as those of a list sent without a
-     Content-Length, unless the user chooses `--allow-unpinned`.
+     accepts the change (`agent-kit-mcp diff`, which prints the `accept`
+     command for that change); it stops the tools that it could not pin,
+     and every call to the server after a list that it could not read
+     (such as a list sent without a Content-Length), unless the user
+     chooses `--allow-unpinned`.
    - It counts the calls per server, tool and day; it keeps no argument,
      result or token.
    - A server that asks for an OAuth sign-in is not relayed.
@@ -72,6 +75,7 @@ below, which leaves them out.
 6. Report what changed and where. For `.mcp.json`, tell the user to
    reconnect the server (`/mcp`, then Reconnect) or to start a new
    session. For `~/.claude.json`, give them the printed commands to run in
-   their own shell; do not run them yourself, because they need the
+   their own shell, as printed (a local-scope server's commands start with
+   `cd` into the project); do not run them yourself, because they need the
    user's header values. Give the dashboard's address, which
    `agent-kit-start` printed.

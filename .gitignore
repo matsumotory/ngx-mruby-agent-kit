@@ -1,3 +1,7 @@
 # Scratch space of agents and people working on this checkout.
 .claude/tmp/
 .claude/worktrees/
+# Bytecode that Python writes beside a script it imports; it holds the
+# absolute path of the checkout.
+__pycache__/
+*.pyc

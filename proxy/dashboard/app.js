@@ -485,15 +485,21 @@ function allowedCell(tag, s) {
   return el(tag, s.allow.join(", "), "id");
 }
 
+// A tool's name as one word of a shell command, quoted when it needs it.
+function shellWord(s) {
+  return /^[A-Za-z0-9._/:@+=,-]+$/.test(s) ? s : `'${s.split("'").join("'\\''")}'`;
+}
+
 // The state of the tool descriptions of a server, in words; red only on
-// what stops calls.
+// the words that say that calls are stopped.
 function descriptionParts(s) {
   if (s.oauth) return [part("asks for an OAuth sign-in: not relayed", true)];
   const list = [part(`${n(s.pinned)} pinned`)];
   if (s.changed.length) list.push(part(`${s.changed.map((c) => c.tool).join(", ")} changed: stopped until accepted`, true));
   if (s.unread) {
-    list.push(part(`last list not read (${s.unread.why})`, !s.allow_unpinned));
-    list.push(part(s.allow_unpinned ? "tools that are not pinned run" : "tools that are not pinned are stopped"));
+    list.push(part(`last list not read (${s.unread.why})`));
+    list.push(s.allow_unpinned ? part("calls run without a check of their descriptions (allowed for this server)")
+      : part("every call stopped until a list is read", true));
   } else if (s.allow_unpinned) {
     list.push(part("tools that are not pinned run"));
   }
@@ -505,6 +511,12 @@ function mcpAttention(m) {
   for (const e of m.load_errors || []) {
     items.push([null, `An MCP server of servers.json was not loaded: ${e}. Fix it with agent-kit-mcp, then run agent-kit-start.`]);
   }
+  if (m.pins_full) {
+    items.push([null, `The kit's memory for pinned tool descriptions was full at ${when(m.pins_full.at)}, so it stops ` +
+      "every call to each server whose list it could not record. Free it with agent-kit-mcp forget <server> for a " +
+      "server that you no longer use (or agent-kit-mcp remove <server>, then agent-kit-start); the next list of " +
+      "each stopped server is then recorded."]);
+  }
   for (const s of m.servers) {
     if (s.oauth) {
       items.push([null, `The MCP server ${s.name} asked for an OAuth sign-in at ${when(s.oauth.at)}. The kit does not ` +
@@ -515,14 +527,14 @@ function mcpAttention(m) {
     }
     for (const c of s.changed) {
       items.push([null, `The MCP server ${s.name} changed the description or the input schema of ${c.tool} at ` +
-        `${when(c.at)}, so the kit stops its calls. See the change with agent-kit-mcp diff ${s.name} ${c.tool}; if ` +
-        `you trust it, accept it with agent-kit-mcp accept ${s.name} ${c.tool}.`]);
+        `${when(c.at)}, so the kit stops its calls. See the change with agent-kit-mcp diff ${s.name} ` +
+        `${shellWord(c.tool)}, which prints the command that accepts it if you trust it.`]);
     }
     if (s.unread && !s.allow_unpinned) {
-      items.push([null, `The last tool list of the MCP server ${s.name} came as ${s.unread.why} at ${when(s.unread.at)}, ` +
-        "which the kit cannot read with its ngx_mruby image, so it stops the calls of the tools that it has not pinned. " +
-        `To let them run, register the server again with --allow-unpinned: agent-kit-mcp add ${s.name} ` +
-        `"$(agent-kit-mcp url ${s.name})" --allow-unpinned, then agent-kit-start.`]);
+      items.push([null, `The kit could not read the last tool list of the MCP server ${s.name} (${s.unread.why}) at ` +
+        `${when(s.unread.at)}, so it cannot tell whether a description changed, and it stops every call to this ` +
+        "server until it reads a list. Reconnect the server in the agent so that it lists its tools again; or, to " +
+        `let the calls run without that check, run agent-kit-mcp set ${s.name} --allow-unpinned, then agent-kit-start.`]);
     }
   }
   const hourAgo = Date.now() / 1000 - 3600;
@@ -530,8 +542,11 @@ function mcpAttention(m) {
   for (const c of m.stopped_calls || []) {
     // A change and a list that could not be read have an item of their own.
     if (c.at < hourAgo || c.kind === "changed" || (c.kind === "not_pinned" && unread.has(c.server))) continue;
-    const next = c.kind === "not_allowed" ? "If the call was needed, add the tool to the server's allow-list " +
-      "(agent-kit-mcp add with --allow)." : "Reconnect the server in the agent so that it lists its tools again.";
+    const next = c.kind === "not_allowed"
+      ? `If the call was needed, add the tool to the allow-list: agent-kit-mcp set ${c.server} --allow-more ` +
+        `${shellWord(c.tool)}, then agent-kit-start.`
+      : "Reconnect the server in the agent so that it lists its tools again; or let tools that are not pinned run: " +
+        `agent-kit-mcp set ${c.server} --allow-unpinned, then agent-kit-start.`;
     items.push([null, `The kit stopped a call of ${c.tool} on the MCP server ${c.server} at ${when(c.at)}: ` +
       `${STOP_WORDS[c.kind] || c.kind}. ${next}`]);
   }
@@ -610,7 +625,7 @@ function renderMcpStopped(calls) {
   for (const c of calls) {
     const tr = el("tr");
     tr.append(el("td", when(c.at), "nowrap"), el("td", c.server, "id nowrap"), el("td", c.tool, "id nowrap"),
-      el("td", c.reason));
+      pieces("td", [part(`stopped, ${STOP_WORDS[c.kind] || c.kind}`, true), part(c.reason)], ": "));
     rows.appendChild(tr);
     const li = el("li");
     const head = el("p");

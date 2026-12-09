@@ -264,6 +264,8 @@ request to the server's URL. In between, the kit:
 - pins the description and the input schema of each tool the first time
   it reads them, and stops the calls of a tool whose description or
   schema changed until you accept the change;
+- stops every call to a server whose last list of tools it could not
+  read, because it cannot tell then whether a description changed;
 - counts the calls per server, tool and day, with their time and errors.
 
 A stopped call does not reach the server. The agent gets a JSON-RPC
@@ -291,7 +293,7 @@ them to the kit, which passes them on.
 | Where the agent registers the server | What setup does | Undo |
 |---|---|---|
 | Claude Code, project scope: `.mcp.json` of the project | replaces the value of the server's `url` in the file, and nothing else | puts the URL back; byte for byte when nothing else changed the file, and keeps the other changes when something did. No copy of the file is kept, because it holds the headers |
-| Claude Code, local or user scope: `~/.claude.json` | registers the server in the kit and prints a `claude mcp remove` and a `claude mcp add --transport http` command, with a placeholder for each header value, for you to run | removes the registration and prints the commands that point Claude Code at the server again |
+| Claude Code, local or user scope: `~/.claude.json` | registers the server in the kit and prints a `claude mcp remove` and a `claude mcp add --transport http` command (`claude mcp add-json` for a server with `headersHelper`), with a placeholder for each header value, for you to run; the commands of a local-scope server start with `cd` into the project, because `claude mcp` works on the project of the directory where it runs | prints the commands that point Claude Code at the server again. A URL with a path or a query is not printed, since either may hold a key: the command reads it with `agent-kit-mcp url <name>`, and the last printed command removes the registration from the kit. A URL without either is printed, and the registration is removed at once |
 | Codex: `[mcp_servers.<name>]` of `config.toml` in `CODEX_HOME` | replaces the value of the table's `url = "..."` line, and nothing else | as for `.mcp.json`; a `config.toml` that is a symbolic link stays a link |
 
 Claude Code saves its state in `~/.claude.json` while it runs, so the kit
@@ -300,6 +302,21 @@ only by removing it and adding it again with its headers
 ([Claude Code's MCP page](https://code.claude.com/docs/en/mcp)), and the
 kit does not copy header values into a command, so you run the two
 commands with your own values.
+
+Each agent uses one definition of a name, and the setup refuses a name
+whose definition it would not change:
+
+- Claude Code takes the definition of the first of local, project and
+  user scope that has the name, and does not merge the others (the same
+  page). A name that more than one scope defines is refused; remove the
+  definitions that you do not use, then run the setup again.
+- Codex reads the `.codex/config.toml` files of a trusted project, from
+  the project's root down to the working directory, above `config.toml`
+  of `CODEX_HOME` ([Codex's configuration pages](https://developers.openai.com/codex/config-basic),
+  read on 2026-12-09). The setup changes only the file of `CODEX_HOME`, so
+  it refuses a name that such a project file defines (`--project`, by
+  default the current directory, names the project); point that
+  definition at the kit by hand.
 
 The setup refuses a server whose entry sends no header (`headers` or
 `headersHelper` in Claude Code; `bearer_token_env_var`, `http_headers`,
@@ -321,11 +338,18 @@ tool:
 ```
 
 `agent-kit-mcp add <name> <url> [--allow ...] [--allow-unpinned]` registers
-a server without touching an agent, `list` and `remove` manage the
-registrations, and `url <name>` prints a registered URL with its query,
-which the kit shows nowhere else, because a query may hold a key. A
-changed registration takes effect when `agent-kit-start` runs, which
-reloads nginx. The server must be reachable from the kit's container: a
+a server without touching an agent; on a name registered already with the
+same URL, it changes only the settings that it is given. `set <name>`
+changes the settings of a registered server and keeps the others:
+`--allow tool,tool` replaces the allow-list, `--allow-more tool` adds to
+it, `--every-tool` removes it, and `--allow-unpinned` or
+`--no-allow-unpinned` turns on or off the calls of tools that are not
+pinned. `list` and `remove` manage the registrations, and `url <name>`
+prints a registered URL whole. The kit shows a URL elsewhere (the
+dashboard, the summary, `list`, the setup's plan) as its scheme and host
+only, because some servers put a key in the path (`/s/<key>/mcp`) or in
+the query. A changed registration takes effect when `agent-kit-start`
+runs, which reloads nginx. The server must be reachable from the kit's container: a
 server on your own machine is at `host.docker.internal`, not at
 `127.0.0.1`.
 
@@ -345,9 +369,14 @@ server on your own machine is at `host.docker.internal`, not at
 - The kit decides by the body, not by the headers: a request whose
   `Mcp-Method` or `Mcp-Name` says something else than its body is refused
   with 400 and `HeaderMismatch` (`-32020`), as the specification asks of a
-  server that reads the body. A body that is not one JSON-RPC message (a
-  batch, invalid JSON, a member that appears twice on the path that the
-  kit reads) is refused with 400 and not relayed.
+  server that reads the body. A `POST` is relayed only when its body is
+  one JSON-RPC message, an object with `"jsonrpc": "2.0"`; anything else (a
+  batch, whatever its first element, a JSON value that is not an object,
+  invalid JSON, a member that appears twice on the path that the kit
+  reads) is refused with 400 and not relayed.
+- `X-Accel-*` headers of a server's response pass to the agent as headers,
+  and nginx does not act on them: a server cannot redirect the agent's
+  request (and its token) inside the kit, or buffer or slow a stream.
 - A server that answers 401 with an OAuth challenge
   (`WWW-Authenticate: ... resource_metadata=...`) is marked. The challenge
   is not passed on, so that the agent does not start a sign-in through
@@ -360,8 +389,9 @@ server on your own machine is at `host.docker.internal`, not at
 
 ### Allow-list, and why the list of tools is not changed
 
-`--allow` sets the tools that may run. A call of another tool is stopped
-with the reason. The kit does not remove those tools from the
+`--allow` sets the tools that may run (`set --allow-more` adds one later).
+A call of another tool is stopped with the reason and the command that
+adds it. The kit does not remove those tools from the
 `tools/list` that the agent gets: the kit passes response bodies
 unchanged, and it cannot read every list with its ngx_mruby image (below),
 so a filtered list would hide a tool from some servers and not from
@@ -376,29 +406,51 @@ in Claude Code.
 The kit reads each `tools/list` response with what the published image
 of ngx_mruby (3.0.0-beta.1) has: the SSE event filter for a
 `text/event-stream` response, and `mruby_output_body_filter` for an
-`application/json` response with a `Content-Length`. For each tool it
-keeps the SHA-256 of its description and input schema (as JSON with the
-keys in order), and their text when it is up to 16 KB. When a later list
-gives a tool another description or schema, the kit stops the calls of
-that tool, also when the server changes back, until you accept the
-change:
+`application/json` response with a `Content-Length`. The event filter
+also reads the `GET` streams of a server, where a 2025-11-25 server may
+send the response of a list again when the agent resumes with
+`Last-Event-ID`. For each tool it keeps the SHA-256 of its description and
+input schema (as JSON with the keys in order), and their text when it is
+up to 16 KB. When a later list gives a tool another description or
+schema, the kit stops the calls of that tool, also when the server
+changes back, until you accept the change:
 
 ```sh
-bin/agent-kit-mcp diff <name> <tool>     # what changed
-bin/agent-kit-mcp accept <name> [<tool>] # pin the new description; without a tool, every change of the server
-bin/agent-kit-mcp forget <name>          # drop the pins of the server; its next list pins them again
+bin/agent-kit-mcp diff <name> [<tool>]       # what changed, and the command that accepts it
+bin/agent-kit-mcp accept <name> <tool> <hash> # pin the change that diff showed
+bin/agent-kit-mcp forget <name>              # drop the pins of the server; its next list pins them again
 ```
 
-A JSON list without a `Content-Length` (sent in chunks) cannot be read
-with that image: the body filter passes it on unread. The tools of such a
-list are not pinned, and their calls are stopped by default, with a
-reason that says so; the same holds for a tool that the kit has not seen
-in a list since it started. A list that a 2025-11-25 server sends again
-on a resumed `GET` stream (`Last-Event-ID`) is not read either. `--allow-unpinned` lets the tools that are not
-pinned run. ngx_mruby's body reader
+`accept` takes the hash that `diff` printed for the change, and the proxy
+pins the change only while it still has that hash: a description that
+changed again after you read the diff is not accepted unseen, and you run
+`diff` again. Each change is accepted on its own.
+
+Some lists cannot be read with that image: a JSON list without a
+`Content-Length` (sent in chunks), which the body filter passes on
+unread; a compressed list; a list that does not parse; a list in an event
+larger than 8 MB; a list stream that ends before the kit read a list in
+it (also when the server sends the response on another stream that the
+kit does not read). After such a list the agent may hold descriptions that
+the kit did not compare with its pins, so the kit stops every call to
+that server, the tools that it pinned before included, with a reason that
+says so, until it reads a list of the server again (reconnect the server
+in the agent). A tool that the kit has not seen in a list since it
+started, and a tool whose name is longer than the 128 characters of the
+specification, is stopped in the same way. `--allow-unpinned` lets these
+calls run: the tools that are not pinned, and every tool of a server
+whose last list could not be read; a changed description that the kit
+did read still stops its tool. ngx_mruby's body reader
 ([pull request #968 of matsumotory/ngx_mruby](https://github.com/matsumotory/ngx_mruby/pull/968),
-`mruby_output_body_reader` and `Nginx::Filter::Body`) reads such responses
-as they pass; the kit will use it once an image of ngx_mruby has it.
+`mruby_output_body_reader` and `Nginx::Filter::Body`) reads the chunked
+responses as they pass; the kit will use it once an image of ngx_mruby
+has it.
+
+The pins of every server share an 8 MB zone of the proxy's memory. When a
+list does not fit, the kit marks that server as one whose list it could
+not read, which stops its calls as above, and the dashboard says that the
+zone is full. `agent-kit-mcp forget <name>` of a server that you no longer
+use frees it.
 
 The pins are in the proxy's memory. `agent-kit-stop` and
 `agent-kit-start` save them in `pins.json` beside `servers.json`, `accept`
@@ -417,7 +469,7 @@ response with status 200 is not counted, because the kit does not read
 results. The 2026-07-28 revision has no sessions; which agent session made
 a call is recorded by Claude Code's hooks (the subscription track). The
 kit keeps no token, no argument and no result, and shows a server's URL
-without its query. The log line of a request names the server, the
+as its scheme and host only. The log line of a request names the server, the
 method and the tool. nginx's own errors of the relay are not logged,
 because they name the URL with its query.
 
@@ -425,8 +477,10 @@ The dashboard's section "MCP servers behind the kit" lists the servers
 (allowed tools, the state of the pins, today's counts), the tool calls of
 the day, and the calls that the kit stopped, with the reason that the
 agent got. "Needs attention" lists a changed description, a server that
-asked for OAuth, a list that could not be read, and the calls stopped in
-the last hour, each with the command to run.
+asked for OAuth, a list that could not be read, a full zone of pins, and
+the calls stopped in the last hour, each with what to do and the command
+for it (reconnecting a server is done in the agent, `/mcp` in Claude
+Code).
 
 ### Trying it with a real agent
 
@@ -439,8 +493,10 @@ python3 test/mock_mcp.py --port 9100 --bind 0.0.0.0 --token T --mode json   # or
 Register it as `http://host.docker.internal:9100/mcp`, add it to the agent
 with the header `Authorization: Bearer T`, and run the setup. Its tools
 are `echo`, `search` and `delete_everything`; start it with
-`--changed-description`, or post `{"changed": true}` to
-`/__mock/description`, to change the description of `search`.
+`--changed-description`, or post `{"changed": true}` (or `2`, for a third
+text) to `/__mock/description`, to change the description of `search`.
+Post `{"mode": "chunked"}` to `/__mock/mode` to send the next lists in
+chunks. The docstring of `test/mock_mcp.py` lists its other paths.
 
 Not in this step: matching a `tool_use` of the model's stream with the
 `tools/call` that follows (the proposal keeps it for later).

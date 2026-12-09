@@ -7,6 +7,8 @@
 set -eu
 ROOT=$(cd "$(dirname "$0")/.." && pwd -P)
 T=$(mktemp -d "${TMPDIR:-/tmp}/agent-kit-mcp-settings.XXXXXX")
+# The directory without symbolic links or doubled "/", as the script prints it.
+T=$(cd "$T" && pwd -P)
 trap 'rm -rf "$T"' EXIT
 # Every directory that names a configuration points into $T before
 # anything runs (AGENTS.md, "Build and test").
@@ -29,7 +31,7 @@ done
 mkdir -p "$HOME" "$CLAUDE_CONFIG_DIR" "$CODEX_HOME"
 MCP="$ROOT/bin/agent-kit-mcp"
 # The files that the script reads and writes, as it names them.
-for f in $(python3 -I -c 'import sys; sys.path.insert(0, sys.argv[1]); import mcp_settings as m; print(m.servers_path(), m.claude_json_path(), m.codex_config())' "$ROOT/scripts"); do
+for f in $(python3 -I -B -c 'import sys; sys.path.insert(0, sys.argv[1]); import mcp_settings as m; print(m.servers_path(), m.claude_json_path(), m.codex_config())' "$ROOT/scripts"); do
   inside "$f" "a file that agent-kit-mcp reads or writes"
 done
 fails=0
@@ -73,7 +75,8 @@ cp -p "$P/.mcp.json" "$T/before.mcp.json"
 
 out=$("$MCP" connect claude-code docs plan --project "$P")
 has "$out" "-> http://127.0.0.1:18499/mcp/docs" && ok "plan shows the kit's URL" || not_ok "plan shows the kit's URL"
-has "$out" "https://docs.example.test/mcp?…" && ok "plan shows the server's URL without its query" || not_ok "plan shows the server's URL without its query"
+has "$out" "https://docs.example.test/…" && ok "plan shows the server's scheme and host only" || not_ok "plan shows the server's scheme and host only ($out)"
+has "$out" "docs.example.test/mcp" && not_ok "plan does not show the server's path" || ok "plan does not show the server's path"
 no_secret "$out" "plan shows no header value and no query"
 same "$P/.mcp.json" "$T/before.mcp.json" "plan changes nothing"
 [ ! -e "$AGENT_KIT_STATE_DIR/mcp/servers.json" ] && ok "plan registers nothing" || not_ok "plan registers nothing"
@@ -133,9 +136,15 @@ same "$P/.mcp.json" "$T/before.mcp.json" "the refused applies leave .mcp.json"
 CJ="$CLAUDE_CONFIG_DIR/.claude.json"
 cat > "$CJ" <<EOF
 {"numStartups": 3, "mcpServers": {"tracker": {"type": "http", "url": "https://tracker.example.test/mcp",
- "headers": {"X-Api-Key": "$SECRET2"}}},
+ "headers": {"X-Api-Key": "$SECRET2"}},
+ "plain": {"type": "http", "url": "https://plain.example.test/", "headers": {"X-Api-Key": "$SECRET2"}},
+ "q": {"type": "http", "url": "https://q.example.test/mcp?key=QUERYKEY", "headers": {"X-Api-Key": "$SECRET2"}},
+ "h": {"type": "http", "url": "https://h.example.test/mcp", "headers": {"X-Team": "$SECRET1"},
+       "headersHelper": "/x/helper.sh"},
+ "docs": {"type": "http", "url": "https://docs-user.example.test/mcp", "headers": {"X": "$SECRET1"}}},
  "projects": {"$P": {"mcpServers": {"wiki": {"type": "http", "url": "https://wiki.example.test/mcp",
- "headers": {"Authorization": "Bearer $SECRET3"}}}}}}
+ "headers": {"Authorization": "Bearer $SECRET3"}},
+ "open": {"type": "http", "url": "https://open-local.example.test/mcp", "headers": {"X": "$SECRET1"}}}}}}
 EOF
 cp -p "$CJ" "$T/before.claude.json"
 out=$("$MCP" connect claude-code tracker plan --project "$P")
@@ -145,16 +154,54 @@ no_secret "$out" "the printed commands have no header value"
 "$MCP" connect claude-code tracker apply --yes --project "$P" >/dev/null
 same "$CJ" "$T/before.claude.json" "apply leaves ~/.claude.json unchanged"
 [ "$(reg tracker)" = '{"url": "https://tracker.example.test/mcp"}' ] && ok "apply registers the user-scope server" || not_ok "apply registers the user-scope server"
-out=$("$MCP" connect claude-code wiki apply --yes --project "$P")
-has "$out" "claude mcp remove wiki --scope local" && ok "a local-scope server of the project is found" || not_ok "a local-scope server of the project is found"
+out=$(cd "$T" && "$MCP" connect claude-code wiki apply --yes --project "$P")
+has "$out" "cd $P && claude mcp remove wiki --scope local" && has "$out" "cd $P && claude mcp add --transport http --scope local wiki" \
+  && ok "the commands of a local-scope server start in the project's directory" || not_ok "the commands of a local-scope server start in the project's directory ($out)"
 no_copy "the kit keeps no copy of a header value of ~/.claude.json"
 out=$("$MCP" connect claude-code tracker undo --project "$P")
-has "$out" "claude mcp add --transport http --scope user tracker https://tracker.example.test/mcp --header" \
-  && ok "undo prints the commands that point Claude Code at the server again" || not_ok "undo prints the commands that point Claude Code at the server again ($out)"
+has "$out" "claude mcp add --transport http --scope user tracker \"\$($ROOT/bin/agent-kit-mcp url tracker)\" --header" \
+  && ok "undo prints the commands that point Claude Code at the server again, reading its URL from the kit" || not_ok "undo prints the commands that point Claude Code at the server again, reading its URL from the kit ($out)"
 no_secret "$out" "the undo's commands have no header value"
-[ "$(reg tracker)" = none ] && ok "undo removes the registration of the user-scope server" || not_ok "undo removes the registration of the user-scope server"
-"$MCP" connect claude-code wiki undo --project "$P" >/dev/null
+has "$out" "$ROOT/bin/agent-kit-mcp remove tracker" && [ "$(reg tracker)" != none ] \
+  && ok "undo keeps the registration whose URL the printed command reads, and prints its removal last" || not_ok "undo keeps the registration whose URL the printed command reads, and prints its removal last ($out)"
+[ "$("$MCP" url tracker)" = "https://tracker.example.test/mcp" ] && ok "the printed command's agent-kit-mcp url works after undo" || not_ok "the printed command's agent-kit-mcp url works after undo"
+"$MCP" remove tracker >/dev/null
+out=$("$MCP" connect claude-code wiki undo --project "$P")
+has "$out" "cd $P && claude mcp add --transport http --scope local wiki" && ok "the undo of a local-scope server starts in the project's directory" || not_ok "the undo of a local-scope server starts in the project's directory ($out)"
+"$MCP" remove wiki >/dev/null
 same "$CJ" "$T/before.claude.json" "~/.claude.json stays unchanged through apply and undo"
+
+# A URL with a key in its query: undo prints no key, and the command it
+# prints reads the URL from the kit.
+"$MCP" connect claude-code q apply --yes --project "$P" >/dev/null
+out=$("$MCP" connect claude-code q undo --project "$P")
+no_secret "$out" "the undo of a URL with a query prints no key"
+has "$out" "\"\$($ROOT/bin/agent-kit-mcp url q)\"" && [ "$("$MCP" url q)" = "https://q.example.test/mcp?key=QUERYKEY" ] \
+  && ok "after undo, the printed command reads the URL with its query from the kit" || not_ok "after undo, the printed command reads the URL with its query from the kit ($out)"
+"$MCP" remove q >/dev/null
+# A URL without a path or a query is printed, and the server is removed.
+"$MCP" connect claude-code plain apply --yes --project "$P" >/dev/null
+out=$("$MCP" connect claude-code plain undo --project "$P")
+has "$out" "--scope user plain https://plain.example.test/ --header" && [ "$(reg plain)" = none ] \
+  && ok "the undo of a URL without a path prints it and removes the server" || not_ok "the undo of a URL without a path prints it and removes the server ($out)"
+
+# headersHelper with static headers: add-json keeps both.
+out=$("$MCP" connect claude-code h plan --project "$P")
+has "$out" "\"headers\":{\"X-Team\":\"<your X-Team value>\"}" && has "$out" "\"headersHelper\":\"<your headersHelper command>\"" \
+  && ok "a server with headersHelper keeps its static headers in the printed add-json" || not_ok "a server with headersHelper keeps its static headers in the printed add-json ($out)"
+no_secret "$out" "the add-json command has no header value"
+
+# A name that more than one scope defines: refused, nothing written.
+cp -p "$P/.mcp.json" "$T/before2.mcp.json"
+if out=$("$MCP" connect claude-code docs apply --yes --project "$P" 2>&1); then not_ok "a name in more than one scope is refused"; else
+  has "$out" "more than one scope" && has "$out" "project scope" && has "$out" "user scope" \
+    && ok "a name in more than one scope is refused, naming the scopes" || not_ok "a name in more than one scope is refused, naming the scopes ($out)"; fi
+if out=$("$MCP" connect claude-code open apply --yes --project "$P" 2>&1); then not_ok "a local entry above .mcp.json is refused"; else
+  has "$out" "uses only the definition of the first, local scope" && ok "a local entry above .mcp.json is refused, saying which one Claude Code uses" || not_ok "a local entry above .mcp.json is refused, saying which one Claude Code uses ($out)"; fi
+same "$P/.mcp.json" "$T/before2.mcp.json" "the refused applies leave .mcp.json"
+same "$CJ" "$T/before.claude.json" "the refused applies leave ~/.claude.json"
+[ "$(reg docs)" = none ] && [ "$(reg open)" = none ] && ok "the refused applies register nothing" || not_ok "the refused applies register nothing"
+printf '{"numStartups": 3}\n' > "$CJ"
 
 # --- Codex: a server of config.toml
 cat > "$CODEX_HOME/config.toml" <<EOF
@@ -211,14 +258,48 @@ ln -s "$T/dotfiles/config.toml" "$CODEX_HOME/config.toml"
 same "$T/dotfiles/config.toml" "$T/before.toml" "codex undo restores the linked file byte for byte"
 
 # --- the registration commands
-"$MCP" add notes https://notes.example.test/mcp --allow a,b --allow-unpinned >/dev/null
-[ "$(reg notes)" = '{"allow": ["a", "b"], "allow_unpinned": true, "url": "https://notes.example.test/mcp"}' ] && ok "add registers a server" || not_ok "add registers a server ($(reg notes))"
+"$MCP" add notes https://notes.example.test/mcp --allow a,b >/dev/null
+[ "$(reg notes)" = '{"allow": ["a", "b"], "url": "https://notes.example.test/mcp"}' ] && ok "add registers a server" || not_ok "add registers a server ($(reg notes))"
+"$MCP" add notes https://notes.example.test/mcp --allow-unpinned >/dev/null
+[ "$(reg notes)" = '{"allow": ["a", "b"], "allow_unpinned": true, "url": "https://notes.example.test/mcp"}' ] \
+  && ok "add again with --allow-unpinned keeps the allow-list" || not_ok "add again with --allow-unpinned keeps the allow-list ($(reg notes))"
+"$MCP" add notes https://notes.example.test/mcp --allow a,c >/dev/null
+[ "$(reg notes)" = '{"allow": ["a", "c"], "allow_unpinned": true, "url": "https://notes.example.test/mcp"}' ] \
+  && ok "add again with --allow keeps --allow-unpinned" || not_ok "add again with --allow keeps --allow-unpinned ($(reg notes))"
+"$MCP" set notes --allow-more b >/dev/null
+[ "$(reg notes)" = '{"allow": ["a", "c", "b"], "allow_unpinned": true, "url": "https://notes.example.test/mcp"}' ] \
+  && ok "set --allow-more adds a tool and keeps the rest" || not_ok "set --allow-more adds a tool and keeps the rest ($(reg notes))"
+"$MCP" set notes --no-allow-unpinned >/dev/null
+[ "$(reg notes)" = '{"allow": ["a", "c", "b"], "url": "https://notes.example.test/mcp"}' ] \
+  && ok "set --no-allow-unpinned keeps the allow-list" || not_ok "set --no-allow-unpinned keeps the allow-list ($(reg notes))"
+"$MCP" set notes --every-tool --allow-unpinned >/dev/null
+[ "$(reg notes)" = '{"allow_unpinned": true, "url": "https://notes.example.test/mcp"}' ] \
+  && ok "set --every-tool removes the allow-list" || not_ok "set --every-tool removes the allow-list ($(reg notes))"
+if "$MCP" set nothing-here --allow-unpinned >/dev/null 2>&1; then not_ok "set refuses a name that is not registered"; else ok "set refuses a name that is not registered"; fi
 if "$MCP" add loop http://127.0.0.1:18499/mcp/notes >/dev/null 2>&1; then not_ok "add refuses the kit's own URL"; else ok "add refuses the kit's own URL"; fi
 if "$MCP" add creds https://user:pw@notes.example.test/mcp >/dev/null 2>&1; then not_ok "add refuses user information in the URL"; else ok "add refuses user information in the URL"; fi
 out=$("$MCP" list)
-has "$out" "notes: https://notes.example.test/mcp -> http://127.0.0.1:18499/mcp/notes" && ok "list shows the registration" || not_ok "list shows the registration ($out)"
+has "$out" "notes: https://notes.example.test/… -> http://127.0.0.1:18499/mcp/notes" && ok "list shows the registration, without the URL's path" || not_ok "list shows the registration, without the URL's path ($out)"
+"$MCP" add keyed https://k.example.test/api/s/PATHKEY/mcp >/dev/null
+out=$("$MCP" list)
+has "$out" "PATHKEY" && not_ok "list shows no key in a URL's path" || ok "list shows no key in a URL's path"
+"$MCP" remove keyed >/dev/null
 "$MCP" remove notes >/dev/null
 [ "$(reg notes)" = none ] && ok "remove removes the registration" || not_ok "remove removes the registration"
+
+# --- Codex: a server that a project's .codex/config.toml defines
+PC="$T/codex-project"
+mkdir -p "$PC/.git" "$PC/.codex" "$PC/sub/.codex"
+printf '[mcp_servers.docs]\nurl = "https://docs-project.example.test/mcp"\nbearer_token_env_var = "T"\n' > "$PC/.codex/config.toml"
+printf '[mcp_servers.other]\nurl = "https://other.example.test/mcp"\nbearer_token_env_var = "T"\n' > "$PC/sub/.codex/config.toml"
+if out=$("$MCP" connect codex docs apply --yes --project "$PC/sub" 2>&1); then not_ok "codex: a server of a project's config file is refused"; else
+  has "$out" "$PC/.codex/config.toml" && ok "codex: a server of a project's config file is refused, naming the file" || not_ok "codex: a server of a project's config file is refused, naming the file ($out)"; fi
+same "$CODEX_HOME/config.toml" "$T/before.toml" "the refused codex apply leaves config.toml"
+out=$("$MCP" connect codex docs plan --project "$T")
+has "$out" "-> http://127.0.0.1:18499/mcp/docs" && ok "codex: a project without its own config file is set up as before" || not_ok "codex: a project without its own config file is set up as before ($out)"
+
+# The scripts write no bytecode beside them (it would hold this path).
+[ ! -e "$ROOT/scripts/__pycache__" ] && ok "no __pycache__ is written into scripts/" || not_ok "no __pycache__ is written into scripts/ (remove it, and run python3 with -B)"
 
 echo "mcp_settings_test: $fails failure(s)"
 [ "$fails" -eq 0 ]

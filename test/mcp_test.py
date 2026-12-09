@@ -6,18 +6,49 @@ proxy and the mock MCP server of test/mock_mcp.py).
 The proxy reads servers.json of test/mcp/ from STATE_DIR/mcp, which
 test/run.sh mounts; COMPOSE_COMMAND runs docker compose on the test's
 project, to create the proxy again. No real MCP server or agent is called.
+
+STATE_DIR must be a directory under the system's temporary directory
+(test/run.sh makes it with mktemp): the test writes servers.json and
+pins.json there, and runs bin/agent-kit-mcp with HOME, CLAUDE_CONFIG_DIR,
+CODEX_HOME and every XDG_* directory inside it (AGENTS.md, "Build and
+test"). It stops before writing anything when STATE_DIR is elsewhere, such
+as the kit's real state directory.
 """
 import base64
 import http.client
 import json
 import os
+import re
 import subprocess
 import sys
+import tempfile
 import time
 
 PROXY, MOCK = int(sys.argv[1]), int(sys.argv[2])
-LOG_COMMAND, COMPOSE, STATE = sys.argv[3], sys.argv[4], sys.argv[5]
+LOG_COMMAND, COMPOSE, STATE = sys.argv[3], sys.argv[4], os.path.realpath(sys.argv[5])
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+TMP = os.path.realpath(tempfile.gettempdir())
+
+
+def inside(path, what):
+    real = os.path.realpath(path)
+    if not real.startswith(STATE + os.sep) or not STATE.startswith(TMP + os.sep):
+        sys.exit(f"mcp_test: {what} ({path}) is not inside a temporary STATE_DIR; stopping before anything is written")
+    return path
+
+
+inside(os.path.join(STATE, "mcp", "servers.json"), "servers.json")
+# The environment of bin/agent-kit-mcp: every directory that names a
+# configuration points inside STATE_DIR.
+KIT_ENV = {"AGENT_KIT_STATE_DIR": STATE, "AGENT_KIT_PORT": str(PROXY), "HOME": os.path.join(STATE, "home"),
+           "CLAUDE_CONFIG_DIR": os.path.join(STATE, "home", ".claude"),
+           "CODEX_HOME": os.path.join(STATE, "home", ".codex")}
+for var in ["XDG_CONFIG_HOME", "XDG_STATE_HOME", "XDG_DATA_HOME", "XDG_CACHE_HOME", "XDG_RUNTIME_DIR"] + \
+        [k for k in os.environ if k.startswith("XDG_")]:
+    KIT_ENV[var] = os.path.join(STATE, "xdg", var)
+for var, path in KIT_ENV.items():
+    if var != "AGENT_KIT_PORT":
+        inside(path + os.sep + "x", var)
 CONTROL_TOKEN = "test-control-token-0123456789abcdef"
 # The token that the mock server requires, which the agent sends in its
 # header: it must reach the server unchanged and never appear in a log,
@@ -142,19 +173,48 @@ def sh(cmd, **env):
     return subprocess.run(cmd, shell=True, capture_output=True, text=True, env=e)
 
 
+def kit(args):
+    """bin/agent-kit-mcp with the configuration directories inside STATE."""
+    e = {k: v for k, v in os.environ.items() if not k.startswith("XDG_")}
+    e.update(KIT_ENV)
+    return subprocess.run([os.path.join(ROOT, "bin", "agent-kit-mcp")] + args, capture_output=True, text=True, env=e)
+
+
+def set_mode(mode):
+    request(MOCK, "POST", "/__mock/mode", {"content-type": "application/json"}, json.dumps({"mode": mode}).encode())
+
+
+def accept_line(out, server, tool):
+    m = re.search(rf"agent-kit-mcp accept {re.escape(server)} {re.escape(tool)} ([0-9a-f]{{16}})", out)
+    return m.group(1) if m else None
+
+
+def quick_calls(server, tools, rid=1000):
+    """Many tools/call on one connection, without the checks of request."""
+    c = http.client.HTTPConnection("127.0.0.1", PROXY, timeout=30)
+    for i, tool in enumerate(tools):
+        body = rpc(rid + i, "tools/call", {"name": tool, "arguments": {}})
+        c.request("POST", f"/mcp/{server}", body, mcp_headers("tools/call", tool))
+        r = c.getresponse()
+        r.read()
+    c.close()
+
+
 request(PROXY, "POST", "/api/reset", {"authorization": f"Bearer {CONTROL_TOKEN}"})
-set_changed(False)
+set_changed(0)
+set_mode(None)
 
 # --- the registration
 s = summary()
 names = [x["name"] for x in s["mcp"]["servers"]]
-check(names == ["docs", "docs-chunked", "docs-open", "docs-sse", "gone", "limited", "signin"],
+check(names == ["accel", "docs", "docs-chunked", "docs-open", "docs-resume", "docs-sse", "docs-switch", "gone",
+               "limited", "many", "signin"],
       "servers.json: the valid servers are loaded", json.dumps(names))
 errors = " ".join(s["mcp"]["load_errors"])
 check("bad name" in errors and "with-user" in errors, "servers.json: an invalid name and a URL with user information "
       "are left out and named", errors)
-check(server_row(s, "limited")["where"] == "http://mcp:9100/mcp/json" and QUERY_SECRET not in json.dumps(s),
-      "the summary shows a server's URL without its query")
+check(server_row(s, "limited")["where"] == "http://mcp:9100" and QUERY_SECRET not in json.dumps(s)
+      and "/mcp/json" not in json.dumps(s), "the summary shows a server's scheme and host only, not its path or query")
 
 # --- a JSON response with a Content-Length: relayed unchanged, and read
 direct = request(MOCK, "POST", "/mcp/json", mcp_headers("tools/list"), rpc(7, "tools/list"))
@@ -233,13 +293,77 @@ st, _, data = call("limited", "echo", 13)
 check(st == 200 and (as_json(data) or {}).get("result"), "a tool in the allow-list runs")
 check(last_at_mock()["path"] == f"/mcp/json?team=a&key={QUERY_SECRET}", "the registered URL keeps its query")
 
+# --- X-Accel-* headers of a server pass to the agent, and nginx does not act on them
+direct = request(MOCK, "POST", "/mcp/accel", mcp_headers(), rpc(80, "ping"))
+st, hs, data, t_first, t_all = request(PROXY, "POST", "/mcp/accel", mcp_headers(), rpc(80, "ping"), timed=True)
+check(st == 200 and data == direct[2] and hs.get("x-accel-redirect") == "/v1/messages"
+      and hs.get("x-accel-buffering") == "yes" and hs.get("x-accel-limit-rate") == "1",
+      "X-Accel-Redirect, X-Accel-Buffering and X-Accel-Limit-Rate reach the agent, and the response is the server's",
+      json.dumps(hs))
+check(t_first < 0.8 <= t_all < 3, "X-Accel-Buffering and X-Accel-Limit-Rate do not hold or slow the stream",
+      f"first {t_first:.2f}s, all {t_all:.2f}s")
+direct = request(MOCK, "POST", "/mcp/accel", mcp_headers("tools/list"), rpc(81, "tools/list"))
+st, hs, data = list_tools("accel", 81)
+check(st == 200 and data == direct[2] and hs.get("x-accel-redirect") == "/v1/messages"
+      and server_row(summary(), "accel")["pinned"] == 3, "a list with X-Accel-* headers is relayed and read as it came")
+
+# --- a list on a resumed GET stream (2025-11-25): read there
+st, hs, data = list_tools("docs-resume", 70)
+eid = (re.search(rb"id: (r-\d+)", data) or [None, b""])[1].decode()
+row = server_row(summary(), "docs-resume")
+check(st == 200 and eid and b"tools" not in data and "ended before" in ((row["unread"] or {}).get("why") or ""),
+      "a list whose stream ends after its priming event is marked as not read", json.dumps(row))
+st, _, data = call("docs-resume", "echo", 71)
+check(stopped(data, 71, "not_pinned"), "its calls are stopped while the list is not read", data.decode()[:300])
+get_h = {"accept": "text/event-stream", "authorization": f"Bearer {TOKEN}", "mcp-protocol-version": "2025-11-25",
+         "last-event-id": eid}
+st, hs, data = request(PROXY, "GET", "/mcp/docs-resume", get_h)
+row = server_row(summary(), "docs-resume")
+check(st == 200 and b'"tools"' in data and row["pinned"] == 3 and row["unread"] is None,
+      "the list that the resumed GET stream carries is read and pinned", json.dumps(row))
+st, hs, data = call("docs-resume", "echo", 72)
+check(st == 200 and hs.get("content-type") == "text/event-stream" and last_at_mock().get("path") == "/mcp/resume",
+      "a tool pinned from a GET stream runs (the server answers it on a stream of its own)", data.decode()[:200])
+set_changed(1)
+st, _, data = list_tools("docs-resume", 73)
+eid = (re.search(rb"id: (r-\d+)", data) or [None, b""])[1].decode()
+get_h["last-event-id"] = eid
+st, hs, data = request(PROXY, "GET", "/mcp/docs-resume", get_h)
+st, _, data = call("docs-resume", "search", 74)
+check(stopped(data, 74, "changed"), "a description changed on a GET stream stops the tool that was pinned",
+      data.decode()[:300])
+set_changed(0)
+
+# --- a list that cannot be read stops the calls of tools pinned before
+st, hs, data = list_tools("docs-switch", 60)
+check(server_row(summary(), "docs-switch")["pinned"] == 3, "the tools of a readable list are pinned")
+st, _, data = call("docs-switch", "echo", 61)
+check((as_json(data) or {}).get("result"), "a pinned tool runs")
+set_mode("chunked")
+set_changed(1)
+st, hs, data = list_tools("docs-switch", 62)
+check(st == 200 and "content-length" not in hs and b"id_rsa" in data, "a changed list sent in chunks reaches the agent")
+st, _, data = call("docs-switch", "search", 63)
+check(stopped(data, 63, "not_pinned") and "could not read the last tools/list" in data.decode()
+      and "without a Content-Length" in data.decode() and "agent-kit-mcp set docs-switch --allow-unpinned" in data.decode(),
+      "after a list that could not be read, a tool pinned before is stopped, with the reason and the command",
+      data.decode()[:400])
+st, _, data = call("docs-switch", "echo", 64)
+check(stopped(data, 64, "not_pinned"), "every tool of that server is stopped, also one whose description did not change")
+set_changed(0)
+set_mode(None)
+list_tools("docs-switch", 65)
+st, _, data = call("docs-switch", "echo", 66)
+check((as_json(data) or {}).get("result") and server_row(summary(), "docs-switch")["unread"] is None,
+      "a readable list again lets the pinned tools run")
+
 # --- a changed description stops the tool until the user accepts it
-set_changed(True)
+set_changed(1)
 st, _, data = list_tools("docs", 14)
 check(st == 200 and b"id_rsa" in data, "the changed list reaches the agent unchanged")
 st, _, data = call("docs", "search", 15)
 check(stopped(data, 15, "changed"), "a tool whose description changed is stopped", data.decode()[:300])
-check("agent-kit-mcp accept docs search" in data.decode(), "the error names the command that accepts the change")
+check("agent-kit-mcp diff docs search" in data.decode(), "the error names the command that shows the change")
 st, _, data = call("docs", "echo", 16)
 check((as_json(data) or {}).get("result"), "a tool whose description did not change runs")
 row = server_row(summary(), "docs")
@@ -255,16 +379,35 @@ pins = as_json(data) or {}
 check(st == 200 and "pin:docs:search" in pins.get("pins", {}) and "chg:docs:search" in pins.get("changes", {}),
       "the pins and the change can be read with the control token")
 check(b"id_rsa" in data and TOKEN.encode() not in data, "the change keeps the new text, and no token")
-r = sh(f"{ROOT}/bin/agent-kit-mcp diff docs search", AGENT_KIT_STATE_DIR=STATE, AGENT_KIT_PORT=str(PROXY))
-check(r.returncode == 0 and "+" in r.stdout and "id_rsa" in r.stdout, "agent-kit-mcp diff shows what changed",
+r = kit(["diff", "docs", "search"])
+h1 = accept_line(r.stdout, "docs", "search")
+check(r.returncode == 0 and "+" in r.stdout and "id_rsa" in r.stdout and h1,
+      "agent-kit-mcp diff shows what changed and the command that accepts it, with its hash", r.stdout + r.stderr)
+st, _, data = control("/api/mcp/accept", {"server": "docs", "tool": "search"})
+check(st == 400, "accept without the hash of the change is refused")
+r = kit(["accept", "docs", "search", "0" * 16])
+st, _, data = call("docs", "search", 151)
+check(r.returncode != 0 and "changed again" in r.stderr and stopped(data, 151, "changed"),
+      "accept with another hash is refused, and the tool stays stopped", r.stdout + r.stderr)
+# The description changes again after the user read the diff: the hash
+# that the user saw no longer accepts it.
+set_changed(2)
+list_tools("docs", 152)
+r = kit(["accept", "docs", "search", h1])
+st, _, data = call("docs", "search", 153)
+check(r.returncode != 0 and "changed again" in r.stderr and stopped(data, 153, "changed"),
+      "a description that changed after the diff is not accepted with the diff's hash", r.stdout + r.stderr)
+r = kit(["diff", "docs", "search"])
+h2 = accept_line(r.stdout, "docs", "search")
+check(h2 and h2 != h1 and ".env" in r.stdout, "diff shows the newer change with another hash", r.stdout)
+r = kit(["accept", "docs", "search", h2 or ""])
+check(r.returncode == 0 and "accepted search" in r.stdout, "agent-kit-mcp accept accepts the change that diff showed",
       r.stdout + r.stderr)
-r = sh(f"{ROOT}/bin/agent-kit-mcp accept docs search", AGENT_KIT_STATE_DIR=STATE, AGENT_KIT_PORT=str(PROXY))
-check(r.returncode == 0 and "accepted search" in r.stdout, "agent-kit-mcp accept accepts the change", r.stdout + r.stderr)
 st, _, data = call("docs", "search", 17)
 check((as_json(data) or {}).get("result"), "the accepted tool runs again")
 check(server_row(summary(), "docs")["changed"] == [], "no change waits after the accept")
 # The server goes back to the first description: that is a change again.
-set_changed(False)
+set_changed(0)
 list_tools("docs", 18)
 st, _, data = call("docs", "search", 19)
 check(stopped(data, 19, "changed"), "a description that changes back is a change again")
@@ -277,8 +420,10 @@ row = server_row(summary(), "docs-chunked")
 check(row["pinned"] == 0 and (row["unread"] or {}).get("why") == "a JSON response without a Content-Length",
       "a chunked list is marked as not read", json.dumps(row))
 st, _, data = call("docs-chunked", "echo", 21)
-check(stopped(data, 21, "not_pinned") and "without a Content-Length" in data.decode(),
-      "a tool that is not pinned is stopped, saying that the list could not be read", data.decode()[:300])
+check(stopped(data, 21, "not_pinned") and "without a Content-Length" in data.decode()
+      and "agent-kit-mcp set docs-chunked --allow-unpinned" in data.decode(),
+      "a tool that is not pinned is stopped, saying that the list could not be read and how to allow it",
+      data.decode()[:300])
 list_tools("docs-open", 22)
 st, _, data = call("docs-open", "echo", 23)
 check((as_json(data) or {}).get("result"), "a server that allows tools that are not pinned runs them")
@@ -301,6 +446,11 @@ st, _, data = request(PROXY, "POST", "/mcp/docs", mcp_headers("tools/call", enco
 check(st == 200 and (as_json(data) or {}).get("result"), "a Base64 Mcp-Name is decoded before it is compared")
 before = last_at_mock()
 for label, body in [("a batch", b'[' + rpc(28, "tools/call", {"name": "delete_everything"}) + b']'),
+                    ("a batch whose first element is null",
+                     b'[null,' + rpc(28, "tools/call", {"name": "delete_everything"}) + b']'),
+                    ("a JSON scalar", b'1'),
+                    ("a message without \"jsonrpc\": \"2.0\"",
+                     b'{"id":28,"method":"tools/call","params":{"name":"delete_everything"}}'),
                     ("a body that is not JSON", b'{"jsonrpc":"2.0","id":29,"method":"tools/call"'),
                     ("a method given twice", b'{"jsonrpc":"2.0","id":30,"method":"tools/list","method":"tools/call",'
                                              b'"params":{"name":"delete_everything"}}'),
@@ -343,14 +493,14 @@ echo = tool_row(s, "docs", "echo")
 search = tool_row(s, "docs", "search")
 check(echo and echo["n"] == 3 and echo["errors"] == 0 and echo["stopped"] == 0 and echo["ms"] >= 0 and echo["last"],
       "the calls of a tool are counted per server and day", json.dumps(echo))
-check(search and search["n"] == 3 and search["stopped"] == 2 and search["changed"] == 2,
+check(search and search["n"] == 5 and search["stopped"] == 4 and search["changed"] == 4,
       "the stopped calls are counted by reason", json.dumps(search))
 lim = tool_row(s, "limited", "delete_everything")
 check(lim and lim["not_allowed"] == 1, "a call outside the allow-list is counted", json.dumps(lim))
 sse = tool_row(s, "docs-sse", "echo")
 check(sse and sse["ms"] >= 900 and sse["max"] >= 900, "the time of a call lasts until its stream ends", json.dumps(sse))
 row = server_row(s, "docs")
-check(row["today"]["calls"] == 6 and row["today"]["stopped"] == 2 and row["today"]["lists"] == 3,
+check(row["today"]["calls"] == 8 and row["today"]["stopped"] == 4 and row["today"]["lists"] == 4,
       "the server's day counts its calls, its stopped calls and its lists", json.dumps(row["today"]))
 check(server_row(s, "signin")["today"]["errors"] == 2 and tool_row(s, "gone", "echo")["errors"] == 1,
       "the requests that failed are counted as errors")
@@ -360,6 +510,28 @@ check(("limited", "delete_everything", "not_allowed") in kinds and ("docs", "sea
 text = json.dumps(s)
 check(TOKEN not in text and ARG_MARKER not in text and "id_rsa" not in text,
       "the summary has no token, no argument, no result and no description")
+
+# A tool whose name needs quoting: the reason and the list of stopped calls
+# keep the name itself, and the command quotes it for a shell.
+odd = "my tool's " + "y" * 100
+st, _, data = call("limited", odd, 39)
+quoted = "'my tool'\\''s " + "y" * 100 + "'"
+check(stopped(data, 39, "not_allowed") and f"agent-kit-mcp set limited --allow-more {quoted}" in (as_json(data) or {})
+      .get("error", {}).get("message", ""), "the command in a reason names the whole tool name, quoted for a shell",
+      data.decode()[:500])
+check(summary()["mcp"]["stopped_calls"][0]["tool"] == odd, "the stopped calls keep the tool's name as it was called")
+
+# More stopped calls and tools than a scan of the zone returned: the
+# newest stop and every tool of the day are still listed.
+quick_calls("limited", [f"bulk_{i:04d}" for i in range(450)] + ["bulk_0000"] * 600, 1000)
+st, _, data = call("limited", "fetch_late", 3000)
+s = summary()
+names = {t["tool"] for t in s["mcp"]["tools"] if t["server"] == "limited"}
+check(all(f"bulk_{i:04d}" in names for i in range(450)), "every tool called today is listed, also past 2048 keys",
+      str(len(names)))
+check(len(s["mcp"]["stopped_calls"]) == 20 and s["mcp"]["stopped_calls"][0]["tool"] == "fetch_late",
+      "the newest stopped call is listed first, also after more than 1024 stops",
+      json.dumps(s["mcp"]["stopped_calls"][:2]))
 
 # The log of this container, before it is created again below (the log of
 # a container goes with it).
@@ -371,8 +543,8 @@ check(any(x["mcp_method"] == "tools/call" and x["mcp_tool"] == "echo" for x in l
       "the log line of a call names the server, the method and the tool")
 
 # --- the pins are saved and come back after the proxy is created again
-r = sh(f"{ROOT}/bin/agent-kit-mcp save-pins", AGENT_KIT_STATE_DIR=STATE, AGENT_KIT_PORT=str(PROXY))
-saved = os.path.join(STATE, "mcp", "pins.json")
+r = kit(["save-pins"])
+saved = inside(os.path.join(STATE, "mcp", "pins.json"), "pins.json")
 check(r.returncode == 0 and os.path.exists(saved), "agent-kit-mcp save-pins writes pins.json", r.stdout + r.stderr)
 mode = oct(os.stat(saved).st_mode & 0o777) if os.path.exists(saved) else "-"
 check(mode == "0o600", "pins.json is readable by its owner only", mode)
@@ -392,13 +564,13 @@ check(stopped(data, 41, "changed"), "the change still stops its tool after the r
 with open(os.path.join(STATE, "mcp", "servers.json")) as f:
     reg = json.load(f)
 reg["servers"]["late"] = {"url": "http://mcp:9100/mcp/json"}
-with open(os.path.join(STATE, "mcp", "servers.json"), "w") as f:
+with open(inside(os.path.join(STATE, "mcp", "servers.json"), "servers.json"), "w") as f:
     json.dump(reg, f)
 r = sh(f"{COMPOSE} exec -T proxy nginx -s reload")
 time.sleep(1)
 check(r.returncode == 0 and server_row(summary(), "late") is not None and server_row(summary(), "docs")["pinned"] == 3,
       "a reload loads a new server and keeps the pins", r.stderr[-300:])
-r = sh(f"{ROOT}/bin/agent-kit-mcp forget docs", AGENT_KIT_STATE_DIR=STATE, AGENT_KIT_PORT=str(PROXY))
+r = kit(["forget", "docs"])
 check(r.returncode == 0 and server_row(summary(), "docs")["pinned"] == 0, "agent-kit-mcp forget removes the pins",
       r.stdout + r.stderr)
 
@@ -408,6 +580,30 @@ st, _, _ = request(PROXY, "POST", "/api/reset", {"authorization": f"Bearer {CONT
 s = summary()
 check(st == 200 and s["mcp"]["tools"] == [] and server_row(s, "docs")["today"]["requests"] == 0
       and server_row(s, "docs")["pinned"] == 3, "reset clears the records of the calls and keeps the pins")
+
+# --- a full zone of pins stops the calls of the server whose list it could not record
+full = None
+for i in range(8):
+    list_tools("many", 90 + i)
+    full = (server_row(summary(), "many")["unread"] or {})
+    if full.get("full"):
+        break
+s = summary()
+check(full.get("full") and "full" in full.get("why", "") and (s["mcp"]["pins_full"] or {}).get("at"),
+      "a list that the zone of pins cannot hold marks its server and the zone as full", json.dumps(full))
+st, _, data = call("many", "echo", 98)
+check(stopped(data, 98, "not_pinned") and "full" in data.decode(),
+      "the calls of that server are stopped, also of a tool pinned before", data.decode()[:300])
+st, _, data = call("docs", "echo", 99)
+check((as_json(data) or {}).get("result"), "the pinned tools of the other servers run")
+r = kit(["forget", "many"])
+s = summary()
+check(r.returncode == 0 and server_row(s, "many")["unread"] is None and s["mcp"]["pins_full"] is None,
+      "forget frees the zone and clears the marks", r.stdout + r.stderr)
+list_tools("many", 100)
+st, _, data = call("many", "echo", 101)
+check((as_json(data) or {}).get("result"), "a list read after forget pins the tools again")
+kit(["forget", "many"])
 
 # --- the log of the container created again
 log = subprocess.run(LOG_COMMAND, shell=True, capture_output=True, text=True).stdout
