@@ -21,7 +21,10 @@ KIT/bin/agent-kit-connect codex-subscription undo
 - When the added line was itself edited, or lines were added under the
   `[otel]` table that the setup appended, it refuses and changes nothing.
   Show the user its message. Only if the user then asks to discard every
-  change made since the setup, run it again with `--force`.
+  change made since the setup, run it again with `--force`. When the API
+  key track is set up too, `--force` undoes both setups, back to the copy
+  of `config.toml` kept before the first of them, and removes the profile
+  file `agent-kit.config.toml`; tell the user so before running it.
 - It removes `hook.curl` (and `hook-block-on-failure`) from the directory
   `codex` of the kit's state directory, so the plugin's hooks do nothing
   again.

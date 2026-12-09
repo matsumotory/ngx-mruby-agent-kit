@@ -75,14 +75,27 @@ the user chooses ([Claude Code's monitoring](https://code.claude.com/docs/en/mon
 and [hooks](https://code.claude.com/docs/en/hooks) pages; Codex's
 [advanced configuration](https://learn.chatgpt.com/docs/config-file/config-advanced)
 and [hooks](https://learn.chatgpt.com/codex/hooks) pages). The providers'
-terms do not address a local destination: Anthropic's
-[legal and compliance page](https://code.claude.com/docs/en/legal-and-compliance)
-forbids collecting, storing or intermediating claude.ai credentials, which
-the kit never does, and says nothing about telemetry, hooks or the status
-line; OpenAI's [Terms of Use](https://openai.com/policies/terms-of-use/)
-(effective 2026-01-01) do not mention telemetry or hooks (pages read on
-2026-12-09). If either provider forbids this use, the kit drops the
-subscription track for both agents.
+terms do not address a local destination (pages read on 2026-12-09):
+
+- Anthropic's
+  [legal and compliance page](https://code.claude.com/docs/en/legal-and-compliance)
+  forbids collecting, storing or intermediating claude.ai credentials,
+  which the kit never does. Anthropic's
+  [Consumer Terms](https://www.anthropic.com/legal/consumer-terms)
+  (effective 2025-10-08) forbid access to the Services by automated means
+  without an API key or permission, and harvesting data from the Services.
+  Neither page mentions Claude Code's telemetry, hook events or status
+  line input sent to a local service, and neither says whether these
+  clauses reach that use.
+- OpenAI's [Terms of Use](https://openai.com/policies/terms-of-use/)
+  (effective 2026-01-01) forbid extracting data or output by automated or
+  programmatic means. They do not mention telemetry or hooks, and do not
+  say whether that clause reaches a receiver of the events that Codex
+  itself exports.
+
+No provider has approved this use, and none has forbidden it. If either
+provider forbids it, the kit drops the subscription track for both
+agents.
 
 The design and the reasons for it are in
 [the proposal in ngx_mruby](https://github.com/matsumotory/ngx_mruby/blob/next/docs/proposals/agent-kit.md).
@@ -238,15 +251,23 @@ call waits for the rules, so a rule must not wait for anything.
 
 ### Thresholds of the day
 
-Before each prompt, the kit compares the day's work (UTC) that Claude Code
-reported, all sessions together, with the thresholds of `kit.env`: at a
-warning threshold, Claude Code shows a warning, once per session and day;
-at a stop threshold, the prompt is stopped with the reason. Thresholds are
-in tokens (input, output, cache read and cache write together) or in the
-estimated cost at list price. Claude Code's day and Codex's day are
-compared apart, with the same thresholds: the two agents run on different
-providers' plans, and a threshold on both together would stop one agent
-for the other's work.
+Before each prompt, the kit compares the day's work (UTC) that the agent
+reported, all its sessions together, with the thresholds of `kit.env`: at
+a warning threshold, the agent shows a warning, once per session and day;
+at a stop threshold, the prompt is stopped with the reason. Claude Code's
+day and Codex's day are compared apart, with the same thresholds: the two
+agents run on different providers' plans, and a threshold on both
+together would stop one agent for the other's work.
+
+Thresholds are in tokens (input, output, cache read and cache write
+together) or in an estimated cost in US dollars, which is not a bill:
+
+- for Claude Code, the cost that it reports for each request, at list
+  price (`cost_usd` of `api_request`);
+- for Codex, the estimated cost of a turn that Codex reports
+  (`usage.estimated_usd` of `codex.turn_cost`), only for the turns that it
+  can price. Turns without it add nothing, so a cost threshold does not
+  stop Codex for them; its token thresholds still do.
 
 ### The plan usage (an option)
 
@@ -258,6 +279,19 @@ Ultra subscribers (or behind a Claude apps gateway with a spend limit),
 only after the session's first response, and each window can be missing
 ([status line page](https://code.claude.com/docs/en/statusline)). With an
 API key and no subscription, there is nothing to send.
+
+Claude Code runs the status line command of your user settings only
+when nothing takes its place. It does not run it in a folder whose
+workspace trust you have not accepted, in a project whose
+`.claude/settings.json` or `.claude/settings.local.json` sets its own
+`statusLine`, while `disableAllHooks` is `true` outside managed settings,
+or when your organization's managed settings set `statusLine` or
+`allowManagedHooksOnly` (the "Status line not appearing" and "Workspace
+trust required" parts of the status line page). In these cases the kit
+receives no plan usage. The plan of the setup names each of these that the
+files on your machine show: your user settings, the project's two files
+(`--project`, this directory by default) and the managed settings files;
+it cannot read MDM or server-managed settings.
 
 When you choose the option at setup (`--plan-usage`), the plan shows the
 `statusLine` that it would write to your user settings, and writes it only
@@ -330,7 +364,13 @@ shows only `binary`, which the kit does not read. The setup also writes
 600). `undo-subscription`, or `bin/agent-kit-connect codex-subscription
 undo`, removes the line (or the table), byte for byte when nothing else
 changed the file, and the hook file. The API key track's provider in the
-same file is kept by either undo.
+same file is kept by either undo. When the lines that one setup added
+were changed after apply, its undo refuses; `undo --force` then restores
+the copy of `config.toml` kept before an apply, and while both setups are
+in the file, it undoes both, back to the copy kept before the first of
+them, and says so: a copy kept between the two would either drop the
+other setup's lines and leave its record, or bring back lines of a setup
+that was undone.
 
 From the log events of Codex (`codex-rs/otel/src/events/` of Codex), the
 kit counts, per conversation (`conversation.id`) and per day:

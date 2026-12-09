@@ -74,7 +74,12 @@ command of the Codex plugin reads it. Undo removes the line or the table,
 byte for byte when nothing else changed config.toml, and the two files.
 
 Each setup keeps its own record of a file that two setups change, and
-undo of one keeps the change of the other.
+undo of one keeps the change of the other. undo --force of a Codex setup
+while the other one is set up too undoes both, back to the copy of
+config.toml kept before the first of them.
+
+plan shows only what apply adds, never the lines around it or the values
+of the file, which may hold the user's keys and tokens.
 
 The state directory is $AGENT_KIT_STATE_DIR, or
 ${XDG_STATE_HOME:-~/.local/state}/ngx-mruby-agent-kit. No key or token is
@@ -82,7 +87,6 @@ read or written by this script, except the kit's own hook token, which
 apply copies from kit.env into hook.curl.
 """
 import argparse
-import difflib
 import hashlib
 import json
 import os
@@ -331,17 +335,61 @@ def undo_tagged(items, force):
         print(note)
 
 
-def show_plan(path, old, new):
+def show_plan(path, old, new, added):
+    """Prints what apply adds to path, and nothing else of the file: the
+    lines around a change and the values that are there may hold the user's
+    keys and tokens (an MCP server's headers in config.toml, an env block in
+    settings.json), and the setup skills show this output to the user, which
+    puts it in the conversation. added lists the records of the changes."""
+    if all(a["kind"] == "whole" for a in added):
+        # A file that is the kit's own: its whole content.
+        print(f"{path} does not exist; apply creates it with:" if old is None else
+              f"{path}: apply writes it with:")
+        out = ["+ " + l for l in new.decode().splitlines(True)]
+        sys.stdout.write("".join(out))
+        if out and not out[-1].endswith("\n"):
+            print()
+        return
     if old is None:
-        print(f"{path} does not exist; apply creates it with:")
-        sys.stdout.write("".join("+ " + l for l in new.decode().splitlines(True)))
+        print(f"{path} does not exist; apply creates it with only these values:")
     else:
-        print(f"{path}: apply changes these lines:")
-        diff = difflib.unified_diff(old.decode().splitlines(True), new.decode().splitlines(True),
-                                    "before", "after", n=1)
-        sys.stdout.write("".join(diff))
-    if not new.endswith(b"\n"):
-        print()
+        print(f"{path}: apply adds only these lines (the rest of the file is not shown, and stays):")
+    for a in added:
+        for line in added_lines(a):
+            print("+ " + line)
+    if any(a["kind"].startswith("json") for a in added) and old is not None and old.strip():
+        try:
+            same = (json.dumps(json.loads(old), indent=2, ensure_ascii=False) + "\n").encode() == old
+        except ValueError:
+            same = True
+        if not same:
+            print("Apply writes the file back as JSON indented by two spaces: its other keys and values stay as "
+                  "they are, but its layout changes.")
+
+
+def added_lines(a):
+    """The lines that show one change, without a value of the user's."""
+    kind = a["kind"]
+    if kind == "json-env":
+        return ['in "env": ' + json.dumps({a["key"]: a["value"]}, ensure_ascii=False)[1:-1]]
+    if kind == "json-env-keys":
+        return ['in "env": ' + json.dumps({k: v}, ensure_ascii=False)[1:-1] for k, v in a["values"].items()]
+    if kind == "json-key":
+        value = a["value"]
+        if a["key"] == "statusLine":
+            prev = a.get("previous")
+            shown = {"type": "command",
+                     "command": (a["wrapper"] + " <the status line command that was there before, as its argument>"
+                                 if prev else a["wrapper"])}
+            kept = sorted(k for k in (prev or {}) if k not in ("type", "command"))
+            line = json.dumps({"statusLine": shown}, ensure_ascii=False)[1:-1]
+            return [line] + ([f"(the other keys of statusLine stay: {', '.join(kept)})"] if kept else [])
+        return [json.dumps({a["key"]: value}, ensure_ascii=False)[1:-1]]
+    if kind in ("append", "append-table"):
+        return ["(at the end of the file)"] + [l for l in a["bytes"].splitlines() if l]
+    if kind == "insert":
+        return ["(under the line [otel])"] + [l for l in a["bytes"].splitlines() if l]
+    return []
 
 
 # Claude Code ---------------------------------------------------------------
@@ -491,8 +539,64 @@ def statusline_new(path, old, data_dir):
     value["type"] = "command"
     value["command"] = wrapper + (" " + shlex.quote(previous["command"]) if previous else "")
     data["statusLine"] = value
-    added = {"kind": "json-key", "key": "statusLine", "value": value, "previous": previous}
+    added = {"kind": "json-key", "key": "statusLine", "value": value, "previous": previous, "wrapper": wrapper}
     return (json.dumps(data, indent=2, ensure_ascii=False) + "\n").encode(), added, previous
+
+
+# Where an organization's settings files are (the managed settings page of
+# Claude Code's documentation); MDM and server-managed settings cannot be
+# read from here.
+CLAUDE_MANAGED_DIRS = {"darwin": "/Library/Application Support/ClaudeCode", "linux": "/etc/claude-code"}
+
+
+def json_object(path):
+    try:
+        with open(path) as f:
+            data = json.load(f)
+    except (OSError, ValueError):
+        return None
+    return data if isinstance(data, dict) else None
+
+
+def statusline_notes(path, user_settings, project):
+    """The documented cases in which Claude Code would not run the status
+    line command that apply writes to the user's settings, as far as the
+    files on this machine show them: a statusLine of a higher level (the
+    project's two files, an organization's settings), disableAllHooks
+    outside managed settings, and allowManagedHooksOnly."""
+    notes = []
+    try:
+        user = json.loads(user_settings) if user_settings and user_settings.strip() else {}
+    except ValueError:
+        user = {}
+    proj = [os.path.join(os.path.abspath(project), ".claude", n) for n in ("settings.json", "settings.local.json")]
+    for f, data in [(path, user if isinstance(user, dict) else {})] + [(f, json_object(f)) for f in proj]:
+        if data and data.get("disableAllHooks") is True:
+            notes.append(f"{f} sets disableAllHooks to true, so Claude Code runs no status line of the user's "
+                         "settings while it is in force; the plan usage would not be sent")
+    for f in proj:
+        data = json_object(f)
+        if data and "statusLine" in data:
+            notes.append(f"{f} sets its own statusLine, which takes the place of the user's in that project; "
+                         "there, the plan usage would not be sent")
+    d = CLAUDE_MANAGED_DIRS.get(sys.platform)
+    if d:
+        files = [os.path.join(d, "managed-settings.json")]
+        try:
+            files += sorted(os.path.join(d, "managed-settings.d", n)
+                            for n in os.listdir(os.path.join(d, "managed-settings.d")) if n.endswith(".json"))
+        except OSError:
+            pass
+        for f in files:
+            data = json_object(f)
+            if data and ("statusLine" in data or data.get("allowManagedHooksOnly") is True):
+                key = "statusLine" if "statusLine" in data else "allowManagedHooksOnly"
+                notes.append(f"the organization's settings ({f}) set {key}, so Claude Code runs only the status "
+                             "line of the managed settings; the plan usage would not be sent")
+    notes.append("Claude Code runs a status line only in a folder whose workspace trust was accepted, and an "
+                 "organization's MDM or server-managed settings, which this setup cannot read, may also set "
+                 "statusLine, disableAllHooks or allowManagedHooksOnly")
+    return notes
 
 
 def install_statusline(data_dir):
@@ -547,10 +651,18 @@ def codex_new(port):
 
 CODEX_OTEL_COMMENT = "# Added by ngx-mruby-agent-kit setup-subscription; its undo removes this.\n"
 TABLE_HEADER = re.compile(r'^\s*\[')
-OTEL_HEADER = re.compile(r'^\s*\[\s*(otel|"otel")\s*\]\s*(#.*)?$')
-OTEL_SUBTABLE = re.compile(r'^\s*\[\[?\s*(otel|"otel")\s*\.\s*(exporter|"exporter")?')
-OTEL_TOP_KEY = re.compile(r'^\s*(otel|"otel")\s*[.=]')
-EXPORTER_KEY = re.compile(r'^\s*(exporter|"exporter")\s*=')
+# A TOML key may be bare, in double quotes or in single quotes, and a
+# dotted key may have spaces around its dots. Without Python's tomllib
+# (before 3.11, as the python3 of macOS), these checks alone decide
+# whether config.toml already sets an exporter.
+def _key(name):
+    return f'(?:{name}|"{name}"|\'{name}\')'
+
+
+OTEL_HEADER = re.compile(rf'^\s*\[\s*{_key("otel")}\s*\]\s*(#.*)?$')
+OTEL_SUBTABLE = re.compile(rf'^\s*\[\[?\s*{_key("otel")}\s*\.\s*({_key("exporter")})?')
+OTEL_TOP_KEY = re.compile(rf'^\s*{_key("otel")}\s*[.=]')
+EXPORTER_KEY = re.compile(rf'^\s*{_key("exporter")}\s*[.=]')
 
 
 def codex_hook_dir():
@@ -583,7 +695,7 @@ def codex_otel_new(port):
                     sys.exit(f"{config} has [otel] twice; fix it before running the setup")
                 header = i
             m = OTEL_SUBTABLE.match(line)
-            if m and m.group(2):
+            if m and m.group(1):
                 sys.exit(f"{config} already sets an exporter of [otel]: Codex already exports its logs somewhere. "
                          "The setup does not change that; remove it first")
             continue
@@ -616,11 +728,54 @@ def codex_otel_new(port):
         try:
             parsed = tomllib.loads(new)
         except tomllib.TOMLDecodeError as e:
-            sys.exit(f"{config} would not be valid TOML with the exporter added ({e}); add it by hand")
+            sys.exit(f"{config} would not be valid TOML with the exporter added ({e}). Its [otel] may already "
+                     "set an exporter in a form that the setup does not read; the setup does not change an "
+                     "exporter that is there, and changed nothing. Check [otel] in the file")
         want = {"otlp-http": {"endpoint": f"http://127.0.0.1:{port}/otlp/v1/logs", "protocol": "json"}}
         if parsed.get("otel", {}).get("exporter") != want:
-            sys.exit(f"{config}: the exporter would not end up in [otel]; add it by hand")
+            sys.exit(f"{config}: the exporter would not end up in [otel] as the setup expects; it changed "
+                     "nothing. Check [otel] in the file")
     return config, old, new.encode(), added
+
+
+def applied_before(path, first, second):
+    """True when the setup of tag first changed path before the setup of tag
+    second: what first added is in the copy that second kept before its
+    apply."""
+    _, rec_json, rec_orig = record_paths(path, second)
+    rec = json.load(open(rec_json))
+    first_bytes = json.load(open(record_paths(path, first)[1]))["added"]["bytes"].encode()
+    return rec["existed"] and first_bytes in (read_bytes(rec_orig) or b"")
+
+
+def codex_undo(tag, force):
+    """Undoes one of the two Codex setups: the API key track (tag None: the
+    provider in config.toml and the profile file) or the subscription track
+    (the exporter of [otel] and the hook files). Without --force, each undo
+    removes only its own lines and keeps the other's. --force restores the
+    copy of config.toml kept before an apply; while the other setup is set
+    up too, the copy kept before the earlier of the two would leave the
+    other's record naming lines that are gone, and the copy kept before the
+    later one would bring back the lines of an undone setup. So --force
+    then undoes both, back to the copy kept before the first of them, and
+    says so."""
+    config, profile = codex_paths()
+    other = None if tag == TAG_CODEX_OTEL else TAG_CODEX_OTEL
+    both = force and recorded(config, tag) and recorded(config, other)
+    if not both:
+        if tag is None:
+            undo([profile, config], force)
+        else:
+            undo([config], force, tag)
+            remove_hook_files(codex_hook_dir())
+        return
+    # The later change first, so that the earlier one's copy is the last
+    # one written.
+    order = [TAG_CODEX_OTEL, None] if applied_before(config, None, TAG_CODEX_OTEL) else [None, TAG_CODEX_OTEL]
+    print(f"{config}: both Codex setups changed it (the API key track's provider and the subscription track's "
+          "exporter of [otel]), so undo --force undoes both and restores the copy kept before the first of them.")
+    undo_tagged([(profile, None)] + [(config, t) for t in order], force)
+    remove_hook_files(codex_hook_dir())
 
 
 def failure_text(block):
@@ -664,20 +819,22 @@ def claude_subscription(a):
             current = new
     if not writing:
         if changes:
-            show_plan(path, first, current)
+            show_plan(path, first, current, [ad for _, _, ad in changes])
         print(f"\nApply also writes {os.path.join(where, 'hook.curl')} (mode 600): the URL "
               f"http://127.0.0.1:{a.port}/hooks/claude-code and the hook token of kit.env, which is not shown "
               f"here. When the proxy does not answer a hook within 3 seconds, the hook will {failure_text(a.block_on_failure)}.")
         if any(t == TAG_PLAN_USAGE for t, _, _ in changes):
-            wrapped = (f"runs the status line command that was there before ({previous['command']}) with /bin/sh on "
-                       "the same input and shows its output, as before" if previous else
+            wrapped = ("runs the status line command that was there before with /bin/sh on the same input and "
+                       "shows its output, as before (the command itself is not shown here)" if previous else
                        "prints nothing, since no status line command was set; Claude Code shows a status line row, "
                        "blank, and hides some footer hints such as '? for shortcuts' while a status line is set")
             print(f"\nApply also copies the status line command into {statusline_path(where)}. On each update of "
-                  "the status line, it posts the plan usage that Claude Code passes to it (the used percentage and "
-                  "the reset time of the five-hour and the seven-day windows, nothing else) to "
-                  f"http://127.0.0.1:{a.port}/hooks/claude-code/plan-usage in the background, with a timeout of "
-                  f"2 seconds, and {wrapped}.")
+                  f"the status line, it posts to http://127.0.0.1:{a.port}/hooks/claude-code/plan-usage, in the "
+                  "background with a timeout of 2 seconds, the session id and the used percentage and the reset "
+                  "time of the five-hour and the seven-day windows, and nothing else of what Claude Code passes "
+                  f"to the status line. It then {wrapped}.")
+            for note in statusline_notes(path, first, a.project):
+                print(f"\nNote: {note}")
         shell = [k for k in list(telemetry_values(a.port)) + TELEMETRY_CONFLICTS if k in os.environ]
         if shell:
             print(f"\nNote: this shell sets {', '.join(shell)}; a Claude Code started from it may use those values.")
@@ -699,8 +856,7 @@ def codex_subscription(a):
     config, _ = codex_paths()
     hook_dir = codex_hook_dir()
     if a.action == "undo":
-        undo([config], a.force, TAG_CODEX_OTEL)
-        remove_hook_files(hook_dir)
+        codex_undo(TAG_CODEX_OTEL, a.force)
         return
     writing = a.action == "apply" and a.yes
     if writing and len(kit_env().get("AGENT_KIT_HOOK_TOKEN", "")) < 16:
@@ -712,7 +868,7 @@ def codex_subscription(a):
         change = codex_otel_new(a.port)
     if not writing:
         if change:
-            show_plan(config, change[1], change[2])
+            show_plan(config, change[1], change[2], [change[3]])
         print(f"\nApply also writes {os.path.join(hook_dir, 'hook.curl')} (mode 600): the URL "
               f"http://127.0.0.1:{a.port}/hooks/codex and the hook token of kit.env, which is not shown here. "
               f"When the proxy does not answer a hook within 3 seconds, the hook will {failure_text(a.block_on_failure)}.")
@@ -758,7 +914,7 @@ def main():
             return
         old, new, added = claude_new(path, a.port)
         if a.action == "plan" or not a.yes:
-            show_plan(path, old, new)
+            show_plan(path, old, new, [added])
             if a.action == "apply":
                 sys.exit("apply needs --yes, after the user has agreed to the plan above")
             return
@@ -768,15 +924,15 @@ def main():
 
     config, profile = codex_paths()
     if a.action == "undo":
-        undo([profile, config], a.force)
+        codex_undo(None, a.force)
         return
     if applied(config) and applied(profile):
         print(f"{config} and {profile}: already set up; nothing to change")
         return
     changes = codex_new(a.port)
     if a.action == "plan" or not a.yes:
-        for path, old, new, _ in changes:
-            show_plan(path, old, new)
+        for path, old, new, added in changes:
+            show_plan(path, old, new, [added])
         if a.action == "apply":
             sys.exit("apply needs --yes, after the user has agreed to the plan above")
         return

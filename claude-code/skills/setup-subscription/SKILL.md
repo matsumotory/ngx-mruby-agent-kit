@@ -68,8 +68,14 @@ kit's hook token.
    - The rules only stop calls; Claude Code's own permission settings and
      prompts stay in force.
    - With the plan usage option: the plan shows the `statusLine` that the
-     setup writes and the command that it wraps. The status line shows what
-     it showed before; without a status line before, Claude Code shows an
+     setup writes; the status line command that is there now becomes its
+     argument, and the plan does not show that command. On each update,
+     the kit's command sends the session id and the used percentage and
+     reset time of the two windows, nothing else. If the plan prints notes
+     on a project's `statusLine`, `disableAllHooks`, managed settings or
+     workspace trust, tell the user that in those cases Claude Code does
+     not run the status line of the user's settings, so the kit receives
+     no plan usage there. The status line shows what it showed before; without a status line before, Claude Code shows an
      empty status line row and hides some footer hints. The thresholds are
      `AGENT_KIT_PLAN_WARN_PERCENT` and `AGENT_KIT_PLAN_STOP_PERCENT` in
      `kit.env` (none by default). Before uninstalling the plugin, run the
