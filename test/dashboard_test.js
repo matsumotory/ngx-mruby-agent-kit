@@ -166,7 +166,7 @@ function summary(now, over) {
       rules: [{ name: "no-push-to-main", summary: "stops a git push to main", source: "builtin", in_force: true }],
       sessions: [
         { id: "0b9a8c7d-1111-2222-3333-444455556666", project: "/w/app", models: { "claude-test": 20 }, requests: 24,
-          total_tokens: 41000, cost_micros: 333000, api_ms: 84000, ttft_n: 24, ttft_ms_sum: 24000, ttft_max: 2400,
+          total_tokens: 41000, cost_micros: 333000, api_ms: 84000, api_timed: 24, ttft_n: 24, ttft_ms_sum: 24000, ttft_max: 2400,
           tools: 30, tool_ms: 12500, denied: 2, last: now - 30,
           tools_by_name: [{ name: "Bash", n: 20, ms: 9000, denied: 2 }, { name: "Read", n: 10, ms: 900 }] },
       ],
@@ -462,7 +462,7 @@ const fixture = (p) => p.clock && summary(Math.floor(p.clock.now / 1000));
       t.codex_day = { date: "d", prompts: 5, requests: 9, responses: 9, total_tokens: 401230, cost_micros: 0,
         threshold_cost_micros: 0, cost_turns: 0, tools: 12, denied: 6, prompts_stopped: 0, api_errors: 0, warned: 0 };
       const codexSession = (id, project, more) => ({ id, agent: "codex", project, models: { "gpt-test": 3 }, requests: 3,
-        total_tokens: 300000, cost_micros: 0, cost_turns: 0, api_ms: 900, ttft_n: 0, ttft_ms_sum: 0, ttft_max: 0, tools: 2,
+        total_tokens: 300000, cost_micros: 0, cost_turns: 0, api_ms: 0, api_timed: 0, ttft_n: 0, ttft_ms_sum: 0, ttft_max: 0, tools: 2,
         tool_ms: 50, denied: 0, last: now - 40, tools_by_name: [], ...more });
       t.sessions.push(codexSession("019b0000-0000-7000-8000-00000000c0de", "/w/other", {}),
         codexSession("019b0000-0000-7000-8000-00000000c0df", "/w/app", { cost_micros: 12346, cost_turns: 2 }));
@@ -492,6 +492,9 @@ const fixture = (p) => p.clock && summary(Math.floor(p.clock.now / 1000));
     check(sessionCosts.includes('["$0.012","for 2 priced turns"]') && sessionCosts.includes('["not reported"]'),
       "a Codex session's cost says how many priced turns it covers, or not reported", sessionCosts.join(" "));
     check(p.el("tel-rows").children.some((tr) => tr.children[0].textContent.includes("Codex")), "a session names its agent");
+    const codexRow = p.el("tel-rows").children.find((tr) => tr.children[0].textContent.includes("Codex"));
+    check(codexRow && codexRow.children[5].textContent === "not reported",
+      "a Codex session without a timed request shows its API time as not reported, not 0", codexRow && codexRow.children[5].textContent);
 
     const five = p.el("tel-plan-rows").children.find((tr) => tr.children[0].textContent === "five-hour window");
     check(five && five.children[1].textContent === "82.5%" && five.children[2].textContent ===

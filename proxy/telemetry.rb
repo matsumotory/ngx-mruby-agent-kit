@@ -23,7 +23,7 @@ module Kit
                 cache_creation_tokens cost_usd cost_usd_micros duration_ms ttft_ms tool_name success decision
                 source conversation.id event.kind input_token_count output_token_count cached_token_count
                 cache_write_token_count reasoning_token_count http.response.status_code
-                usage.estimated_usd].freeze
+                usage.estimated_usd endpoint].freeze
     # The token fields of api_request, and the names under which the kit
     # counts them (the API key track's names, so that both tracks read the
     # same).
@@ -31,7 +31,7 @@ module Kit
                'cache_read_tokens' => 'cache_read_tokens', 'cache_creation_tokens' => 'cache_write_tokens' }.freeze
     COUNTERS = %w[requests prompts api_errors input_tokens output_tokens cache_read_tokens cache_write_tokens
                   cost_micros api_ms ttft_ms_sum ttft_n tools tool_ms tool_failures rejected denied warned
-                  prompts_stopped reasoning_tokens responses cost_turns].freeze
+                  prompts_stopped reasoning_tokens responses cost_turns api_timed warmups warmup_input_tokens].freeze
     # The agents of this track, by the name that the hook endpoint and the
     # records use.
     AGENTS = %w[claude-code codex].freeze
@@ -224,6 +224,7 @@ module Kit
           dict.incr("#{k}cost_micros", micros, t)
         end
         dict.incr("#{key}api_ms", [int(attrs['duration_ms']), 0].max, ttl)
+        dict.incr("#{key}api_timed", 1, ttl)
         if attrs.key?('ttft_ms')
           ttft = [int(attrs['ttft_ms']), 0].max
           dict.incr("#{key}ttft_ms_sum", ttft, ttl)
@@ -261,18 +262,36 @@ module Kit
 
     # Counts one event of Codex under its conversation and its day. The
     # events and their attributes are those of codex-rs/otel/src/events/
-    # session_telemetry.rs and tool_result.rs:
-    # - codex.api_request: one HTTP request to the model API, with its
-    #   duration and status;
+    # session_telemetry.rs and tool_result.rs, and of
+    # codex-rs/model-provider/src/models_endpoint.rs:
+    # - codex.api_request: one HTTP request, with its duration and status.
+    #   For a request to the model (endpoint /responses), the duration runs
+    #   until the response's headers arrived: Codex measures the sending of
+    #   the request (run_with_request_telemetry in codex-rs/codex-api), and
+    #   the streamed body comes after. The request of the model list
+    #   (endpoint /models) is logged by the process's model manager, outside
+    #   every conversation, so it has no conversation.id; it is no model
+    #   request, and only the day counts it (model_list_requests);
     # - codex.websocket_request: one request over the Responses WebSocket,
     #   the default transport of a provider that supports it (the built-in
-    #   openai provider does), with its duration and success ("true" or
-    #   "false"); Codex logs api_request only for HTTP;
+    #   openai provider does), with success ("true" or "false"). Its
+    #   duration is the time to send the request
+    #   (WebsocketTelemetry::on_ws_request), not the time of the model's
+    #   answer, so it is not API time: Codex logs no duration of a model
+    #   call over the WebSocket, and a session that used it has no API time
+    #   (api_timed counts the requests whose time is in api_ms);
     # - codex.sse_event of kind response.completed: the tokens of a
     #   completed response (input, output, cached, cache write, reasoning)
     #   and the time to its first token; input counts the cached and the
     #   cache-write tokens inside it, as the Responses API does, and output
-    #   counts the reasoning tokens inside it;
+    #   counts the reasoning tokens inside it. The startup warm-up of the
+    #   WebSocket (prewarm_websocket in codex-rs/core/src/client.rs: a
+    #   response.create with generate=false, which Codex calls connection
+    #   setup, not an inference request) also ends with response.completed,
+    #   without ttft_ms (no output item arrives) and with no output token.
+    #   Codex leaves it out of its own token count, so the kit counts it
+    #   apart (warmups, warmup_input_tokens) and takes its request, the
+    #   websocket_request logged before it, off the model requests;
     # - codex.turn_cost: the estimated cost of a turn in US dollars, which
     #   Codex sends only when it knows it;
     # - codex.tool_result: a tool, its duration and whether it succeeded;
@@ -283,11 +302,16 @@ module Kit
                                          !attrs.key?('input_token_count'))
 
       dict = Nginx::SharedDict[DICT]
+      day = Kit.today
+      dkey = day_prefix('codex', day)
+      if event == 'api_request' && attrs['endpoint'].to_s == '/models'
+        dict.incr("#{dkey}model_list_requests", 1, Kit::DAY_TTL)
+        return
+      end
+
       sid = attrs['conversation.id']
       sid = sid.is_a?(String) && sid =~ Kit::SESSION_ID ? sid : 'codex-without-session'
       key = "t:#{sid}:"
-      day = Kit.today
-      dkey = day_prefix('codex', day)
       ttl = Kit::SESSION_TTL
       touch(dict, sid, Time.now.to_i)
       dict.set("#{key}agent", 'codex', ttl)
@@ -305,12 +329,24 @@ module Kit
           dict.incr("#{k}requests", 1, t)
           dict.incr("#{k}api_errors", 1, t) if failed
         end
-        dict.incr("#{key}api_ms", [int(attrs['duration_ms']), 0].max, ttl)
+        if event == 'api_request'
+          dict.incr("#{key}api_ms", [int(attrs['duration_ms']), 0].max, ttl)
+          dict.incr("#{key}api_timed", 1, ttl)
+        end
       when 'sse_event'
         input = [int(attrs['input_token_count']), 0].max
+        output = [int(attrs['output_token_count']), 0].max
+        if !attrs.key?('ttft_ms') && output == 0
+          dict.incr("#{key}warmups", 1, ttl)
+          dict.incr("#{key}warmup_input_tokens", input, ttl)
+          [[key, ttl], [dkey, Kit::DAY_TTL]].each do |k, t|
+            dict.incr("#{k}requests", -1, t) if dict.get("#{k}requests").to_i > 0
+          end
+          return
+        end
         read = [int(attrs['cached_token_count']), 0].max
         write = [int(attrs['cache_write_token_count']), 0].max
-        tokens = { 'input_tokens' => [input - read - write, 0].max, 'output_tokens' => [int(attrs['output_token_count']), 0].max,
+        tokens = { 'input_tokens' => [input - read - write, 0].max, 'output_tokens' => output,
                    'cache_read_tokens' => read, 'cache_write_tokens' => write }
         total = tokens.values.inject(0) { |a, b| a + b }
         [key, dkey].each do |k|
@@ -412,7 +448,8 @@ module Kit
       totals = { 'date' => day }
       prefix = day_prefix(agent, day)
       %w[requests prompts api_errors tools input_tokens output_tokens cache_read_tokens cache_write_tokens
-         cost_micros denied warned prompts_stopped responses cost_turns plan_warned plan_stopped].each do |f|
+         cost_micros denied warned prompts_stopped responses cost_turns plan_warned plan_stopped
+         model_list_requests].each do |f|
         totals[f] = dict.get("#{prefix}#{f}").to_i
       end
       totals['total_tokens'] = budget.get("#{threshold_prefix(agent, day)}tokens").to_i

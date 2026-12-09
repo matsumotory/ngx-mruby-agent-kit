@@ -397,16 +397,31 @@ kit counts, per conversation (`conversation.id`) and per day:
   cache-write tokens inside them, and its output tokens the reasoning
   tokens, as the Responses API does; the kit counts the uncached input
   apart, as the API key track does, and shows the reasoning tokens without
-  adding them again;
-- from `codex.websocket_request` and `codex.api_request`: the requests,
-  their time and the failed ones. Codex sends a request over the
-  Responses WebSocket when the provider supports it, as the built-in
-  `openai` provider does, and logs it as `codex.websocket_request`, with
-  `success`; it logs `codex.api_request`, with the HTTP status, only for a
-  request over HTTP (a provider without WebSocket, or a session that fell
-  back to HTTP). The kit counts a `websocket_request` with `success`
-  other than `true`, and an `api_request` whose status is not 2xx, as a
-  failed request;
+  adding them again. When Codex starts over the Responses WebSocket, it
+  first sends a warm-up request (`generate=false`), which ends with a
+  `response.completed` without `ttft_ms` and without output tokens. Codex
+  calls it connection setup, not an inference request, and leaves it out
+  of the tokens that it reports for the session; the kit counts it apart
+  as well (`warmups` and `warmup_input_tokens` of the session in
+  `/api/summary`), and not in the session's requests, tokens or the day's
+  thresholds;
+- from `codex.websocket_request` and `codex.api_request`: the requests and
+  the failed ones. Codex sends a request over the Responses WebSocket
+  when the provider supports it, as the built-in `openai` provider does,
+  and logs it as `codex.websocket_request`, with `success`; it logs
+  `codex.api_request`, with the HTTP status, only for a request over HTTP
+  (a provider without WebSocket, or a session that fell back to HTTP).
+  The kit counts a `websocket_request` with `success` other than `true`,
+  and an `api_request` whose status is not 2xx, as a failed request. The
+  API time adds the `duration_ms` of `api_request`, which runs until the
+  response's headers arrived (the streamed answer comes after). The
+  `duration_ms` of `websocket_request` is the time to send the request,
+  so it is not added, and a session over the WebSocket shows its API time
+  as "not reported": Codex logs no duration of a model call there.
+  Codex also logs an `api_request` for the list of models (endpoint
+  `/models`), from the process and outside every conversation, without
+  `conversation.id`; it is no model request of a session, and the kit
+  counts it only in Codex's day (`model_list_requests` in `/api/summary`);
 - from `codex.turn_cost`: the estimated cost of a turn in US dollars
   (`usage.estimated_usd`), which Codex sends only when it knows it; a
   session without one shows "not reported";
