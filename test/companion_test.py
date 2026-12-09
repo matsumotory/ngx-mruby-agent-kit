@@ -497,9 +497,12 @@ with tempfile.TemporaryDirectory() as data_dir:
 # --- the dashboard names the estimate as such
 st, _, page = request("GET", "/")
 st2, _, script = request("GET", "/dashboard/app.js")
-check(st == 200 and b"Reported by Claude Code" in page and b"Est. cost (list price)" in page,
-      "dashboard: the section of this track, with the estimated cost named in its headers")
-check(st2 == 200 and b"it is not a bill" in script, "dashboard: the note says that the estimated cost is not a bill")
+check(st == 200 and b"Reported by the agents" in page and b"Est. cost (not a bill)" in page
+      and b"Plan usage of Claude Code" in page and b"Stop the automatic reload" in page,
+      "dashboard: the section of this track, with the estimated cost named in its headers, the plan usage and the "
+      "control that stops the automatic reload")
+check(st2 == 200 and b"is not a bill" in script and b"list price" in script and b"usage.estimated_usd" in script,
+      "dashboard: the note says that the estimated cost is not a bill, and where each agent's comes from")
 check(b"refused at a prompt or by a setting" not in script and b"refused by another hook" in script
       and b"stopped by a rule of the kit" in script, "dashboard: each rejection is named by its source")
 
