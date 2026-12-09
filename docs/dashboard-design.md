@@ -6,9 +6,12 @@ same page:
 
 - the model requests that went through the local proxy (the API key
   track): tokens per session, budgets, refused credentials;
-- what Claude Code itself reports to the kit (the subscription track): its
-  telemetry events (`api_request`, `tool_result`, `tool_decision`) and the
-  tool calls that the kit's rules stopped through its hooks;
+- what Claude Code and Codex themselves report to the kit (the
+  subscription track): their telemetry events (Claude Code's
+  `api_request`, `tool_result`, `tool_decision`; Codex's `api_request`,
+  `sse_event`, `turn_cost`, `tool_result`), the plan usage that Claude
+  Code passes to its status line when the user chose that option, and the
+  tool calls that the kit's rules stopped through their hooks;
 - the remote MCP servers behind the kit: the calls that went through it
   per server and tool, the calls that it stopped, and the state of the
   pinned tool descriptions.
@@ -24,13 +27,15 @@ The reader is the developer who runs the agent. They open the page:
 
 1. to learn whether something stops or fails the agent now, and what to
    do about it (a budget used up, a provider's error, a refused
-   credential, a prompt stopped at the day's threshold, a tool call
+   credential, a prompt stopped at the day's threshold or at the plan
+   usage, a tool call
    stopped by a rule, an MCP tool whose description changed, an MCP server
    that asks for OAuth, an MCP server whose list of tools the kit could not
    read, a full store of pinned descriptions, an MCP tool call that the
    kit stopped);
 2. to see what today's work used: requests, tokens, and for the
-   subscription track the estimated cost at list price;
+   subscription track the estimated cost and, for Claude Code, the used
+   share of the plan's windows;
 3. to compare sessions and projects: which used the most, with which
    models, which tools ran and how long they took, how long the first
    token took.
@@ -84,10 +89,12 @@ text was not at hand. Nothing here rests on them.
    table). The tools of a session open from the session's row
    (`<details>`), so that the sessions table stays narrow.
 5. **The estimated cost is named as such where it appears.** The column
-   header says "Est. cost (list price)", and the note under the tables says
-   that it is the provider's list price that Claude Code computed, not a
-   bill and not what a subscription is charged (Claude Code's `/usage`
-   page).
+   header says "Est. cost (not a bill)", and the note under the tables says
+   where each agent's figure comes from: the provider's list price that
+   Claude Code computed (Claude Code's `/usage` page), or the cost of a
+   turn that Codex reports when it knows it (`codex.turn_cost`). Neither
+   is a bill or what a subscription is charged. A Codex session without a
+   priced turn says "not reported", not $0.
 6. **Non-data parts just visible enough.** Rules between rows in the line
    color, headers in the muted color, no backgrounds (Few, rule 7).
 7. **Narrow screens reflow to one column without horizontal scrolling.**
@@ -96,7 +103,19 @@ text was not at hand. Nothing here rests on them.
    1.4.10).
 8. **Text, not hover.** Every figure is in the text of the page; nothing
    appears only on hover (USWDS). The full id of a session opens from its
-   short form with `<details>`, which a keyboard reaches.
+   short form with `<details>`, which a keyboard reaches. A cell without a
+   value says so in words ("none", "not reported"), not with a dash, which
+   a screen reader may skip and an agent may read as 0.
+9. **The reader can stop the automatic reload.** A button under the status
+   line stops and starts the reading of `/api/summary` every 5 seconds,
+   and the status line says which is in force (WCAG 2.2.2). A change of a
+   value is not shown by motion or color; what needs action is listed in
+   words under "Needs attention".
+10. **A threshold is shown with what it is compared to.** The plan usage
+   lists each window with its used share, the thresholds of the prompts
+   and its reset time in one row; only the words "prompts stopped" are in
+   red. The same values are in `/api/summary` as JSON, which the note
+   names.
 
 The page also keeps the principles at the top of `style.css`, which the
 sources above do not contradict: two text sizes (the page title, and the
@@ -124,19 +143,25 @@ words that need action.
 
 In order, each section shown only when it has something to show:
 
-1. Title, and one line of status: what the page shows and when it was read.
+1. Title, one line of status (what the page shows, when it was read, and
+   whether the automatic reload is in force), and the button that stops or
+   starts it.
 2. Needs attention (both tracks).
 3. **Requests through the proxy (API key track)**: today, then the
    sessions, as before.
-4. **Reported by Claude Code (telemetry and hooks)**:
-   - today: requests, tokens, estimated cost, and the day's thresholds of
-     the prompts with what is left;
+4. **Reported by the agents (telemetry and hooks)**:
+   - today, one line per agent (Claude Code, Codex): prompts, requests,
+     tokens, estimated cost, tool runs and stops; then the day's thresholds
+     of the prompts, which each agent's day meets apart;
+   - plan usage of Claude Code, when the status line option sends it: each
+     window with its used share, the thresholds and its reset time;
    - projects: sessions, requests, tokens and estimated cost per project;
-   - sessions: project, models, requests, tokens, estimated cost, API
-     time, first-token time (average and longest), tools run, tool calls
-     stopped, last event; each row opens to its tools (count, total time,
-     failures, refusals);
-   - tool calls stopped by the rules: when, session, tool, rule, reason;
+   - sessions of both agents: agent, project, models, requests, tokens,
+     estimated cost, API time, first-token time (average and longest),
+     tools run, tool calls stopped, last event; each row opens to its tools
+     (count, total time, failures, refusals);
+   - tool calls stopped by the rules, the 10 newest: when, session and its
+     agent, tool, rule, reason;
    - the rules in force, with where each comes from.
 5. **MCP servers behind the kit**:
    - servers: where each relays to (the scheme and host of its URL only,
