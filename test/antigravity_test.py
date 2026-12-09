@@ -322,6 +322,46 @@ with tempfile.TemporaryDirectory() as state:
     check(code == 0 and answer.get("decision") == "deny" and "did not answer" in answer.get("reason", ""),
           "hook command: with hook-block-on-failure, it answers deny with exit status 0", f"{code} {out!r}")
 
+# --- the setup and the hook find the same hook.curl without
+# AGENT_KIT_STATE_DIR, as in real use: under XDG_STATE_HOME, or under
+# ~/.local/state without it. HOME, CLAUDE_CONFIG_DIR, CODEX_HOME and every
+# XDG_* directory point into a temporary directory first (AGENTS.md).
+CONNECT = os.path.join(ROOT, "bin", "agent-kit-connect")
+for case in ("XDG_STATE_HOME", "HOME"):
+    with tempfile.TemporaryDirectory() as tmp:
+        env = {k: v for k, v in os.environ.items()
+               if not k.startswith("XDG_") and k not in ("AGENT_KIT_STATE_DIR", "AGENT_KIT_PORT")}
+        env.update(HOME=os.path.join(tmp, "home"), CLAUDE_CONFIG_DIR=os.path.join(tmp, "home", ".claude"),
+                   CODEX_HOME=os.path.join(tmp, "home", ".codex"))
+        for k in [k for k in os.environ if k.startswith("XDG_")] + ["XDG_CONFIG_HOME", "XDG_DATA_HOME",
+                                                                     "XDG_CACHE_HOME", "XDG_STATE_HOME"]:
+            env[k] = os.path.join(tmp, "xdg", k)
+        if case == "HOME":
+            del env["XDG_STATE_HOME"]
+            base = os.path.join(env["HOME"], ".local", "state", "ngx-mruby-agent-kit")
+        else:
+            base = os.path.join(env["XDG_STATE_HOME"], "ngx-mruby-agent-kit")
+        outside = [k for k, v in env.items()
+                   if (k.startswith("XDG_") or k in ("HOME", "CLAUDE_CONFIG_DIR", "CODEX_HOME"))
+                   and not v.startswith(tmp + os.sep)]
+        if outside:
+            sys.exit(f"antigravity_test: {', '.join(outside)} outside the temporary directory; stopping")
+        os.makedirs(base)
+        with open(os.path.join(base, "kit.env"), "w") as f:
+            f.write(f"AGENT_KIT_PORT={PROXY}\nAGENT_KIT_HOOK_TOKEN={HOOK_TOKEN}\n")
+        p = subprocess.run(["sh", CONNECT, "antigravity-hooks", "apply", "--yes"], capture_output=True, env=env,
+                           timeout=30, cwd=tmp)
+        written = os.path.isfile(os.path.join(base, "antigravity", "hook.curl"))
+        check(p.returncode == 0 and written, f"default state directory ({case}): the setup writes hook.curl there",
+              p.stderr.decode()[-200:])
+        payload = {"toolCall": {"id": "d1", "name": "run_command", "args": {"CommandLine": "git push origin main"}},
+                   "hookEventName": "PreToolUse", "cwd": "/workspace/project", "conversationId": f"s-default-{case}"}
+        p = subprocess.run(["sh", HOOK, "antigravity"], input=json.dumps(payload).encode(), capture_output=True,
+                           env=env, timeout=20, cwd=ROOT)
+        check(p.returncode == 0 and (as_json(p.stdout.decode()) or {}).get("decision") == "deny",
+              f"default state directory ({case}): the hook reads that hook.curl and the endpoint's rule stops the call",
+              p.stdout.decode()[-200:])
+
 # --- the plugin's hook runs bin/agent-kit-hook from the plugin's root
 with open(os.path.join(ROOT, "hooks.json")) as f:
     hooks = json.load(f)
