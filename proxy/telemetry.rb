@@ -289,9 +289,14 @@ module Kit
     #   response.create with generate=false, which Codex calls connection
     #   setup, not an inference request) also ends with response.completed,
     #   without ttft_ms (no output item arrives) and with no output token.
-    #   Codex leaves it out of its own token count, so the kit counts it
-    #   apart (warmups, warmup_input_tokens) and takes its request, the
-    #   websocket_request logged before it, off the model requests;
+    #   Codex warms up only over the WebSocket, so only a session that sent
+    #   a websocket_request has one; a provider over HTTP whose stream has
+    #   no output item gives a real response of the same form. Codex leaves
+    #   the warm-up out of its own token count, so the kit counts it apart
+    #   (warmups, warmup_input_tokens) and takes its request, the
+    #   websocket_request logged before it, off the model requests: off the
+    #   session's when it has one to take, and then off the day on which
+    #   that request was counted (ws_day), not off another day's;
     # - codex.turn_cost: the estimated cost of a turn in US dollars, which
     #   Codex sends only when it knows it;
     # - codex.tool_result: a tool, its duration and whether it succeeded;
@@ -332,15 +337,19 @@ module Kit
         if event == 'api_request'
           dict.incr("#{key}api_ms", [int(attrs['duration_ms']), 0].max, ttl)
           dict.incr("#{key}api_timed", 1, ttl)
+        else
+          dict.set("#{key}ws_day", day, ttl)
         end
       when 'sse_event'
         input = [int(attrs['input_token_count']), 0].max
         output = [int(attrs['output_token_count']), 0].max
-        if !attrs.key?('ttft_ms') && output == 0
+        ws_day = dict.get("#{key}ws_day")
+        if ws_day && !attrs.key?('ttft_ms') && output == 0
           dict.incr("#{key}warmups", 1, ttl)
           dict.incr("#{key}warmup_input_tokens", input, ttl)
-          [[key, ttl], [dkey, Kit::DAY_TTL]].each do |k, t|
-            dict.incr("#{k}requests", -1, t) if dict.get("#{k}requests").to_i > 0
+          if dict.get("#{key}requests").to_i > 0
+            dict.incr("#{key}requests", -1, ttl)
+            dict.incr("#{day_prefix('codex', ws_day)}requests", -1, Kit::DAY_TTL, create: false)
           end
           return
         end

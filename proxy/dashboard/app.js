@@ -443,11 +443,17 @@ function modelsText(s) {
   return names.length ? names.map((m) => `${m}\u00a0×${s.models[m]}`).join(", ") : "not reported";
 }
 
+// The API time of a session, and the requests that it covers. Codex logs
+// no duration of a model call over the Responses WebSocket, so a session
+// that used only the WebSocket has none, and one that also sent requests
+// over HTTP has the time of those only (api_timed counts the requests
+// whose time is in api_ms).
+function apiTimeParts(s) {
+  if (!s.api_timed) return ["not reported", null];
+  return [n(s.api_ms), s.api_timed < s.requests ? `for ${n(s.api_timed)} of ${count(s.requests, "request", "requests")}` : null];
+}
+
 // The first token times of a session, in milliseconds as the column says.
-// The API time of a session, when the agent reported one: Codex logs no
-// duration of a model call over the Responses WebSocket, so a session that
-// used it has none (api_timed counts the requests whose time is in api_ms).
-function apiTimeText(s) { return s.api_timed ? n(s.api_ms) : "not reported"; }
 function ttftText(s) { return s.ttft_n ? `${n(Math.round(s.ttft_ms_sum / s.ttft_n))} / ${n(s.ttft_max)}` : "not reported"; }
 
 // What rejected a tool call, by the source of Claude Code's tool_decision
@@ -667,7 +673,7 @@ function renderTelSessions(sessions) {
     const tr = el("tr");
     tr.append(rowHead(idDisclosure(s.id, "tel-rows"), el("div", agentName(s), "muted"), el("div", project(s), "muted id")),
       el("td", modelsText(s)), el("td", n(s.requests), "num"), el("td", n(s.total_tokens), "num"), costCell("td", costParts(s)),
-      el("td", apiTimeText(s), "num"), el("td", ttftText(s), "num"), toolsCell(s), el("td", when(s.last)));
+      costCell("td", apiTimeParts(s)), el("td", ttftText(s), "num"), toolsCell(s), el("td", when(s.last)));
     rows.appendChild(tr);
 
     const li = el("li");
@@ -675,7 +681,7 @@ function renderTelSessions(sessions) {
     const tools = el("dd");
     if ((s.tools_by_name || []).length) tools.appendChild(toolLines(s)); else tools.textContent = "none";
     li.appendChild(figures([["Requests", n(s.requests)], ["Tokens", n(s.total_tokens)], ["Est. cost", costCell("dd", costParts(s))],
-      ["API time (ms)", apiTimeText(s)], ["First token avg (ms)", s.ttft_n ? n(Math.round(s.ttft_ms_sum / s.ttft_n)) : "not reported"],
+      ["API time (ms)", costCell("dd", apiTimeParts(s))], ["First token avg (ms)", s.ttft_n ? n(Math.round(s.ttft_ms_sum / s.ttft_n)) : "not reported"],
       ["First token max (ms)", s.ttft_n ? n(s.ttft_max) : "not reported"], ["Models", modelsText(s)], ["Tools", tools],
       ["Last event", when(s.last)]]));
     cards.appendChild(li);

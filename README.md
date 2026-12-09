@@ -404,7 +404,11 @@ kit counts, per conversation (`conversation.id`) and per day:
   of the tokens that it reports for the session; the kit counts it apart
   as well (`warmups` and `warmup_input_tokens` of the session in
   `/api/summary`), and not in the session's requests, tokens or the day's
-  thresholds;
+  thresholds. Only a session that sent a request over the WebSocket can
+  have a warm-up: over HTTP, a response of the same form (a provider
+  whose stream has no output item) counts as a response. The warm-up's
+  request is taken off the session's requests when the session has one
+  to take, and then off the day on which that request was counted;
 - from `codex.websocket_request` and `codex.api_request`: the requests and
   the failed ones. Codex sends a request over the Responses WebSocket
   when the provider supports it, as the built-in `openai` provider does,
@@ -417,7 +421,9 @@ kit counts, per conversation (`conversation.id`) and per day:
   response's headers arrived (the streamed answer comes after). The
   `duration_ms` of `websocket_request` is the time to send the request,
   so it is not added, and a session over the WebSocket shows its API time
-  as "not reported": Codex logs no duration of a model call there.
+  as "not reported": Codex logs no duration of a model call there. A
+  session that also sent requests over HTTP shows the time of those, with
+  how many of its requests it covers ("for 2 of 3 requests").
   Codex also logs an `api_request` for the list of models (endpoint
   `/models`), from the process and outside every conversation, without
   `conversation.id`; it is no model request of a session, and the kit
