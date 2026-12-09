@@ -59,7 +59,9 @@ if isinstance(sid, str):
 req = urllib.request.Request(url + "/plan-usage", data=json.dumps(body).encode(), method="POST",
                              headers={"Content-Type": "application/json", "Authorization": "Bearer " + token})
 try:
-    urllib.request.urlopen(req, timeout=2).read()
+    # No proxy: the URL is the local ngx_mruby, and a proxy of the
+    # environment (http_proxy) must not see the token.
+    urllib.request.build_opener(urllib.request.ProxyHandler({})).open(req, timeout=2).read()
 except Exception:
     pass
 ' "$dir/hook.curl" >/dev/null 2>&1 &

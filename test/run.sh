@@ -35,6 +35,9 @@ rm -rf "$CF"
 echo "== settings: setup and undo of each agent"
 sh test/settings_test.sh
 
+echo "== the commands that post to the kit bypass a proxy of the environment"
+python3 -I test/noproxy_test.py
+
 echo "== MCP servers: setup and undo of each agent"
 sh test/mcp_settings_test.sh
 

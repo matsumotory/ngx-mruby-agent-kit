@@ -205,7 +205,7 @@ def control(method, path, body=None):
                                  data=json.dumps(body).encode() if body is not None else None,
                                  headers={"Authorization": f"Bearer {token}", "Content-Type": "application/json"})
     try:
-        with urllib.request.urlopen(req, timeout=10) as r:
+        with urllib.request.build_opener(urllib.request.ProxyHandler({})).open(req, timeout=10) as r:
             return json.loads(r.read())
     except urllib.error.HTTPError as e:
         sys.exit(f"the proxy answered {e.code}: {e.read().decode(errors='replace')[:300]}")
