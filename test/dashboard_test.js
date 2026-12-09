@@ -465,7 +465,8 @@ const fixture = (p) => p.clock && summary(Math.floor(p.clock.now / 1000));
         total_tokens: 300000, cost_micros: 0, cost_turns: 0, api_ms: 0, api_timed: 0, ttft_n: 0, ttft_ms_sum: 0, ttft_max: 0, tools: 2,
         tool_ms: 50, denied: 0, last: now - 40, tools_by_name: [], ...more });
       t.sessions.push(codexSession("019b0000-0000-7000-8000-00000000c0de", "/w/other", {}),
-        codexSession("019b0000-0000-7000-8000-00000000c0df", "/w/app", { cost_micros: 12346, cost_turns: 2 }));
+        codexSession("019b0000-0000-7000-8000-00000000c0df", "/w/app", { cost_micros: 12346, cost_turns: 2,
+          api_ms: 1800, api_timed: 2 }));
       // 12 stops of one rule and tool, alternating between a Claude Code
       // session and a Codex session, all in the last hour.
       t.stopped_calls = Array.from({ length: 12 }, (_, i) => ({
@@ -492,9 +493,19 @@ const fixture = (p) => p.clock && summary(Math.floor(p.clock.now / 1000));
     check(sessionCosts.includes('["$0.012","for 2 priced turns"]') && sessionCosts.includes('["not reported"]'),
       "a Codex session's cost says how many priced turns it covers, or not reported", sessionCosts.join(" "));
     check(p.el("tel-rows").children.some((tr) => tr.children[0].textContent.includes("Codex")), "a session names its agent");
-    const codexRow = p.el("tel-rows").children.find((tr) => tr.children[0].textContent.includes("Codex"));
+    const codexRow = p.el("tel-rows").children.find((tr) => tr.children[0].textContent.includes("c0de"));
     check(codexRow && codexRow.children[5].textContent === "not reported",
       "a Codex session without a timed request shows its API time as not reported, not 0", codexRow && codexRow.children[5].textContent);
+    const mixed = p.el("tel-rows").children.find((tr) => tr.children[0].textContent.includes("c0df"));
+    check(mixed && JSON.stringify(costOf(mixed.children[5])) === '["1,800","for 2 of 3 requests"]',
+      "the API time of a session that timed some of its requests says how many it covers",
+      mixed && JSON.stringify(costOf(mixed.children[5])));
+    const mixedCard = p.el("tel-cards").children.find((li) => li.textContent.includes("c0df"));
+    check(mixedCard && mixedCard.textContent.includes("1,800for 2 of 3 requests"),
+      "and so does the narrow list", mixedCard && mixedCard.textContent);
+    const claudeRow = p.el("tel-rows").children.find((tr) => !tr.children[0].textContent.includes("Codex"));
+    check(claudeRow && JSON.stringify(costOf(claudeRow.children[5])) === '["84,000"]',
+      "a session whose requests are all timed shows the time alone", claudeRow && JSON.stringify(costOf(claudeRow.children[5])));
 
     const five = p.el("tel-plan-rows").children.find((tr) => tr.children[0].textContent === "five-hour window");
     check(five && five.children[1].textContent === "82.5%" && five.children[2].textContent ===

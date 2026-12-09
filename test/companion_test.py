@@ -536,6 +536,48 @@ check(after["codex_day"]["requests"] == before["codex_day"]["requests"] + 1
       "codex run: Codex's day counts the one model request and its tokens, and the request of the model list apart",
       json.dumps(after["codex_day"]))
 
+# --- Codex: a response without ttft_ms and without output is a warm-up
+# only in a session that sent a request over the WebSocket, and a warm-up
+# takes its request off the day only when it took it off the session.
+def completed(conversation, **more):
+    return codex_event("sse_event", conversation, event__kind="response.completed", input_token_count="400",
+                       output_token_count="0", cached_token_count=0, cache_write_token_count=0,
+                       reasoning_token_count=0, **more)
+
+
+CX3, CX4, CX5, CX6 = (f"019b0000-0000-7000-8000-00000000c0e{i}" for i in range(4))
+before = summary()["telemetry"]
+post_logs(codex_export(
+    # An HTTP session of a provider whose stream has no output item: a
+    # response, not a warm-up.
+    codex_event("api_request", CX3, duration_ms="800", http__response__status_code=200, endpoint="/responses"),
+    completed(CX3),
+    # A session without a request: a response, and no count goes down.
+    completed(CX4),
+    # A response with a first token and no output token: a response.
+    codex_event("websocket_request", CX5, duration_ms="0", success="true"),
+    completed(CX5, ttft_ms=300),
+    # A warm-up, then a second one whose request was not counted: the
+    # second takes nothing off the session or the day.
+    codex_event("websocket_request", CX6, duration_ms="0", success="true"),
+    completed(CX6),
+    completed(CX6)))
+after = summary()["telemetry"]
+rows = {c: tel_session({"telemetry": after}, c) or {} for c in (CX3, CX4, CX5, CX6)}
+check(rows[CX3].get("requests") == 1 and rows[CX3].get("responses") == 1 and rows[CX3].get("warmups") == 0
+      and rows[CX3].get("input_tokens") == 400,
+      "codex: over HTTP, a response without ttft_ms and without output is a response, not a warm-up", json.dumps(rows[CX3]))
+check(rows[CX4].get("requests") == 0 and rows[CX4].get("responses") == 1 and rows[CX4].get("warmups") == 0,
+      "codex: in a session that sent no request, such a response is a response", json.dumps(rows[CX4]))
+check(rows[CX5].get("requests") == 1 and rows[CX5].get("responses") == 1 and rows[CX5].get("warmups") == 0,
+      "codex: a response with a first-token time and no output token is a response", json.dumps(rows[CX5]))
+check(rows[CX6].get("requests") == 0 and rows[CX6].get("warmups") == 2 and rows[CX6].get("responses") == 0,
+      "codex: two warm-ups after one WebSocket request take one request off the session", json.dumps(rows[CX6]))
+check(after["codex_day"]["requests"] == before["codex_day"]["requests"] + 2,
+      "codex: the day counts the requests of the HTTP session and of the response with a first token, and loses "
+      "only the one request that a warm-up took off its session",
+      f'{before["codex_day"]["requests"]} -> {after["codex_day"]["requests"]}')
+
 HOOK = os.path.join(ROOT, "bin", "agent-kit-hook")
 with tempfile.TemporaryDirectory() as state:
     def run_codex_hook(payload):
