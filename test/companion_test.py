@@ -122,7 +122,7 @@ def hook(payload, token=HOOK_TOKEN, host=None, **extra):
 
 
 def pre_tool(session, tool, tool_input, cwd="/work/app", **extra):
-    payload = {"session_id": session, "transcript_path": "/home/u/.claude/projects/x/t.jsonl", "cwd": cwd,
+    payload = {"session_id": session, "transcript_path": "/work/transcripts/t.jsonl", "cwd": cwd,
                "scratchpad_dir": "/tmp/claude-1000/x/scratchpad", "permission_mode": "default",
                "hook_event_name": "PreToolUse", "tool_name": tool, "tool_input": tool_input,
                "tool_use_id": "toolu_01TEST"}
@@ -132,7 +132,7 @@ def pre_tool(session, tool, tool_input, cwd="/work/app", **extra):
 
 
 def prompt(session, cwd="/work/app"):
-    status, _, data = hook({"session_id": session, "transcript_path": "/home/u/t.jsonl", "cwd": cwd,
+    status, _, data = hook({"session_id": session, "transcript_path": "/work/transcripts/t.jsonl", "cwd": cwd,
                             "permission_mode": "default", "hook_event_name": "UserPromptSubmit",
                             "prompt": f"please {PROMPT_MARKER}"})
     return status, as_json(data)

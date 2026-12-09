@@ -21,10 +21,16 @@ the providers' real APIs, the API key track has been checked as follows:
   `chatgpt-account-id` header) is refused with 401 and is not sent to the
   provider.
 
+The subscription track has not been run with Claude Code yet: its tests
+send the telemetry events and hook inputs that Claude Code's documentation
+describes (read on 2026-12-09) to the kit, and check the answers.
+
 ngx-mruby-agent-kit runs [ngx_mruby](https://github.com/matsumotory/ngx_mruby)
 (nginx with Ruby handlers) on your own machine, next to your coding agent,
 so that you can see what the agent sends to its model API, how many tokens
-each session uses, and stop a session or a day at a token budget.
+each session uses, and stop a session or a day at a token budget; or,
+when the agent is signed in to a subscription, see what it reports about
+its own work and stop tool calls with rules written in Ruby.
 
 It is built for Claude Code and Codex CLI: it has a plugin for each, and
 its tests send the requests that these agents are documented to send. It
@@ -39,11 +45,14 @@ is not made, endorsed or supported by Anthropic or OpenAI.
   token**, also when you are signed in to a subscription in the same agent.
   The kit never relays a subscription sign-in: a request without an API
   key, or with a subscription's token, is refused with 401.
-- **Subscription track** (planned). For agents signed in to a Claude or
-  ChatGPT plan, the model traffic goes to the provider directly; ngx_mruby
-  sits beside the agent and works with what the agent itself sends to a
-  local service (its telemetry and its hook events), and with remote MCP
-  servers that authenticate with a token in a header.
+- **Subscription track** (this prototype, Claude Code only). The model
+  traffic goes from the agent to the provider directly, with its own
+  sign-in or key, and the kit never sees or touches it. ngx_mruby sits
+  beside the agent and works with what the agent itself sends to a local
+  service: its telemetry events and its hooks. Codex signed in with
+  ChatGPT is not supported yet: whether OpenAI's terms say anything about
+  sending Codex's own telemetry and hook events to a local service has not
+  been checked. MCP servers behind ngx_mruby are planned.
 
 The design and the reasons for it are in
 [the proposal in ngx_mruby](https://github.com/matsumotory/ngx_mruby/blob/next/docs/proposals/agent-kit.md).
@@ -85,6 +94,126 @@ undo, run `/ngx-mruby-agent-kit:undo`, or, from a shell, the command
 line that setup added and keeps what Claude Code saved in the file since
 (such as permission grants); when nothing else changed the file, it is
 byte for byte what it was, or removed if setup created it.
+
+## Claude Code: the subscription track
+
+```text
+/plugin marketplace add matsumotory/ngx-mruby-agent-kit
+/plugin install ngx-mruby-agent-kit@ngx-mruby-agent-kit
+/ngx-mruby-agent-kit:setup-subscription
+```
+
+`setup-subscription` starts the local ngx_mruby, asks whether a tool call
+or a prompt should go on or stop when ngx_mruby does not answer (go on, by
+default), shows the exact lines it would add to your user settings
+(`~/.claude/settings.json`, or `settings.json` in `CLAUDE_CONFIG_DIR`):
+
+```json
+{
+  "env": {
+    "CLAUDE_CODE_ENABLE_TELEMETRY": "1",
+    "OTEL_LOGS_EXPORTER": "otlp",
+    "OTEL_EXPORTER_OTLP_LOGS_PROTOCOL": "http/json",
+    "OTEL_EXPORTER_OTLP_LOGS_ENDPOINT": "http://127.0.0.1:18420/otlp/v1/logs"
+  }
+}
+```
+
+and writes them only after you agree. Claude Code reads these variables
+from the shell or the user's settings, not from a project's, so they apply
+to every project, from the next session. The setup refuses to change a
+settings file that already exports telemetry. It also writes `hook.curl`
+into the plugin's data directory (mode 600): the URL of the hook endpoint
+and the hook token. `undo-subscription`, or
+`agent-kit-connect claude-code-subscription undo --data-dir <the plugin's data directory>`,
+removes the four lines, byte for byte when nothing else changed the file,
+and the hook file.
+
+### What it records and shows
+
+Claude Code's telemetry events arrive at `POST /otlp/v1/logs` as OTLP/HTTP
+JSON; the answer is 200 with `{}`. The paths are under `/otlp/` so that
+they stay apart from the model APIs under `/v1/` of the API key track.
+From `api_request` the kit counts, per session and per day, the requests,
+the models, the input, output, cache read and cache write tokens, the
+estimated cost (`cost_usd`), the API time and the time to the first event
+of the stream (`ttft_ms`); from `tool_result` the tools, their time and
+their failures; from `tool_decision` the calls refused at a prompt or by a
+setting; and the prompts. It reads only these attributes: `user.email`,
+the account ids, prompts, responses and tool input are not kept or shown,
+even when Claude Code sends them. `/otlp/v1/metrics` and
+`/otlp/v1/traces` are answered and not read. An export as protobuf,
+compressed, or not valid is refused (415 or 400), and the dashboard says
+what to change.
+
+The estimated cost is the figure that Claude Code computes at the
+provider's list price. It is not a bill, and a subscription is not
+charged per token; the dashboard says so next to it.
+
+The dashboard shows, under "Reported by Claude Code", today's totals and
+thresholds, the projects (the working directory that the hooks report),
+the sessions with their models, tokens, estimated cost, times and tools,
+the tool calls that the rules stopped with their reasons, and the rules
+in force.
+
+### Hooks and rules
+
+The plugin has two hooks (`claude-code/hooks/hooks.json`), `PreToolUse`
+and `UserPromptSubmit`. Both run `bin/agent-kit-hook`, which posts the
+hook's input to `POST /hooks/claude-code` with the hook token from
+`hook.curl`, with a timeout of 3 seconds (the hook's own timeout is 5),
+and prints the answer. Until the setup writes `hook.curl`, the hooks do
+nothing. When ngx_mruby does not answer, the call or the prompt goes on,
+unless you chose to stop it at setup.
+
+The hooks are command hooks, not `http` hooks: Claude Code resolves only
+environment variables in the headers of an `http` hook, and the plugin's
+data directory, where the token is kept, only in the command of a command
+hook ([Hooks reference](https://code.claude.com/docs/en/hooks), read on
+2026-12-09).
+
+Before each tool call, the rules in force look at it. A rule only stops a
+call, with a reason that Claude reads; the kit never answers "allow", so
+Claude Code's own permission settings and prompts stay in force, and the
+rules add to them. The built-in rules (`proxy/rules/builtin.rb`):
+
+| Rule | Stops | In force by default |
+|---|---|---|
+| `no-push-to-main` | `git push` (Bash or PowerShell) that names `main` or `master` as the branch to write, also in a refspec such as `HEAD:main` | yes: Claude Code has no setting of its own for it, and an agent rarely needs to write those branches |
+| `mcp-allow-list` | an MCP tool whose server (`docs`) or tool (`docs__search`) is not in `AGENT_KIT_MCP_ALLOW` | no: it needs your list, and with an empty list it stops every MCP tool |
+| `no-write-outside-project` | `Write`, `Edit`, `MultiEdit` and `NotebookEdit` of a file outside the session's working directory and its scratchpad | no: Claude Code already asks before it edits a file outside its working directories ([permissions](https://code.claude.com/docs/en/permissions)); turn it on to stop such writes also in modes that do not ask |
+
+`no-push-to-main` reads the command only: a plain `git push` while the
+current branch is `main` is not stopped, and a command that only mentions
+`git push origin main` (in `echo`, for instance) is.
+
+`AGENT_KIT_RULES` in `kit.env` names the built-in rules in force. Your own
+rules go into `*.rb` files in the directory `rules` of the kit's state
+directory, are loaded in the order of their names when
+`agent-kit-start` runs, and are always in force:
+
+```ruby
+Kit::Rules.define 'no-long-sleep', 'Stops sleep of more than a minute' do |call|
+  m = call.tool == 'Bash' ? call.command.match(/\Asleep\s+([0-9]+)/) : nil
+  'Sleeps of more than a minute are not allowed here.' if m && m[1].to_i > 60
+end
+```
+
+The block gets the call (`tool`, `input`, `command`, `file_path`, `cwd`,
+`session`, `scratchpad`, `mcp_server`, `mcp?`) and returns a reason to stop
+it, or `nil`. The reason is shown on the dashboard, so it should not copy
+the command or the file. A file that does not load is skipped and listed
+under "Needs attention"; a rule that raises lets the call go on. Each tool
+call waits for the rules, so a rule must not wait for anything.
+
+### Thresholds of the day
+
+Before each prompt, the kit compares the day's work (UTC) that Claude Code
+reported, all sessions together, with the thresholds of `kit.env`: at a
+warning threshold, Claude Code shows a warning, once per session and day;
+at a stop threshold, the prompt is stopped with the reason. Thresholds are
+in tokens (input, output, cache read and cache write together) or in the
+estimated cost at list price.
 
 ## Codex CLI
 
@@ -198,26 +327,44 @@ prototype.
 | `AGENT_KIT_BUDGET_DAY_TOKENS` | tokens of all sessions in a day (UTC); then 429 with `retry-after` until midnight UTC |
 | `AGENT_KIT_BUDGET_SESSION_TOKENS` | tokens of one session; then 429 with `retry-after: 86400` |
 | `AGENT_KIT_CONTROL_TOKEN` | the token of the control endpoint `POST /api/reset`, generated on the first run |
+| `AGENT_KIT_HOOK_TOKEN` | the token of the hook endpoint, generated on the first run; the subscription setup copies it into the plugin's data directory |
+| `AGENT_KIT_RULES` | the built-in rules in force, separated by commas (`no-push-to-main` by default; `none` for none) |
+| `AGENT_KIT_MCP_ALLOW` | for `mcp-allow-list`: the MCP servers and tools (`server__tool`) that may run, separated by commas |
+| `AGENT_KIT_DAY_WARN_TOKENS`, `AGENT_KIT_DAY_STOP_TOKENS` | thresholds of the prompts in the day's tokens that Claude Code reported |
+| `AGENT_KIT_DAY_WARN_COST_USD`, `AGENT_KIT_DAY_STOP_COST_USD` | thresholds of the prompts in the day's estimated cost at list price, in US dollars |
 
 A budget counts input, output and prompt-cache tokens together, as the
 provider reported them, and is checked before each request: the request
 that crosses it still runs. Run `bin/agent-kit-start` again after a
 change. `bin/agent-kit-status --reset` clears the records and the
-counters.
+counters of both tracks. `agent-kit-start` adds the settings of the
+subscription track to a `kit.env` of an earlier version.
 
 ### What it does not do yet
 
-It shows tokens, not money: there is no price table. It does not charge a
-response without a stream. It does not limit concurrent requests, fail
-over, or relay the WebSocket transport. The records are in shared memory
-and are lost when the proxy stops.
+The API key track shows tokens, not money: there is no price table. It
+does not charge a response without a stream. It does not limit concurrent
+requests, fail over, or relay the WebSocket transport.
+
+The subscription track supports Claude Code only. It reads the rules when
+`agent-kit-start` runs, so a changed rule file needs a restart, and no
+skill writes rules yet. A session's project comes from its hooks: a
+session whose hooks did not reach the kit shows its repository name when
+the telemetry has one (`OTEL_METRICS_INCLUDE_REPOSITORY`), or none.
+
+The records of both tracks are in shared memory and are lost when the
+proxy stops.
 
 ## Security
 
 The proxy listens on 127.0.0.1 only. It refuses a request whose `Host` is
 not `127.0.0.1`, `localhost` or `[::1]` (421), and a request whose
-`Origin` is another site (403), sends no CORS headers, and requires the
-control token for `/api/reset`. It never stores, logs or displays a key or
+`Origin` is another site (403), sends no CORS headers, requires the
+control token for `/api/reset` and the hook token for `/hooks/claude-code`.
+The telemetry receiver needs no token: a token there would have to be
+written into `~/.claude/settings.json` in clear text, and the `Host` and
+`Origin` checks keep web pages out; a local program could still add events
+to the counts. It never stores, logs or displays a key or
 a token, and logs no prompt or response.
 
 ## Tests
@@ -228,8 +375,11 @@ sh test/run.sh
 
 runs every check: the settings' setup and undo in a temporary home, the
 plugin manifests (`claude plugin validate` when the `claude` CLI is
-installed), and the proxy against mock providers in Docker
-(`test/mock_upstream.rb`). No real provider is called. CI runs the same
+installed), the proxy against mock providers in Docker
+(`test/mock_upstream.rb`), and the subscription track
+(`test/companion_test.py`) with the telemetry events and hook inputs of
+Claude Code's documentation, the rules of `test/rules/`, and the hook
+command. No real provider or agent is called. CI runs the same
 command.
 
 ## License
