@@ -501,7 +501,7 @@ with tempfile.TemporaryDirectory() as data_dir:
 st, _, page = request("GET", "/")
 st2, _, script = request("GET", "/dashboard/app.js")
 check(st == 200 and b"Reported by the agents" in page and b"Est. cost (not a bill)" in page
-      and b"Plan usage of Claude Code" in page and b"Stop the automatic reload" in page,
+      and b"Plan usage of Claude Code" in page and b"Stop automatic reload" in page,
       "dashboard: the section of this track, with the estimated cost named in its headers, the plan usage and the "
       "control that stops the automatic reload")
 check(st2 == 200 and b"is not a bill" in script and b"list price" in script and b"usage.estimated_usd" in script,
