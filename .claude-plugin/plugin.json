@@ -10,6 +10,16 @@
   "homepage": "https://github.com/matsumotory/ngx-mruby-agent-kit",
   "repository": "https://github.com/matsumotory/ngx-mruby-agent-kit",
   "license": "MIT",
-  "keywords": ["ngx_mruby", "nginx", "mruby", "proxy", "usage", "budget"],
-  "skills": ["./claude-code/skills/"]
+  "keywords": [
+    "ngx_mruby",
+    "nginx",
+    "mruby",
+    "proxy",
+    "usage",
+    "budget"
+  ],
+  "skills": [
+    "./claude-code/skills/"
+  ],
+  "hooks": "./claude-code/hooks/hooks.json"
 }

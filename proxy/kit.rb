@@ -45,6 +45,8 @@ module Kit
     @session_budget = positive_integer(env['AGENT_KIT_BUDGET_SESSION_TOKENS'])
     token = env['AGENT_KIT_CONTROL_TOKEN'].to_s
     @control_token = token.length >= 16 ? token : nil
+    Hooks.configure(env)
+    Rules.configure(env)
   end
 
   def positive_integer(value)
@@ -303,7 +305,8 @@ module Kit
         'day_resets_at' => Time.now.to_i + seconds_to_midnight, 'session_tokens' => @session_budget
       },
       'sessions' => rows,
-      'truncated' => seen.length > SUMMARY_SESSIONS || ids.length >= 1024
+      'truncated' => seen.length > SUMMARY_SESSIONS || ids.length >= 1024,
+      'telemetry' => Telemetry.summary
     }
     r.content_type = 'application/json'
     r.headers_out['Cache-Control'] = 'no-store'
@@ -318,7 +321,7 @@ module Kit
   end
 
   # POST /api/reset with the control token: removes every record and every
-  # counter of the budgets.
+  # counter of the budgets, of both tracks.
   def reset(r)
     v = Nginx::Var.new
     v.kit_api = 'control'
@@ -344,6 +347,7 @@ module Kit
         end
       end
     end
+    removed += Telemetry.reset
     r.content_type = 'application/json'
     Nginx.rputs JSON.generate({ 'removed' => removed })
     Nginx.return Nginx::HTTP_OK
@@ -367,6 +371,7 @@ module Kit
 
   def not_found(r)
     Nginx::Var.new.kit_api = 'none'
-    plain_error(r, 404, 'not found: this proxy serves /v1/messages, /v1/responses, /v1/models, /api/summary and /')
+    plain_error(r, 404, 'not found: this proxy serves /v1/messages, /v1/responses, /v1/models, /otlp/v1/logs, ' \
+                         '/hooks/claude-code, /api/summary and /')
   end
 end
