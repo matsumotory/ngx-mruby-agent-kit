@@ -210,10 +210,13 @@ class Handler(BaseHTTPRequestHandler):
             self.chunk(data[half:])
             self.chunk(b"")
             return
-        # sse: a notification of the request first, then the response.
+        # sse: a notification of the request first, then the response. It
+        # sends no X-Accel-Buffering (which the specification recommends),
+        # so that the tests show that the kit does not hold a stream of a
+        # server that leaves it out.
         self.send_response(200)
         for k, v in headers + [("Content-Type", "text/event-stream"), ("Cache-Control", "no-cache"),
-                               ("X-Accel-Buffering", "no"), ("Transfer-Encoding", "chunked")]:
+                               ("Transfer-Encoding", "chunked")]:
             self.send_header(k, v)
         self.end_headers()
         progress = {"jsonrpc": "2.0", "method": "notifications/message",

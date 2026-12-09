@@ -10,9 +10,9 @@
 <body>
 <main>
 <h1>ngx-mruby-agent-kit</h1>
-<p id="status" class="muted">Model requests through the local proxy, and what Claude Code reports to the kit. Loading…</p>
+<p id="status" class="muted">Model requests through the local proxy, what Claude Code reports to the kit, and the MCP servers behind it. Loading…</p>
 
-<p id="empty" class="lead" hidden>Nothing recorded yet. To send an agent's model requests through the proxy with your own API key, run the plugin's setup skill (in Claude Code, <code>/ngx-mruby-agent-kit:setup</code>; in Codex, the skill <code>setup</code>). To see what Claude Code reports with a subscription, and to apply the kit's rules to its tool calls, run <code>/ngx-mruby-agent-kit:setup-subscription</code>. Then start a new session of the agent.</p>
+<p id="empty" class="lead" hidden>Nothing recorded yet. To send an agent's model requests through the proxy with your own API key, run the plugin's setup skill (in Claude Code, <code>/ngx-mruby-agent-kit:setup</code>; in Codex, the skill <code>setup</code>). To see what Claude Code reports with a subscription, and to apply the kit's rules to its tool calls, run <code>/ngx-mruby-agent-kit:setup-subscription</code>. To put a remote MCP server that takes a token in a header behind the kit, run the plugin's <code>setup-mcp</code> skill. Then start a new session of the agent.</p>
 
 <section id="attention" aria-labelledby="attention-h" hidden>
 <h2 id="attention-h">Needs attention</h2>
@@ -124,6 +124,66 @@
 <section id="tel-rules" aria-labelledby="tel-rules-h">
 <h3 id="tel-rules-h">Rules for tool calls</h3>
 <ul id="tel-rule-list"></ul>
+</section>
+</section>
+
+<section id="mcp" aria-labelledby="mcp-h" hidden>
+<h2 id="mcp-h" class="track">MCP servers behind the kit</h2>
+
+<section aria-labelledby="mcp-servers-h">
+<h3 id="mcp-servers-h">Servers</h3>
+<table class="wide">
+<thead>
+<tr>
+<th scope="col">Server</th>
+<th scope="col">Allowed tools</th>
+<th scope="col">Tool descriptions</th>
+<th scope="col" class="num">Requests today</th>
+<th scope="col" class="num">Calls today</th>
+<th scope="col" class="num">Stopped today</th>
+<th scope="col" class="num">Errors today</th>
+<th scope="col">Last request</th>
+</tr>
+</thead>
+<tbody id="mcp-rows"></tbody>
+</table>
+<ol id="mcp-cards" class="narrow"></ol>
+</section>
+
+<section id="mcp-tools" aria-labelledby="mcp-tools-h">
+<h3 id="mcp-tools-h">Tool calls today, by server, most calls first</h3>
+<table class="wide">
+<thead>
+<tr>
+<th scope="col">Server</th>
+<th scope="col">Tool</th>
+<th scope="col" class="num">Calls</th>
+<th scope="col" class="num">Stopped</th>
+<th scope="col" class="num">Errors</th>
+<th scope="col" class="num">Total time</th>
+<th scope="col" class="num">Longest</th>
+<th scope="col">Last call</th>
+</tr>
+</thead>
+<tbody id="mcp-tool-rows"></tbody>
+</table>
+<ol id="mcp-tool-cards" class="narrow"></ol>
+</section>
+
+<section id="mcp-stopped" aria-labelledby="mcp-stopped-h">
+<h3 id="mcp-stopped-h">Tool calls stopped by the kit, newest first</h3>
+<table class="wide">
+<thead>
+<tr>
+<th scope="col">When</th>
+<th scope="col">Server</th>
+<th scope="col">Tool</th>
+<th scope="col">Reason given to the agent</th>
+</tr>
+</thead>
+<tbody id="mcp-stopped-rows"></tbody>
+</table>
+<ol id="mcp-stopped-cards" class="narrow"></ol>
 </section>
 </section>
 

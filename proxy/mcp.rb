@@ -156,7 +156,8 @@ module Kit
         return answer(r, 403, error_body(nil, -32_600,
                                          "ngx-mruby-agent-kit does not relay requests to #{name}: the server asked for an " \
                                          'OAuth sign-in, and an OAuth token must not pass through another party. Connect ' \
-                                         'the agent to the server directly.'))
+                                         'the agent to the server directly. If the server also takes a token in a header ' \
+                                         "and refused yours, renew it, then run agent-kit-mcp forget #{name}."))
       end
       return Nginx.return(Nginx::DECLINED) unless r.method == 'POST'
 

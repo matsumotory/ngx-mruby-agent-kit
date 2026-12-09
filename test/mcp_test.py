@@ -361,6 +361,15 @@ text = json.dumps(s)
 check(TOKEN not in text and ARG_MARKER not in text and "id_rsa" not in text,
       "the summary has no token, no argument, no result and no description")
 
+# The log of this container, before it is created again below (the log of
+# a container goes with it).
+log = subprocess.run(LOG_COMMAND, shell=True, capture_output=True, text=True).stdout
+check(TOKEN not in log and "oauth-access-token-x" not in log and ARG_MARKER not in log and QUERY_SECRET not in log,
+      "the proxy's log has no token, no argument, no result and no query of a registered URL")
+lines = [json.loads(line) for line in log.splitlines() if line.startswith("{") and '"mcp_server":"docs"' in line]
+check(any(x["mcp_method"] == "tools/call" and x["mcp_tool"] == "echo" for x in lines),
+      "the log line of a call names the server, the method and the tool")
+
 # --- the pins are saved and come back after the proxy is created again
 r = sh(f"{ROOT}/bin/agent-kit-mcp save-pins", AGENT_KIT_STATE_DIR=STATE, AGENT_KIT_PORT=str(PROXY))
 saved = os.path.join(STATE, "mcp", "pins.json")
@@ -400,13 +409,10 @@ s = summary()
 check(st == 200 and s["mcp"]["tools"] == [] and server_row(s, "docs")["today"]["requests"] == 0
       and server_row(s, "docs")["pinned"] == 3, "reset clears the records of the calls and keeps the pins")
 
-# --- the proxy's log
+# --- the log of the container created again
 log = subprocess.run(LOG_COMMAND, shell=True, capture_output=True, text=True).stdout
-check(TOKEN not in log and "oauth-access-token-x" not in log and ARG_MARKER not in log and QUERY_SECRET not in log,
-      "the proxy's log has no token, no argument, no result and no query of a registered URL")
-lines = [json.loads(line) for line in log.splitlines() if line.startswith("{") and '"mcp_server":"docs"' in line]
-check(any(x["mcp_method"] == "tools/call" and x["mcp_tool"] == "echo" for x in lines),
-      "the log line of a call names the server, the method and the tool")
+check(TOKEN not in log and ARG_MARKER not in log and QUERY_SECRET not in log,
+      "the log after the restart has no token, no argument, no result and no query of a registered URL")
 
 print(f"mcp_test: {len(failures)} failure(s)")
 sys.exit(1 if failures else 0)
