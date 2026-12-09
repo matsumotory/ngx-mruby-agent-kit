@@ -138,8 +138,7 @@ pull request lists the pages that it read, with the date.
 - Every pull request is reviewed by an agent or a person that did not
   write it. The reviewer posts the findings on the pull request, split into
   "must fix" (blocks the merge) and "should fix".
-- The session or person that owns a pull request (its author, or one that
-  took it over in a comment on it) merges it when all of these hold:
+- A pull request is merged, by squash, when all of these hold:
   1. the change is inside the agreed scope: the proposal in ngx_mruby, an
      issue of this repository, or a fix of a defect with its evidence;
   2. the review is recorded on the pull request and no "must fix" item is
@@ -152,10 +151,10 @@ pull request lists the pages that it read, with the date.
   6. it discloses no secret and no unpublished vulnerability, and its
      commits, title and description hold nothing that "What public
      records hold" leaves out.
-  When a condition cannot be met, the owner of the pull request says on
-  it which condition and why, and asks the repository's owner instead of
-  merging. The repository merges by squash: the commit on `main` takes the pull
-  request's title as its subject and its description as its body.
+  When a condition cannot be met, the pull request says which condition
+  and why, and the repository's owner is asked instead of merging. The
+  commit on `main` takes the pull request's title as its subject and its
+  description as its body.
 - Commit messages: the subject says what changed. The body says what
   changed, why, and what was checked. The pull request's description says
   the same, so that the squashed commit keeps it. Commits that a workflow
@@ -178,9 +177,9 @@ deletion.
   1. Secrets: keys, tokens, passwords, private keys, and values in their
      form, real or made up, in tests and samples too. Tests make their
      credentials when they run, and documents describe where a key goes
-     (the paragraph on credentials under "Build and test"). A prefix that
-     the proxy's code compares with (`sk-ant-oat`) holds no key and may be
-     written.
+     (the paragraph on credentials under "Build and test"). A prefix
+     alone, as the documents and the proxy's code name it (`sk-ant-api`,
+     `sk-ant-usr-`, `sk-ant-oat`), is not a value and may be written.
   2. The developer's environment: absolute paths of the machine where the
      work was done (those that start with `~/` included), user and host
      names, internal addresses, the machine and the tools used for the
@@ -198,8 +197,9 @@ deletion.
      credits and billing used for the work, and the names of projects that
      are not public. A decision is written as what was decided and why
      (rule 2 of "Two rules that come first"). A procedure may name the
-     role that acts (the owner of a pull request merges it), but the role
-     is not the reason why the rule is right. The sessions of the agents
+     role that acts (the repository's owner is asked when a merge
+     condition cannot be met), but the role is not the reason why the
+     rule is right. The sessions of the agents
      that the kit watches, their subagents, and the providers' billing are
      the product, and are described as such.
 - `test/check_public_text.py` checks the lines that a pull request adds,
@@ -228,8 +228,12 @@ in a file, and with the title as well (`--title-file`) when it is written
 in a file; the `public-text` workflow runs it with the title and the
 description of the pull request (`.github/workflows/public-text.yml`). Run
 both before you mark a pull request ready, and quote their last lines in
-the pull request. A check that cannot run on your machine is named in the
-pull request with the reason; it is not left to CI to find.
+the pull request. The last line of the second, on stderr, says what it
+read, so that the quote shows whether the title and the description were
+checked: `check_public_text: no findings (added lines: 412, commit
+messages: 3, title: read, description: read)`. A check that cannot run on
+your machine is named in the pull request with the reason; it is not left
+to CI to find.
 
 A test that writes an agent's settings (Claude Code's, Codex's, the
 kit's state) points `HOME`, `CLAUDE_CONFIG_DIR`, `CODEX_HOME` and every
