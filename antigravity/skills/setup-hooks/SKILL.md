@@ -54,10 +54,14 @@ kit's hook token.
      input of a tool.
    - The rules only stop calls; the CLI's own permission settings and
      prompts stay in force.
-   - In an interactive session, a stop of the kit on a tool without static
-     permission resources is a prompt for a one-time approval, which the
-     user can accept; in a headless (`-p`) or autonomous run, the call is
-     denied (the CLI's CHANGELOG, 1.5.27).
+   - A stop of the kit on `run_command` (the tool that `no-push-to-main`
+     reads) blocks the call, also in an interactive session: the CLI's
+     hooks page defines a deny as a hard block, and `run_command` has a
+     permission resource (`command(...)`). Only on a tool without static
+     permission resources is a stop, in an interactive session, a prompt
+     for a one-time approval that the user can accept; in a headless
+     (`-p`) or autonomous run, the call is denied (the CLI's CHANGELOG,
+     1.5.27).
    - The CLI exports no telemetry, so the dashboard shows no tokens or cost
      for these sessions; the `setup` skill sends the model requests through
      the proxy with a Gemini API key, for that.

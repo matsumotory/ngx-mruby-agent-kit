@@ -37,14 +37,17 @@ module Kit
       m ? m[1][0, 96] : nil
     end
 
-    # True when the query string has a parameter named key, the other way
-    # that the Gemini API takes a key. The kit does not relay a key in a
-    # URL: Antigravity CLI sends its key in X-Goog-Api-Key, and a key in a
-    # URL ends up in the logs of whatever handles the URL.
+    # True when the query string has a parameter named key or $key (after
+    # percent-decoding, so %6Bey and %24key too): Google's system
+    # parameters take an API key in either query parameter as well as in
+    # X-Goog-Api-Key. The kit does not relay a key in a URL: Antigravity CLI
+    # sends its key in X-Goog-Api-Key, and a key in a URL ends up in the
+    # logs of whatever handles the URL.
     def key_in_query?(args)
       args.to_s.split('&').any? do |pair|
         name = pair.split('=', 2)[0].to_s
         name = name.gsub(/%[0-9A-Fa-f]{2}/) { |m| m[1, 2].to_i(16).chr }
+        name = name[1..-1] if name.start_with?('$')
         name.downcase == 'key'
       end
     end
@@ -62,7 +65,7 @@ module Kit
     #   request carries no other credential. Google does not document the
     #   form of a Gemini API key, so the value is not checked, except that a
     #   key of another provider (sk-...) is refused;
-    # - :other for anything else: a key in the query parameter key, an
+    # - :other for anything else: a key in the query parameter key or $key, an
     #   Authorization header beside the key, an x-api-key header, the key
     #   header sent twice.
     def classify(headers, args = nil)
@@ -98,7 +101,8 @@ module Kit
         'no API key: set GEMINI_API_KEY for requests through this local proxy (billed per token)'
       else
         'this local proxy forwards a Gemini API key in the X-Goog-Api-Key header only, with no other ' \
-          'credential: not a key in the query parameter key, a second credential header, or a key of another provider'
+          'credential: not a key in the query parameter key or $key, a second credential header, ' \
+          'or a key of another provider'
       end
     end
 

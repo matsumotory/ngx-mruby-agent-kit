@@ -178,6 +178,10 @@ m=$(ls -l "$D/hook.curl" | cut -c1-10)
 [ ! -e "$D/hook-block-on-failure" ] && ok "the hook fails open by default" || not_ok "the hook fails open by default"
 "$CONNECT" claude-code-subscription apply --yes --block-on-failure --data-dir "$D" >/dev/null
 [ -e "$D/hook-block-on-failure" ] && ok "--block-on-failure makes the hook block" || not_ok "--block-on-failure makes the hook block"
+# The setup run again without --block-on-failure lets calls go on again.
+"$CONNECT" claude-code-subscription apply --yes --data-dir "$D" >/dev/null
+[ ! -e "$D/hook-block-on-failure" ] && [ -e "$D/hook.curl" ] && ok "apply again without --block-on-failure removes hook-block-on-failure" || not_ok "apply again without --block-on-failure removes hook-block-on-failure"
+"$CONNECT" claude-code-subscription apply --yes --block-on-failure --data-dir "$D" >/dev/null
 "$CONNECT" claude-code-subscription undo --data-dir "$D" >/dev/null
 same "$U" "$T/before-user.json" "subscription undo restores settings.json byte for byte"
 m=$(ls -l "$U" | cut -c1-10)
@@ -235,6 +239,7 @@ chmod 600 "$G"
 cp -p "$G" "$T/before-agy.json"
 out=$("$CONNECT" antigravity plan)
 case $out in *'"modelProvider": "gemini"'*'export GEMINI_API_KEY=<your Gemini API key>'*'export GOOGLE_GEMINI_BASE_URL=http://127.0.0.1:18499'*) ok "antigravity plan shows modelProvider and the two shell variables";; *) not_ok "antigravity plan shows modelProvider and the two shell variables";; esac
+case $out in *'does not start in a shell without GEMINI_API_KEY'*'agent-kit-connect antigravity undo'*) ok "antigravity plan says that the CLI does not start without the key, and how to go back";; *) not_ok "antigravity plan says that the CLI does not start without the key, and how to go back";; esac
 same "$G" "$T/before-agy.json" "antigravity plan changes nothing"
 if "$CONNECT" antigravity apply >/dev/null 2>&1; then not_ok "antigravity apply without --yes fails"; else ok "antigravity apply without --yes fails"; fi
 same "$G" "$T/before-agy.json" "antigravity apply without --yes changes nothing"
@@ -261,6 +266,18 @@ if "$CONNECT" antigravity undo >/dev/null 2>&1; then not_ok "antigravity undo re
 "$CONNECT" antigravity undo --force >/dev/null
 same "$G" "$T/before-agy.json" "antigravity undo --force restores the copy"
 
+# modelProvider removed after apply, the CLI's own step back to the Google
+# sign-in: undo forgets the record and keeps the file, and apply works again.
+"$CONNECT" antigravity apply --yes >/dev/null
+python3 -I -c 'import json,sys; p=sys.argv[1]; d=json.load(open(p)); d["theme"]="light"; del d["modelProvider"]; open(p,"w").write(json.dumps(d, indent=2))' "$G"
+cp -p "$G" "$T/agy-removed.json"
+out=$("$CONNECT" antigravity undo 2>&1) && ok "antigravity undo accepts a removed modelProvider" || not_ok "antigravity undo accepts a removed modelProvider ($out)"
+same "$G" "$T/agy-removed.json" "antigravity undo keeps the file when modelProvider was removed"
+"$CONNECT" antigravity apply --yes >/dev/null 2>&1 && ok "antigravity apply works again after that undo" || not_ok "antigravity apply works again after that undo"
+"$CONNECT" antigravity undo >/dev/null
+same "$G" "$T/agy-removed.json" "the next antigravity undo restores the file as it was before the new apply"
+cp -p "$T/before-agy.json" "$G"
+
 # modelProvider set before the setup: nothing to write; another value: refused.
 printf '{"modelProvider": "gemini"}\n' > "$G"
 cp -p "$G" "$T/agy-gemini.json"
@@ -278,6 +295,10 @@ rm -rf "$HOME/.gemini"
 [ -f "$G" ] && ok "antigravity apply creates settings.json" || not_ok "antigravity apply creates settings.json"
 "$CONNECT" antigravity undo >/dev/null
 [ ! -e "$HOME/.gemini" ] && ok "antigravity undo removes the file and the directories that apply created" || not_ok "antigravity undo removes the file and the directories that apply created"
+# The same, after modelProvider was removed from the file that apply created.
+"$CONNECT" antigravity apply --yes >/dev/null
+printf '{}\n' > "$G"
+"$CONNECT" antigravity undo >/dev/null 2>&1 && [ ! -e "$HOME/.gemini" ] && ok "antigravity undo removes a created file that holds nothing else" || not_ok "antigravity undo removes a created file that holds nothing else"
 
 # --- Antigravity CLI, hooks: hook.curl in the kit's state directory
 A="$AGENT_KIT_STATE_DIR/antigravity"
@@ -296,6 +317,10 @@ m=$(ls -l "$A/hook.curl" | cut -c1-10)
 [ ! -e "$A/hook-block-on-failure" ] && ok "Antigravity CLI's hook fails open by default" || not_ok "Antigravity CLI's hook fails open by default"
 "$CONNECT" antigravity-hooks apply --yes --block-on-failure >/dev/null
 [ -e "$A/hook-block-on-failure" ] && ok "antigravity-hooks --block-on-failure makes the hook block" || not_ok "antigravity-hooks --block-on-failure makes the hook block"
+# The setup run again without --block-on-failure lets calls go on again.
+"$CONNECT" antigravity-hooks apply --yes >/dev/null
+[ ! -e "$A/hook-block-on-failure" ] && [ -e "$A/hook.curl" ] && ok "antigravity-hooks apply again without --block-on-failure removes hook-block-on-failure" || not_ok "antigravity-hooks apply again without --block-on-failure removes hook-block-on-failure"
+"$CONNECT" antigravity-hooks apply --yes --block-on-failure >/dev/null
 "$CONNECT" antigravity-hooks undo >/dev/null
 [ ! -e "$A/hook.curl" ] && [ ! -e "$A/hook-block-on-failure" ] && ok "antigravity-hooks undo removes the hook files" || not_ok "antigravity-hooks undo removes the hook files"
 rm "$AGENT_KIT_STATE_DIR/kit.env"

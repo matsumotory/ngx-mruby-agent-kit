@@ -300,19 +300,28 @@ reads the `CommandLine` of `run_command`), and a stop is answered with
 answered with `{"decision": "allow"}`, which defers to the next hook and to
 the CLI's own permission settings and prompts. When ngx_mruby does not
 answer, the hook answers `allow` (or `deny`, when you chose to stop calls
-at setup): the CLI does not block on an exit status, and since 1.5.25 a
-user or workspace `PreToolUse` hook that fails, times out or prints
-invalid JSON lets the call go on. Its pages do not say whether a hook of a
-plugin fails open in the same way, so the kit's hook command always exits
-0 with an answer.
+at setup). A failing hook lets the call go on: the
+[Build plugins](https://antigravity.google/docs/build-plugins/) page says
+that a plugin's command hook must exit 0 with a JSON object and that any
+other exit status is logged as a hook execution error and ignored
+(failing open), and since 1.5.25 a user or workspace `PreToolUse` hook
+that fails, times out or prints invalid JSON lets the call go on as well.
+The pages do not say what a plugin hook that times out or prints invalid
+JSON does, so the kit's hook command always exits 0 with an answer.
 
-What a deny does depends on how the CLI runs. Since 1.5.27, a `deny` on a
-tool without static permission resources prompts for a one-time approval
-in an interactive session, which you can accept, and is enforced in a
-headless (`-p`) or autonomous run; before 1.5.27 such a call ran anyway
-([CHANGELOG](https://github.com/google-antigravity/antigravity-cli/blob/main/CHANGELOG.md),
-read on 2026-12-09). In an interactive session, a stop of the kit is
-therefore a question to you, not a block.
+What a deny does depends on the tool and on how the CLI runs. The
+[hooks](https://antigravity.google/docs/hooks) page defines `deny` as a
+hard block of the call. By these pages, that holds for `run_command`,
+whose calls have a permission resource (`command(...)` in the CLI's
+permission rules): a `git push` that `no-push-to-main` stops is blocked,
+also in an interactive session, and you cannot accept it from a prompt
+(not checked with the CLI yet). On a tool without static permission resources, a
+`deny` ran anyway before 1.5.27; since 1.5.27 it prompts for a one-time
+approval in an interactive session, which you can accept, and is enforced
+in a headless (`-p`) or autonomous run
+([CHANGELOG](https://github.com/google-antigravity/antigravity-cli/blob/main/CHANGELOG.md)).
+The pages do not list which tools have static permission resources. All
+pages were read on 2026-12-09.
 
 The kit counts, per session (the hook's `conversationId`) and per day,
 the tool calls by tool name and the calls that a rule stopped, with the
@@ -354,7 +363,11 @@ you; it never sees or writes the key. With `"modelProvider": "gemini"`,
 every session of the CLI uses the key in `GEMINI_API_KEY` instead of the
 Google sign-in for its model requests, **and Google bills that key per
 token** under the Gemini API's terms; only a session started where
-`GOOGLE_GEMINI_BASE_URL` points at the kit goes through the proxy
+`GOOGLE_GEMINI_BASE_URL` points at the kit goes through the proxy. The
+CLI does not start in a shell without `GEMINI_API_KEY`: it exits,
+reporting that the key is not set, also when you want only the hooks or
+your Google sign-in. To sign in again, undo the setup (below), which
+removes `modelProvider`, and restart the CLI
 ([Install](https://antigravity.google/docs/install/), read on
 2026-12-09).
 
@@ -728,7 +741,7 @@ reaches the provider:
 |---|---|---|
 | Anthropic | `x-api-key`, or `Authorization: Bearer`, or both with the same value, holding a value that starts with `sk-ant-` (keys of the Console start with `sk-ant-api` or `sk-ant-usr-`) | `anthropic-beta` with an `oauth-` value in any copy of the header (Claude Code adds one for a claude.ai sign-in); a `chatgpt-account-id` header; a sign-in token (`sk-ant-oat`, `sk-ant-sid`, `sk-ant-si-`); a Console Admin API key (`sk-ant-admin`), which cannot call Claude; no credential; two different credentials, or a credential header sent twice; any other value |
 | OpenAI | `Authorization: Bearer` with a key that starts with `sk-` (not `sk-admin-`, not `sk-ant-`) | a `chatgpt-account-id` header (Codex sends it with a ChatGPT sign-in); an `oauth-` value in `anthropic-beta`; an `x-api-key` header, which would carry another key to OpenAI; a JWT bearer token; no credential; any other value |
-| Gemini | `X-Goog-Api-Key`, sent once, with any value but another provider's key (`sk-...`), and no other credential | a bearer token in `Authorization` (an OAuth access token, which is a Google sign-in), also beside the key; the key in the query parameter `key` (also beside the header), which the proxy does not relay because a URL ends up in logs; an `x-api-key` header; the key header sent twice; the marks of the other providers' sign-ins; no credential |
+| Gemini | `X-Goog-Api-Key`, sent once, with any value but another provider's key (`sk-...`), and no other credential | a bearer token in `Authorization` (an OAuth access token, which is a Google sign-in), also beside the key; the key in the query parameter `key` or `$key`, which Google's [system parameters](https://docs.cloud.google.com/apis/docs/system-parameters) also take (read on 2026-12-09), also beside the header and percent-encoded, which the proxy does not relay because a URL ends up in logs; an `x-api-key` header; the key header sent twice; the marks of the other providers' sign-ins; no credential |
 
 Sources: the [Claude Code gateway compatibility guide](https://code.claude.com/docs/en/llm-gateway-protocol)
 (the OAuth capability in `anthropic-beta`, the credential headers and

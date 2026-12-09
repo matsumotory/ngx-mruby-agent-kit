@@ -180,7 +180,8 @@ def applied(path):
 
 def plan_undo(path, force):
     """What undo would do to path, without doing it: (action, data, note).
-    action is None (nothing to undo), "restore", "remove" or "edit"; it
+    action is None (nothing to undo), "restore", "remove", "edit" or
+    "forget" (only the record goes, the file stays); it
     exits with a message when the file cannot be undone."""
     _, rec_json, rec_orig = record_paths(path)
     if not os.path.exists(rec_json):
@@ -193,6 +194,14 @@ def plan_undo(path, force):
         return "remove", None, f"{path}: removed (it did not exist before apply)"
     if now is None:
         sys.exit(f"{path} was removed after apply; nothing of it to undo. Run undo --force to forget the record.")
+    if json_key_removed(now, rec["added"]):
+        # The key that apply added was removed after apply (Antigravity CLI
+        # prints this step for going back to the Google sign-in): nothing
+        # of apply is left, so undo forgets the record and keeps the file.
+        if not rec["existed"] and now.strip() in (b"", b"{}"):
+            return "remove", None, f"{path}: removed (it did not exist before apply, and holds nothing else)"
+        return "forget", None, (f"{path}: {rec['added']['key']} was removed after apply, so nothing of apply is "
+                                "left; the file is kept as it is")
     edited = remove_added(path, now, rec["added"])
     if edited is None:
         sys.exit(f"{path}: what apply added was changed after apply, so undo cannot tell it apart. "
@@ -200,6 +209,17 @@ def plan_undo(path, force):
     if not rec["existed"] and edited.strip() in (b"", b"{}"):
         return "remove", None, f"{path}: removed (it did not exist before apply, and holds nothing else)"
     return "edit", edited, f"{path}: removed what apply added; the changes made after apply are kept"
+
+
+def json_key_removed(now, added):
+    """True when added is a json-key and now is a JSON object without that key."""
+    if added.get("kind") != "json-key":
+        return False
+    try:
+        data = json.loads(now.decode("utf-8-sig"))
+    except ValueError:
+        return False
+    return isinstance(data, dict) and added["key"] not in data
 
 
 def remove_added(path, now, added):
@@ -451,7 +471,9 @@ def antigravity_shell(port):
         f"  export GOOGLE_GEMINI_BASE_URL=http://127.0.0.1:{port}\n\n"
         "With \"modelProvider\": \"gemini\", every session of the CLI uses the key in GEMINI_API_KEY, billed per\n"
         "token, instead of the Google sign-in; a session without GOOGLE_GEMINI_BASE_URL sends its requests to the\n"
-        "Gemini API directly, and a session without GEMINI_API_KEY has no key.\n"
+        "Gemini API directly. The CLI does not start in a shell without GEMINI_API_KEY: it exits, reporting that\n"
+        "the key is not set, also when you want only the hooks or your Google sign-in. To sign in again,\n"
+        "run agent-kit-connect antigravity undo, which removes modelProvider, and restart the CLI.\n"
     )
 
 

@@ -48,9 +48,13 @@ their own shell.
    - Only a CLI started from a shell where `GOOGLE_GEMINI_BASE_URL` points
      at the proxy sends its requests through it; other sessions go to the
      Gemini API directly.
+   - The CLI does not start in a shell without `GEMINI_API_KEY`: it exits,
+     reporting that the key is not set, also when the user wants only the
+     hooks or their Google sign-in. Undoing this setup, which removes
+     `modelProvider`, is the way back to the sign-in.
    - The proxy forwards a request only when it carries a Gemini API key in
      `X-Goog-Api-Key`, and refuses with 401 a request with a bearer token
-     (a Google sign-in) or with the key only in the URL. It never relays a
+     (a Google sign-in) or with a key in the URL. It never relays a
      sign-in and never stores the key.
    - To undo: run the `undo` skill, or from a shell
      `KIT/bin/agent-kit-connect antigravity undo`, then unset
