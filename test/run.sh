@@ -4,8 +4,9 @@
 #
 # The proxy checks start the proxy and the mock providers with Docker
 # Compose, under the project name agent-kit-test, on 127.0.0.1 ports
-# AGENT_KIT_TEST_PORT (18421), AGENT_KIT_TEST_MOCK_ANTHROPIC_PORT (18431)
-# and AGENT_KIT_TEST_MOCK_OPENAI_PORT (18432), and remove them at the end.
+# AGENT_KIT_TEST_PORT (18421), AGENT_KIT_TEST_MOCK_ANTHROPIC_PORT (18431),
+# AGENT_KIT_TEST_MOCK_OPENAI_PORT (18432) and AGENT_KIT_TEST_MOCK_MCP_PORT
+# (18433, the mock MCP server), and remove them at the end.
 # They call no real provider. Without Docker, the run fails; set
 # AGENT_KIT_SKIP_DOCKER=1 to run the other checks only, and say so in the
 # pull request.
@@ -18,6 +19,9 @@ python3 -I test/check_files.py
 
 echo "== settings: setup and undo of each agent"
 sh test/settings_test.sh
+
+echo "== MCP servers: setup and undo of each agent"
+sh test/mcp_settings_test.sh
 
 echo "== plugin manifests"
 python3 -I -c '
@@ -66,8 +70,18 @@ AGENT_KIT_DAY_STOP_COST_USD=0.5
 export AGENT_KIT_PORT AGENT_KIT_TEST_MOCK_ANTHROPIC_PORT AGENT_KIT_TEST_MOCK_OPENAI_PORT \
   AGENT_KIT_BUDGET_SESSION_TOKENS AGENT_KIT_BUDGET_DAY_TOKENS AGENT_KIT_CONTROL_TOKEN \
   AGENT_KIT_HOOK_TOKEN AGENT_KIT_RULES AGENT_KIT_MCP_ALLOW AGENT_KIT_DAY_WARN_TOKENS AGENT_KIT_DAY_STOP_COST_USD
+# The kit's state directory of the MCP tests: kit.env with the port and the
+# control token for bin/agent-kit-mcp, and the directory mcp with the
+# servers of test/mcp/servers.json, which the proxy mounts.
+STATE=$(mktemp -d "${TMPDIR:-/tmp}/agent-kit-mcp.XXXXXX")
+mkdir -p "$STATE/mcp"
+cp test/mcp/servers.json "$STATE/mcp/servers.json"
+printf 'AGENT_KIT_PORT=%s\nAGENT_KIT_CONTROL_TOKEN=%s\n' "$AGENT_KIT_PORT" "$AGENT_KIT_CONTROL_TOKEN" > "$STATE/kit.env"
+AGENT_KIT_MCP_DIR="$STATE/mcp"
+AGENT_KIT_TEST_MOCK_MCP_PORT=${AGENT_KIT_TEST_MOCK_MCP_PORT:-18433}
+export AGENT_KIT_MCP_DIR AGENT_KIT_TEST_MOCK_MCP_PORT
 COMPOSE="docker compose --project-name agent-kit-test --project-directory $ROOT -f $ROOT/compose.yaml -f $ROOT/test/compose.test.yaml"
-trap '$COMPOSE down --remove-orphans >/dev/null 2>&1 || true' EXIT
+trap '$COMPOSE down --remove-orphans >/dev/null 2>&1 || true; rm -rf "$STATE"' EXIT
 $COMPOSE down --remove-orphans >/dev/null 2>&1 || true
 $COMPOSE up -d --wait
 status=0
@@ -76,6 +90,11 @@ python3 -I test/proxy_test.py "$AGENT_KIT_PORT" "$AGENT_KIT_TEST_MOCK_ANTHROPIC_
 if [ "$status" -eq 0 ]; then
   echo "== the subscription track: telemetry, hooks and rules"
   python3 -I test/companion_test.py "$AGENT_KIT_PORT" "$COMPOSE logs --no-log-prefix proxy" || status=$?
+fi
+if [ "$status" -eq 0 ]; then
+  echo "== MCP servers behind the kit"
+  python3 -I test/mcp_test.py "$AGENT_KIT_PORT" "$AGENT_KIT_TEST_MOCK_MCP_PORT" \
+    "$COMPOSE logs --no-log-prefix proxy" "$COMPOSE" "$STATE" || status=$?
 fi
 if [ "$status" -ne 0 ]; then
   echo "== the proxy's error log"

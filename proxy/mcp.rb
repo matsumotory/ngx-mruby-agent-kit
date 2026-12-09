@@ -449,7 +449,9 @@ module Kit
       dict.incr("#{skey}lists", 1, ttl) if st[:list]
       dict.incr("#{skey}errors", 1, ttl) if error
       dict.set("last:#{name}", Time.now.to_i, Kit::SESSION_TTL)
-      return unless st[:method] == 'tools/call'
+      # A request that the kit refused (a mismatch of the headers, a batch)
+      # is not a call.
+      return unless st[:method] == 'tools/call' && !st[:refused]
 
       # The tool's name in a key: without ":", which separates the parts.
       tool = Telemetry.name(st[:tool]).tr(':', '_')

@@ -276,7 +276,13 @@ def claude_printed(a, project):
             d = json.loads(raw)
         except ValueError:
             d = {}
-        local = ((d.get("projects") or {}).get(project) or {}).get("mcpServers") or {}
+        # The project's entry, keyed by its path; a path that names the same
+        # directory another way (a symbolic link, a doubled "/") counts.
+        local = {}
+        for key, value in (d.get("projects") or {}).items():
+            if isinstance(value, dict) and os.path.realpath(key) == os.path.realpath(project):
+                local = value.get("mcpServers") or {}
+                break
         if a.name in local:
             scope, entry = "local", local[a.name]
         elif a.name in (d.get("mcpServers") or {}):
