@@ -181,12 +181,11 @@ environment of a session may name a real configuration directory (Claude
 Code sets `CLAUDE_CONFIG_DIR` for its own configuration, for example), and
 a test that only changes `HOME` then writes the machine's settings.
 
-The checks need a POSIX shell, `git` and `python3`; the check of the
-dashboard (`test/dashboard_test.mjs`) needs `node`, and is skipped
-without it. Checks that start the
+The checks need a POSIX shell, `git` and `python3`. Checks that start the
 proxy also need Docker with the Compose plugin; they never call a real
 provider's API, and they use mock upstreams instead, so that a run costs
-nothing.
+nothing. The test of the dashboard's script (`test/dashboard_test.js`) runs
+in the `node:22-slim` image with Docker, without a network.
 
 On a machine that other agents share: start and stop only the containers
 and processes that you started (by name or id, never with `pkill` or

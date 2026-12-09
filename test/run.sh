@@ -100,13 +100,6 @@ else
   echo "skip - agy plugin validate: Antigravity CLI is not installed"
 fi
 
-echo "== the dashboard, without a browser"
-if command -v node >/dev/null 2>&1; then
-  node test/dashboard_test.mjs
-else
-  echo "skip - test/dashboard_test.mjs: node is not installed"
-fi
-
 if [ "${AGENT_KIT_SKIP_DOCKER:-}" = "1" ]; then
   echo "skip - the proxy checks (AGENT_KIT_SKIP_DOCKER=1)"
   echo "test/run.sh: the checks above passed; the proxy checks did not run"
@@ -121,6 +114,15 @@ docker run --rm --entrypoint nginx \
   -v "$ROOT/proxy:/etc/nginx/kit:ro" \
   -v "$ROOT/proxy/upstreams.conf:/etc/nginx/kit-upstreams.conf:ro" \
   "$IMAGE" -t -q && echo "ok - nginx -t with proxy/upstreams.conf"
+
+echo "== the dashboard's script: reload control, records, states, focus"
+# test/dashboard_test.js runs proxy/dashboard/app.js on the elements of
+# index.html with a stand-in for the DOM and a fixture of /api/summary, in
+# the node image, without a network.
+docker run --rm --network none \
+  -v "$ROOT/proxy/dashboard:/kit/proxy/dashboard:ro" \
+  -v "$ROOT/test/dashboard_test.js:/kit/test/dashboard_test.js:ro" \
+  node:22-slim node /kit/test/dashboard_test.js /kit/proxy/dashboard
 
 echo "== the proxy against the mock providers"
 AGENT_KIT_PORT=${AGENT_KIT_TEST_PORT:-18421}

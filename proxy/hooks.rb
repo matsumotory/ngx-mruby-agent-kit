@@ -160,10 +160,6 @@ module Kit
 
     # The keys of Antigravity CLI's records in the telemetry dictionary.
     AG = 'a'
-    # The list of recent stopped calls of Antigravity CLI on the dashboard:
-    # the ten newest.
-    AG_RECENT = 10
-
     # The input of Antigravity CLI's hooks is JSON in camelCase: the session
     # is conversationId, the tool call toolCall (id, name, args), and
     # hookEventName names the event (the CLI's hooks page). Only PreToolUse
@@ -211,7 +207,8 @@ module Kit
 
     # The part of /api/summary for Antigravity CLI: the day's calls, the
     # sessions (most recent first, at most Telemetry::SUMMARY_SESSIONS), and
-    # the ten newest stopped calls.
+    # the RECENT_DENIALS newest stopped calls, as for Claude Code's list; the
+    # dashboard shows the ten newest of them.
     def antigravity_summary
       dict = Nginx::SharedDict[Telemetry::DICT]
       ids = dict.keys("#{AG}i:", 1024)
@@ -224,7 +221,7 @@ module Kit
                    'denied' => dict.get("#{AG}d:#{day}:denied").to_i },
         'sessions' => rows,
         'truncated' => seen.length > Telemetry::SUMMARY_SESSIONS || ids.length >= 1024,
-        'stopped_calls' => recent_denials(dict, "#{AG}dn", AG_RECENT)
+        'stopped_calls' => recent_denials(dict, "#{AG}dn")
       }
     end
 

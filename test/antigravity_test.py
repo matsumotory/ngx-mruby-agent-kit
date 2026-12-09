@@ -278,10 +278,11 @@ stopped = a["stopped_calls"]
 check(len(stopped) == 3 and stopped[0]["tool"] == "run_command" and stopped[0]["session"] == SID
       and stopped[0]["rule"] == "test-no-long-sleep" and stopped[1]["rule"] == "no-push-to-main",
       "record: the stopped calls, newest first, with rule and reason", json.dumps(stopped))
-for i in range(12):
+for i in range(20):
     pre_tool(SID, "run_command", {"CommandLine": "git push origin main"})
 a = summary()["antigravity"]
-check(len(a["stopped_calls"]) == 10, "record: at most the ten newest stopped calls", str(len(a["stopped_calls"])))
+check(len(a["stopped_calls"]) == 20 and all(c["rule"] == "no-push-to-main" for c in a["stopped_calls"]),
+      "record: at most the 20 newest stopped calls, as for Claude Code", str(len(a["stopped_calls"])))
 tel = summary()["telemetry"]
 check(row(tel["sessions"], SID) is None and all(c["session"] != SID for c in tel["stopped_calls"]),
       "record: Antigravity CLI's calls are kept apart from what Claude Code reports")
