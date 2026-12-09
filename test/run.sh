@@ -80,7 +80,8 @@ rm -rf "$CF"
 # lines 12 and 13 hold prefixes only.
 CF=$(mktemp -d "${TMPDIR:-/tmp}/agent-kit-check-files.XXXXXX")
 R=$(od -An -N8 -tx1 /dev/urandom | tr -d ' \n')
-printf '%s\n' "$R" >> "$AGENT_KIT_TEST_VALUES"
+RU=$(printf %s "$R" | tr a-f A-F)
+printf '%s\n%s\n' "$R" "$RU" >> "$AGENT_KIT_TEST_VALUES"
 {
   printf 'a = "%s%s%s"\n' AIza "$R" "$R"
   printf 'b = "%s%s"\n' sk-ant-api03- "$R"
@@ -91,7 +92,7 @@ printf '%s\n' "$R" >> "$AGENT_KIT_TEST_VALUES"
   printf 'g = "%s%s.%s%s.%s"\n' eyJ "$R" eyJ "$R" "$R"
   printf 'h = "%s%s.%s.%s"\n' eyJ "$R" "$R" "$R"
   printf 'i = "%s%s%s"\n' ghp_ "$R" "$R"
-  printf 'j = "%s%s"\n' AKIA "$(printf %s "$R" | tr a-f A-F)"
+  printf 'j = "%s%s"\n' AKIA "$RU"
   printf -- '-----BEGIN %s KEY-----\n' 'RSA PRIVATE'
   printf 'A sign-in token starts with `%s`, a key with `%s`, an Admin API key with %s (see below).\n' sk-ant-oat sk-ant-api sk-ant-admin01-
   printf 'An OpenAI key starts with `%s`, a project key with %s...\n' sk- sk-proj-
@@ -101,10 +102,10 @@ each=0
 for n in 1 2 3 4 5 6 7 8 9 10 11; do
   [ "$(grep -c "^keys.txt:$n: holds a value in the form of" "$CF/out" || true)" -eq 1 ] || each=1
 done
-if [ "$cf" -ne 0 ] && [ "$each" -eq 0 ] && [ "$(grep -c '^keys.txt:' "$CF/out" || true)" -eq 11 ] && ! grep -q "$R" "$CF/out"; then
+if [ "$cf" -ne 0 ] && [ "$each" -eq 0 ] && [ "$(grep -c '^keys.txt:' "$CF/out" || true)" -eq 11 ] && ! grep -q -e "$R" -e "$RU" "$CF/out"; then
   echo "ok - check_files names each line with a key's or token's form once, without the value, and passes prefixes alone"
 else
-  sed "s/$R/<made value>/g" "$CF/out"; rm -rf "$CF"; echo "not ok - check_files names each line with a key's or token's form once, without the value, and passes prefixes alone"; exit 1
+  sed -e "s/$R/<made value>/g" -e "s/$RU/<made value>/g" "$CF/out"; rm -rf "$CF"; echo "not ok - check_files names each line with a key's or token's form once, without the value, and passes prefixes alone"; exit 1
 fi
 rm -rf "$CF"
 
