@@ -381,18 +381,16 @@ for f in ["/", "/dashboard/app.js", "/dashboard/style.css"]:
     check(status == 200 and not re.search(r"(src|href)=[\"']?(https?:)?//", text) and "http://" not in text
           and "https://" not in text, f"{f} loads nothing from another host")
 
-# The automatic reload can be stopped (WCAG 2.2.2), the count of the items
-# that need attention is in a status region (WCAG 4.1.3), and the page
-# names where the same values are as JSON.
+# The page that the proxy serves has the markup of the reload control, the
+# status region and the link to the same values as JSON. What the script does
+# with them (stopping the reload, keeping the choice, ten records, the state
+# words, the focus) is tested in test/dashboard_test.js.
 _, _, page = request(PROXY, "GET", "/")
-_, _, script = request(PROXY, "GET", "/dashboard/app.js")
-page, script = page.decode(), script.decode()
-check('id="reload"' in page and '<button id="reload" type="button">' in page and 'id="read-now"' in page,
-      "dashboard: buttons stop and resume the automatic reload, and read once")
-check('role="status"' in page and "document.title" in script, "dashboard: the count of what needs attention is in a status region and the title")
-check('href="/api/summary"' in page, "dashboard: the notes link to the same values as JSON")
-check("localStorage" in script and "const RECORDS = 10;" in script and '"Error:"' in script and '"Warning:"' in script,
-      "dashboard: the choice of the reload is kept, ten records at most, and items marked by their state")
+page = page.decode()
+check('<button id="reload" type="button">' in page and '<button id="read-now" type="button" hidden>' in page,
+      "dashboard markup: the buttons that stop and resume the reload, and read once")
+check('role="status"' in page, "dashboard markup: a status region under the title")
+check('href="/api/summary"' in page, "dashboard markup: the notes link to the same values as JSON")
 
 # --- no CORS header in any answer of the proxy
 check(not cors_seen, "no answer of the proxy has a CORS header", str(sorted(set(cors_seen))))

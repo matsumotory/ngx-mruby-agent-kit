@@ -25,7 +25,8 @@
 
 <section id="today" aria-labelledby="today-h">
 <h3 id="today-h">Today</h3>
-<ul id="day" class="stats"></ul>
+<ul id="day" class="day-figures"></ul>
+<p id="day-more" class="day-more"></p>
 </section>
 
 <section id="brief" class="narrow" aria-labelledby="brief-h">
@@ -64,7 +65,8 @@
 
 <section aria-labelledby="tel-today-h">
 <h3 id="tel-today-h">Today</h3>
-<ul id="tel-day" class="stats"></ul>
+<ul id="tel-day" class="day-figures"></ul>
+<p id="tel-day-more" class="day-more"></p>
 </section>
 
 <section id="tel-projects" aria-labelledby="tel-projects-h">
@@ -95,8 +97,8 @@
 <th scope="col" class="num">Requests</th>
 <th scope="col" class="num">Tokens</th>
 <th scope="col" class="num">Est. cost (list price)</th>
-<th scope="col" class="num">API time</th>
-<th scope="col" class="num">First token, avg / max</th>
+<th scope="col" class="num">API time (ms)</th>
+<th scope="col" class="num">First token (ms), avg / max</th>
 <th scope="col">Tools</th>
 <th scope="col">Last event</th>
 </tr>
@@ -164,8 +166,8 @@
 <th scope="col" class="num">Stopped</th>
 <th scope="col">Why stopped</th>
 <th scope="col" class="num">Errors</th>
-<th scope="col" class="num">Total time</th>
-<th scope="col" class="num">Longest</th>
+<th scope="col" class="num">Total time (ms)</th>
+<th scope="col" class="num">Longest (ms)</th>
 <th scope="col">Last call</th>
 </tr>
 </thead>
@@ -195,7 +197,7 @@
 <section id="notes" aria-labelledby="notes-h">
 <h2 id="notes-h">About the figures</h2>
 <p id="note" class="muted"></p>
-<p class="muted">The same values, with the records that the page leaves out, are in JSON at <a href="/api/summary"><code>/api/summary</code></a>.</p>
+<p class="muted">The same values are in JSON at <a href="/api/summary"><code>/api/summary</code></a>, with the 20 newest records of each list of stopped tool calls, of which the page lists 10.</p>
 </section>
 </main>
 </body>

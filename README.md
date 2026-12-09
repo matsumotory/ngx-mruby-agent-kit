@@ -518,7 +518,8 @@ The dashboard's section "MCP servers behind the kit" lists the servers
 the day, and the calls that the kit stopped, with the reason that the
 agent got. "Needs attention" lists a changed description, a server that
 asked for OAuth, a list that could not be read, a full zone of pins, and
-the calls stopped in the last hour, each with what to do and the command
+the calls stopped in the last hour (one item per server, tool and reason,
+with their count), each with what to do and the command
 for it (reconnecting a server is done in the agent, `/mcp` in Claude
 Code).
 
@@ -576,15 +577,20 @@ Not in this step: matching a `tool_use` of the model's stream with the
   when, the status of a provider's error and when, and requests refused
   for their credential, apart by what they carried: a subscription
   sign-in, no API key, or a credential that is not an API key of the
-  provider. Then today's tokens against the day budget, requests and
-  provider errors, and the sessions of the last 7 days, most tokens first,
+  provider. A provider's error with a status below 500 is an "Error:",
+  since a spend limit or used-up credits (400, 402, 429) do not pass by
+  themselves; a 5xx is a "Warning:". Then the day (UTC, shown in your time
+  zone) with its tokens against the day budget and its requests, and under
+  them the requests that were not forwarded and the provider errors; then
+  the sessions of the last 7 days, most tokens first,
   each with its total and its tokens by kind, what is left of its budget,
   the statuses of its provider errors and its requests (forwarded,
   stopped by a budget, refused for each of those credentials). A session
   is shown by the first 8 characters of its id, which open to the full
   id. On a narrow screen, one summary line per session follows today's
   figures. When the proxy does not answer, the page says so, names the
-  commands that check and start it, and keeps trying. `GET /api/summary`
+  commands that check and start it, and tries again every 5 seconds, or
+  when "Read now" is pressed while the reload is stopped. `GET /api/summary`
   gives the same as JSON, where the credential refusals are
   `refused_sign_in`, `refused_no_key` and `refused_other_credential`, and
   `bin/agent-kit-status` prints it. `docs/dashboard-design.md` gives the

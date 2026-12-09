@@ -5,8 +5,12 @@
 const INTERVAL = 5000;
 // The values are old when no new values came for twice the interval.
 const OLD_AFTER = 2 * INTERVAL;
-// The records of each list that the page shows; /api/summary has the rest.
+// The records of each list of stopped tool calls that the page shows, and
+// how many of the newest records /api/summary returns per list (RECENT_DENIALS
+// of proxy/hooks.rb, RECENT_STOPS of proxy/mcp.rb). Older records are not in
+// /api/summary.
 const RECORDS = 10;
+const KEPT = 20;
 const RELOAD_KEY = "ngx-mruby-agent-kit.reload";
 
 const num = new Intl.NumberFormat("en-US");
@@ -39,12 +43,39 @@ function pieces(tag, list, sep) {
   return e;
 }
 
-// The short id, which opens to the full id.
-function idDisclosure(id) {
-  if (shortId(id) === id) return el("span", id, "id");
+// The page is drawn again at each reading. A <details> that the reader
+// opened stays open, and the one whose summary has the keyboard focus gets
+// it back, so that a reading neither closes what the reader opened nor
+// sends the focus back to the top of the page. Each <details> has a key:
+// the list it is in and the session it belongs to.
+const openKeys = new Set();
+let disclosures = new Map();
+
+function disclosure(key, summary, ...body) {
   const d = el("details");
-  d.append(el("summary", shortId(id), "id"), el("span", id, "id"));
+  d.dataset.key = key;
+  d.open = openKeys.has(key);
+  d.addEventListener("toggle", () => { if (d.open) openKeys.add(key); else openKeys.delete(key); });
+  d.append(summary, ...body);
+  disclosures.set(key, d);
   return d;
+}
+
+// The key of the <details> whose summary has the focus, or null.
+function focusedKey() {
+  const a = document.activeElement;
+  return a && a.tagName === "SUMMARY" && a.parentNode && a.parentNode.dataset ? a.parentNode.dataset.key || null : null;
+}
+
+function restoreFocus(key) {
+  const d = key && disclosures.get(key);
+  if (d && d.firstChild && document.activeElement !== d.firstChild) d.firstChild.focus();
+}
+
+// The short id, which opens to the full id.
+function idDisclosure(id, place) {
+  if (shortId(id) === id) return el("span", id, "id");
+  return disclosure(`${place}:${id}`, el("summary", shortId(id), "id"), el("span", id, "id"));
 }
 
 // A row header: the first cell of a row names the row.
@@ -78,14 +109,22 @@ function statusWords(s) {
     .map((k) => `${k}${STATUS_WORDS[k] ? ` (${STATUS_WORDS[k]})` : ""}\u00a0×${s.errors_by_status[k]}`).join(", ");
 }
 
-// A refused key does not clear by itself; the other statuses may.
-function keyRefused(s) { return Object.keys(s.errors_by_status || {}).some((c) => c === "401" || c === "403"); }
+// A status below 500 may not clear by itself: besides a refused key (401,
+// 403), the providers answer a used-up credit balance or a spend limit with
+// 400, 402 or 429, which the kit cannot tell from a passing rate limit,
+// because it records the status only. Only 5xx (and 529, overloaded) may
+// clear when the agent retries.
+function needsAction(s) { return Object.keys(s.errors_by_status || {}).some((c) => Number(c) < 500); }
 
 // What the agent or the user can do about the statuses that the provider sent.
 function upstreamAdvice(s) {
   const codes = Object.keys(s.errors_by_status || {}).map(Number);
   if (codes.some((c) => c === 401 || c === 403)) return "Check the API key in the agent's environment.";
-  if (codes.every((c) => c === 429)) return "The provider limited the rate of this key; the agent may wait and retry.";
+  if (codes.some((c) => c === 400 || c === 402 || c === 429)) {
+    return "A 429 is a rate limit, which passes, or a spend limit or used-up credits, which do not; a 400 or 402 may " +
+      "also be a spend limit or billing. The agent shows the provider's message. If the errors go on, check the key's " +
+      "usage, limits and billing in the provider's console; retrying does not restore a spent limit.";
+  }
   if (codes.every((c) => c >= 500)) return "The agent may retry; if the errors go on, check the provider's status page.";
   return "The agent shows the provider's message.";
 }
@@ -149,6 +188,29 @@ function errorParts(s) {
 
 // --- Needs attention ---
 //
+// The recent stopped calls of a list, grouped by what the reader would act
+// on (key(c)): one group per key, with how many calls and the newest. When
+// the list that /api/summary returned is full and all of it is recent, older
+// stops may be missing from it, so the count is "at least".
+function recentGroups(list, key) {
+  const hourAgo = Date.now() / 1000 - 3600;
+  const recent = list.filter((c) => c.at >= hourAgo);
+  const atLeast = list.length >= KEPT && recent.length === list.length;
+  const groups = new Map();
+  for (const c of newest(recent)) {
+    const k = key(c);
+    const g = groups.get(k);
+    if (g) g.n += 1; else groups.set(k, { c, n: 1 });
+  }
+  return [...groups.values()].map((g) => ({ ...g, atLeast }));
+}
+
+function callsText(g) {
+  if (g.n === 1 && !g.atLeast) return `a call of the tool ${g.c.tool} at ${when(g.c.at)}`;
+  return `${g.atLeast ? "at least " : ""}${n(g.n)} calls of the tool ${g.c.tool} in the last hour, the last at ${when(g.c.at)}`;
+}
+
+//
 // An item is { level, at, session, what, todo }. "error": something is
 // stopped or broken, and stays so until the user acts. "warning": it may
 // clear by itself, or the kit did what it was set to do and the user checks
@@ -171,7 +233,7 @@ function attention(summary, sessions) {
       "Start a new session, or raise AGENT_KIT_BUDGET_SESSION_TOKENS in kit.env and run agent-kit-start.", s.stopped_at, s));
     }
     if (s.upstream_errors) {
-      items.push(item(keyRefused(s) ? "error" : "warning",
+      items.push(item(needsAction(s) ? "error" : "warning",
         `got errors from ${s.provider}: ${statusWords(s)}, the last at ${when(s.error_at)}.`, upstreamAdvice(s), s.error_at, s));
     }
     for (const [f, carried] of CREDENTIAL_REFUSALS) {
@@ -209,41 +271,55 @@ function renderAttention(items) {
   document.getElementById("attention").hidden = items.length === 0;
 }
 
-// --- Today: at most four figures, each with what it is compared to ---
+// --- Today: at most four figures on the page, each with what it is compared to ---
+//
+// Each track shows two figures that have a limit or a threshold (its tokens,
+// and its requests or its estimated cost); the other counts of the day follow
+// in one line of text under them.
 
-// One figure: its value, what it counts, what it is compared to, and a bar
-// from 0 to a limit when there is one. The bar repeats a value that the
-// text gives, so screen readers skip it.
-function stat(value, label, compare, used, limit) {
-  const li = el("li");
-  li.append(el("span", value, "stat-value"), el("span", label, "stat-label"), el("span", compare, "stat-compare"));
+// The span of the day that the counts of every track cover: the proxy, the
+// telemetry and the MCP servers all count a day in UTC.
+function dayRange(b) { return `${when(b.day_starts_at)} to ${when(b.day_resets_at)}`; }
+
+// One figure: its value, what it counts, and what it is compared to, with a
+// bar from 0 to a limit when there is one, directly under that comparison.
+// The bar repeats a value that the text gives, so screen readers skip it.
+function figure(value, name, against, used, limit) {
+  const li = el("li", undefined, "figure");
+  const cmp = el("span", undefined, "figure-against");
+  cmp.appendChild(el("span", against));
   if (limit) {
-    const meter = el("span", undefined, "meter");
-    meter.setAttribute("aria-hidden", "true");
-    const bar = el("span");
-    bar.style.width = `${Math.min(used / limit, 1) * 100}%`;
-    meter.appendChild(bar);
-    li.appendChild(meter);
+    const bar = el("span", undefined, "bar");
+    bar.setAttribute("aria-hidden", "true");
+    const fill = el("span");
+    fill.style.width = `${Math.min(used / limit, 1) * 100}%`;
+    bar.appendChild(fill);
+    cmp.appendChild(bar);
   }
+  li.append(el("span", value, "figure-value"), el("span", name, "figure-name"), cmp);
   return li;
 }
 
 function renderDay(summary) {
   const d = summary.day;
   const b = summary.budgets;
-  document.getElementById("today-h").textContent = `Today, ${when(b.day_starts_at)} to ${when(b.day_resets_at)}`;
-  const list = document.getElementById("day");
+  document.getElementById("today-h").textContent = `Today, ${dayRange(b)}`;
   const budget = b.day_tokens ? `${n(Math.max(b.day_tokens - b.day_used, 0))} left of the day budget of ${n(b.day_tokens)}`
     : "No day budget is set.";
-  const requests = [`${n(d.forwarded)} forwarded`];
-  if (d.refused_budget) requests.push(stoppedText(d.refused_budget));
-  requests.push(...refusedParts(d));
-  list.replaceChildren(
-    stat(n(d.total_tokens), "tokens", budget, b.day_used, b.day_tokens),
-    stat(n(d.requests), "requests", requests.join(", ")),
-    stat(n(d.upstream_errors), d.upstream_errors === 1 ? "request answered with an error" : "requests answered with an error",
-      d.upstream_errors ? `by the providers, of ${n(d.forwarded)} forwarded` : `no error from the providers, of ${n(d.forwarded)} forwarded`),
+  document.getElementById("day").replaceChildren(
+    figure(n(d.total_tokens), "tokens", budget, b.day_used, b.day_tokens),
+    figure(n(d.requests), d.requests === 1 ? "request" : "requests",
+      `${n(d.forwarded)} forwarded, ${n(Math.max(d.requests - d.forwarded, 0))} not forwarded`),
   );
+  const line = [];
+  const refused = [];
+  if (d.refused_budget) refused.push(stoppedText(d.refused_budget));
+  refused.push(...refusedParts(d));
+  if (d.refused_request) refused.push(`${n(d.refused_request)} refused as not supported`);
+  if (refused.length) line.push(`Not forwarded: ${refused.join(", ")}.`);
+  line.push(d.upstream_errors ? `Answered with an error by the providers: ${n(d.upstream_errors)} of the ${n(d.forwarded)} ` +
+    "forwarded requests." : `No error from the providers, of the ${n(d.forwarded)} forwarded requests.`);
+  document.getElementById("day-more").textContent = line.join(" ");
 }
 
 function renderTable(sessions, limit) {
@@ -252,7 +328,7 @@ function renderTable(sessions, limit) {
   for (const s of sessions) {
     const tr = el("tr");
     tr.append(
-      rowHead(idDisclosure(s.id), el("div", sourceText(s), "muted")), el("td", n(s.total_tokens), "num"),
+      rowHead(idDisclosure(s.id, "rows"), el("div", sourceText(s), "muted")), el("td", n(s.total_tokens), "num"),
       el("td", n(s.input_tokens), "num"), el("td", n(s.output_tokens), "num"),
       el("td", n(s.cache_read_tokens), "num"), el("td", n(s.cache_write_tokens), "num"),
       pieces("td", budgetParts(s, limit), ", "), pieces("td", requestsParts(s), ", "), pieces("td", errorParts(s), ", "),
@@ -281,7 +357,7 @@ function renderCards(sessions, limit) {
     brief.appendChild(item);
 
     const li = el("li");
-    li.append(idDisclosure(s.id), el("p", sourceText(s), "muted"));
+    li.append(idDisclosure(s.id, "cards"), el("p", sourceText(s), "muted"));
     li.appendChild(figures([["Tokens", n(s.total_tokens)], ["Input", n(s.input_tokens)], ["Output", n(s.output_tokens)],
       ["Cache read", n(s.cache_read_tokens)], ["Cache write", n(s.cache_write_tokens)],
       ["Requests", requestsParts(s).join(", ")], ["Session budget", budgetParts(s, limit).join(", ")],
@@ -313,7 +389,8 @@ function modelsText(s) {
   return names.length ? names.map((m) => `${m}\u00a0×${s.models[m]}`).join(", ") : "not reported";
 }
 
-function ttftText(s) { return s.ttft_n ? `${ms(Math.round(s.ttft_ms_sum / s.ttft_n))} / ${ms(s.ttft_max)}` : "not reported"; }
+// The first token times of a session, in milliseconds as the column says.
+function ttftText(s) { return s.ttft_n ? `${n(Math.round(s.ttft_ms_sum / s.ttft_n))} / ${n(s.ttft_max)}` : "not reported"; }
 
 // What rejected a tool call, by the source of Claude Code's tool_decision
 // event (its monitoring page, "Tool decision event").
@@ -341,24 +418,16 @@ function toolLines(s) {
   return ul;
 }
 
-// The sessions whose list of tools is open: the page is drawn again at each
-// reading, and an open list stays open.
-const openTools = new Set();
-
 function toolsCell(s) {
   const td = el("td");
   if (!(s.tools_by_name || []).length) { td.textContent = "none"; return td; }
-  const d = el("details");
-  d.open = openTools.has(s.id);
-  d.addEventListener("toggle", () => { if (d.open) openTools.add(s.id); else openTools.delete(s.id); });
   const head = [`${count(s.tools, "run", "runs")}, ${ms(s.tool_ms)}`];
   if (s.denied) head.push(`${n(s.denied)} stopped`);
-  d.append(pieces("summary", head, ", "), toolLines(s));
-  td.appendChild(d);
+  td.appendChild(disclosure(`tools:${s.id}`, pieces("summary", head, ", "), toolLines(s)));
   return td;
 }
 
-function telAttention(t) {
+function telAttention(t, b) {
   const items = [];
   const fixes = {
     refused_protobuf: ["arrived as protobuf and was not read", "Set OTEL_EXPORTER_OTLP_LOGS_PROTOCOL=http/json in " +
@@ -380,14 +449,13 @@ function telAttention(t) {
   }
   if (t.day.prompts_stopped) {
     items.push(item("error", `The day's stop threshold stopped ${count(t.day.prompts_stopped, "prompt", "prompts")} of ` +
-      "Claude Code today.", "It starts again at midnight UTC; to go on now, raise or clear AGENT_KIT_DAY_STOP_TOKENS " +
-      "or AGENT_KIT_DAY_STOP_COST_USD in kit.env and run agent-kit-start."));
+      "Claude Code today.", `It starts again at ${when(b.day_resets_at)}; to go on now, ` +
+      "raise or clear AGENT_KIT_DAY_STOP_TOKENS or AGENT_KIT_DAY_STOP_COST_USD in kit.env and run agent-kit-start."));
   }
-  const hourAgo = Date.now() / 1000 - 3600;
-  for (const c of t.stopped_calls || []) {
-    if (c.at < hourAgo) continue;
-    items.push(item("warning", `the rule ${c.rule} stopped a call of the tool ${c.tool} at ${when(c.at)}.`,
-      "Claude was told the reason; if the call was right, change the rule or make the change yourself.", c.at, { id: c.session }));
+  for (const g of recentGroups(t.stopped_calls || [], (c) => `${c.session}\n${c.rule}\n${c.tool}`)) {
+    items.push(item("warning", `the rule ${g.c.rule} stopped ${callsText(g)}.`,
+      "Claude was told the reason; if the call was right, change the rule or make the change yourself.", g.c.at,
+      { id: g.c.session }));
   }
   return items;
 }
@@ -400,22 +468,23 @@ function thresholdText(warn, stop, show) {
   return list.length ? `Thresholds for the prompts: ${list.join(", ")}` : "No threshold of the day is set.";
 }
 
-function renderTelDay(t) {
+function renderTelDay(t, b) {
   const d = t.day;
   const th = t.thresholds;
+  document.getElementById("tel-today-h").textContent = `Today, ${dayRange(b)}`;
+  document.getElementById("tel-day").replaceChildren(
+    figure(n(d.total_tokens), "tokens", thresholdText(th.warn_tokens, th.stop_tokens, (x) => `${n(x)} tokens`),
+      d.total_tokens, th.stop_tokens),
+    figure(cost(d.cost_micros), "estimated at list price",
+      thresholdText(th.warn_cost_micros, th.stop_cost_micros, (x) => `${cost(x)} estimated`), d.cost_micros, th.stop_cost_micros),
+  );
   const prompts = [count(d.requests, "model request", "model requests")];
   if (d.api_errors) prompts.push(count(d.api_errors, "API error", "API errors"));
   if (d.prompts_stopped) prompts.push(`${count(d.prompts_stopped, "prompt", "prompts")} stopped`);
   if (d.warned) prompts.push(`${count(d.warned, "warning", "warnings")} given`);
-  document.getElementById("tel-day").replaceChildren(
-    stat(n(d.total_tokens), "tokens", thresholdText(th.warn_tokens, th.stop_tokens, (x) => `${n(x)} tokens`),
-      d.total_tokens, th.stop_tokens),
-    stat(cost(d.cost_micros), "estimated at list price",
-      thresholdText(th.warn_cost_micros, th.stop_cost_micros, (x) => `${cost(x)} estimated`), d.cost_micros, th.stop_cost_micros),
-    stat(n(d.prompts), d.prompts === 1 ? "prompt" : "prompts", prompts.join(", ")),
-    stat(n(d.tools), d.tools === 1 ? "tool run" : "tool runs",
-      d.denied ? `${count(d.denied, "tool call", "tool calls")} stopped by the rules` : "no tool call stopped by the rules"),
-  );
+  document.getElementById("tel-day-more").textContent = `${count(d.prompts, "prompt", "prompts")}: ${prompts.join(", ")}. ` +
+    `${count(d.tools, "tool run", "tool runs")}; ` +
+    (d.denied ? `${count(d.denied, "tool call", "tool calls")} stopped by the rules.` : "no tool call stopped by the rules.");
 }
 
 function renderTelProjects(sessions) {
@@ -450,17 +519,18 @@ function renderTelSessions(sessions) {
   cards.replaceChildren();
   for (const s of sessions) {
     const tr = el("tr");
-    tr.append(rowHead(idDisclosure(s.id), el("div", project(s), "muted id")), el("td", modelsText(s)),
+    tr.append(rowHead(idDisclosure(s.id, "tel-rows"), el("div", project(s), "muted id")), el("td", modelsText(s)),
       el("td", n(s.requests), "num"), el("td", n(s.total_tokens), "num"), el("td", cost(s.cost_micros), "num"),
-      el("td", ms(s.api_ms), "num"), el("td", ttftText(s), "num"), toolsCell(s), el("td", when(s.last)));
+      el("td", n(s.api_ms), "num"), el("td", ttftText(s), "num"), toolsCell(s), el("td", when(s.last)));
     rows.appendChild(tr);
 
     const li = el("li");
-    li.append(idDisclosure(s.id), el("p", project(s), "muted id"));
+    li.append(idDisclosure(s.id, "tel-cards"), el("p", project(s), "muted id"));
     const tools = el("dd");
     if ((s.tools_by_name || []).length) tools.appendChild(toolLines(s)); else tools.textContent = "none";
     li.appendChild(figures([["Requests", n(s.requests)], ["Tokens", n(s.total_tokens)], ["Est. cost", cost(s.cost_micros)],
-      ["API time", ms(s.api_ms)], ["First token, avg / max", ttftText(s)], ["Models", modelsText(s)], ["Tools", tools],
+      ["API time (ms)", n(s.api_ms)], ["First token avg (ms)", s.ttft_n ? n(Math.round(s.ttft_ms_sum / s.ttft_n)) : "not reported"],
+      ["First token max (ms)", s.ttft_n ? n(s.ttft_max) : "not reported"], ["Models", modelsText(s)], ["Tools", tools],
       ["Last event", when(s.last)]]));
     cards.appendChild(li);
   }
@@ -469,10 +539,14 @@ function renderTelSessions(sessions) {
 // A list of records: the newest first, and at most RECORDS of them.
 function newest(list) { return list.slice().sort((a, b) => b.at - a.at || (b.seq || 0) - (a.seq || 0)); }
 
+// /api/summary returns at most the KEPT newest records of a list, so the
+// number of records it returned is not how many calls were stopped (the
+// counts of the day say that).
 function moreText(id, shown, all) {
   const p = document.getElementById(id);
   p.hidden = all <= shown;
-  p.textContent = `The ${n(shown)} newest of ${n(all)} are listed; /api/summary has them all.`;
+  p.textContent = `The ${n(shown)} newest of the ${n(all)} records that /api/summary returns are listed. It returns ` +
+    `the ${n(KEPT)} newest at most; older stopped calls are not in it.`;
 }
 
 function renderTelStopped(all) {
@@ -513,13 +587,13 @@ function renderTelRules(t) {
 }
 
 // Returns true when the track has something to show.
-function renderTelemetry(t) {
+function renderTelemetry(t, b) {
   const sessions = t.sessions.slice().sort((a, b) => b.cost_micros - a.cost_micros || b.total_tokens - a.total_tokens
     || b.last - a.last);
   const any = sessions.length > 0 || t.stopped_calls.length > 0;
   document.getElementById("tel").hidden = !any;
   if (!any) return false;
-  renderTelDay(t);
+  renderTelDay(t, b);
   renderTelProjects(sessions);
   renderTelSessions(sessions);
   renderTelStopped(t.stopped_calls);
@@ -596,17 +670,17 @@ function mcpAttention(m) {
       s.unread.at));
     }
   }
-  const hourAgo = Date.now() / 1000 - 3600;
   const unread = new Set(m.servers.filter((s) => s.unread && !s.allow_unpinned).map((s) => s.name));
-  for (const c of m.stopped_calls || []) {
-    // A change and a list that could not be read have an item of their own.
-    if (c.at < hourAgo || c.kind === "changed" || (c.kind === "not_pinned" && unread.has(c.server))) continue;
+  // A change and a list that could not be read have an item of their own.
+  const stops = (m.stopped_calls || []).filter((c) => c.kind !== "changed" && !(c.kind === "not_pinned" && unread.has(c.server)));
+  for (const g of recentGroups(stops, (c) => `${c.server}\n${c.tool}\n${c.kind}`)) {
+    const c = g.c;
     const next = c.kind === "not_allowed"
       ? `If the call was needed, add the tool to the allow-list: agent-kit-mcp set ${c.server} --allow-more ` +
         `${shellWord(c.tool)}, then agent-kit-start.`
       : "Reconnect the server in the agent so that it lists its tools again; or let tools that are not pinned run: " +
         `agent-kit-mcp set ${c.server} --allow-unpinned, then agent-kit-start.`;
-    items.push(item("warning", `The kit stopped a call of ${c.tool} on the MCP server ${c.server} at ${when(c.at)}: ` +
+    items.push(item("warning", `The kit stopped ${callsText(g)} on the MCP server ${c.server}: ` +
       `${STOP_WORDS[c.kind] || c.kind}.`, next, c.at));
   }
   return items;
@@ -652,14 +726,14 @@ function renderMcpTools(m) {
     const tr = el("tr");
     tr.append(rowHead(el("span", t.server, "id")), el("td", t.tool, "id"), el("td", n(t.n), "num"),
       el("td", n(t.stopped), "num"), el("td", stopReasons(t)), el("td", n(t.errors), "num"),
-      el("td", ms(t.ms), "num"), el("td", ms(t.max), "num"), el("td", when(t.last)));
+      el("td", n(t.ms), "num"), el("td", n(t.max), "num"), el("td", when(t.last)));
     rows.appendChild(tr);
     const li = el("li");
     const head = el("p");
     head.append(el("span", t.tool, "id"), el("span", ` · ${t.server}`, "muted"));
     const pairs = [["Calls", n(t.n)], ["Stopped", n(t.stopped)]];
     if (t.stopped) pairs.push(["Why stopped", stopReasons(t)]);
-    pairs.push(["Errors", n(t.errors)], ["Total time", ms(t.ms)], ["Longest", ms(t.max)], ["Last call", when(t.last)]);
+    pairs.push(["Errors", n(t.errors)], ["Total time (ms)", n(t.ms)], ["Longest (ms)", n(t.max)], ["Last call", when(t.last)]);
     li.append(head, figures(pairs));
     cards.appendChild(li);
   }
@@ -690,10 +764,12 @@ function renderMcpStopped(all) {
 }
 
 // Returns true when a server is registered.
-function renderMcp(m) {
+function renderMcp(m, b) {
   const any = !!m && m.servers.length > 0;
   document.getElementById("mcp").hidden = !any;
   if (!any) return false;
+  document.getElementById("mcp-servers-h").textContent = `Servers, with the counts of today, ${dayRange(b)}`;
+  document.getElementById("mcp-tools-h").textContent = `Tool calls of today, ${dayRange(b)}, by server, most calls first`;
   renderMcpServers(m);
   renderMcpTools(m);
   renderMcpStopped(m.stopped_calls || []);
@@ -702,19 +778,22 @@ function renderMcp(m) {
 
 // Returns the number of items that need attention.
 function render(summary) {
+  const focused = focusedKey();
+  disclosures = new Map();
   const sessions = summary.sessions.slice().sort((a, b) => b.total_tokens - a.total_tokens || b.last - a.last);
   const limit = summary.budgets.session_tokens;
   const t = summary.telemetry;
   const m = summary.mcp;
-  const items = sortAttention(attention(summary, sessions).concat(t ? telAttention(t) : [], m ? mcpAttention(m) : []));
+  const b = summary.budgets;
+  const items = sortAttention(attention(summary, sessions).concat(t ? telAttention(t, b) : [], m ? mcpAttention(m) : []));
   renderAttention(items);
   renderDay(summary);
   renderTable(sessions, limit);
   renderCards(sessions, limit);
   const none = sessions.length === 0;
   const proxyUsed = !none || summary.day.requests > 0;
-  const telUsed = t ? renderTelemetry(t) : false;
-  const mcpUsed = renderMcp(m);
+  const telUsed = t ? renderTelemetry(t, b) : false;
+  const mcpUsed = renderMcp(m, b);
   document.getElementById("empty").hidden = proxyUsed || telUsed || mcpUsed;
   ["sessions", "brief", "details"].forEach((id) => { document.getElementById(id).hidden = none; });
   ["proxy-h", "today"].forEach((id) => { document.getElementById(id).hidden = !proxyUsed; });
@@ -736,6 +815,7 @@ function render(summary) {
       "the results. The kit keeps no token, argument or result.");
   }
   document.getElementById("note").textContent = notes.join(" ");
+  restoreFocus(focused);
   return items.length;
 }
 
