@@ -179,7 +179,7 @@ for name, path, h, kind in refusals:
           f"the refusal of {name} does not repeat the credential")
 s = summary()
 g = row(s["sessions"], "gemini-without-session")
-check(g is not None and g["refused_no_key"] == 1 and g["refused_sign_in"] == 3 and g["refused_other_credential"] == 8
+check(g is not None and g["refused_no_key"] == 1 and g["refused_sign_in"] == 3 and g["refused_other_credential"] == 12
       and g["forwarded"] == 2, "summary: the refusals count by what the requests carried", json.dumps(g))
 
 # --- the provider's errors pass with their status and count as errors
