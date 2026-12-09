@@ -104,7 +104,7 @@ done
 if [ "$cf" -ne 0 ] && [ "$each" -eq 0 ] && [ "$(grep -c '^keys.txt:' "$CF/out" || true)" -eq 11 ] && ! grep -q "$R" "$CF/out"; then
   echo "ok - check_files names each line with a key's or token's form once, without the value, and passes prefixes alone"
 else
-  cat "$CF/out"; rm -rf "$CF"; echo "not ok - check_files names each line with a key's or token's form once, without the value, and passes prefixes alone"; exit 1
+  sed "s/$R/<made value>/g" "$CF/out"; rm -rf "$CF"; echo "not ok - check_files names each line with a key's or token's form once, without the value, and passes prefixes alone"; exit 1
 fi
 rm -rf "$CF"
 
