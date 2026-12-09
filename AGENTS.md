@@ -190,12 +190,16 @@ sent with what reached the mock upstream, and looks for it in the logs,
 the dashboard and the error messages), so values made at run time are
 enough: `test/run.sh` makes the kit's tokens for each run and passes them
 in the environment, a test stops without them, and each test makes the
-providers' keys from random values. Only where the proxy decides by a
-prefix (`sk-ant-oat`, `sk-`, `eyJ` and the like, in
-`proxy/providers/*.rb`) does a test write the prefix, followed by the
-random value. A document that shows where a key goes describes it, as in
-`<your Gemini API key>`. `sh test/run.sh` fails when a tracked file holds
-a value in the form of a provider's key or token (`test/check_files.py`).
+providers' keys from random values. A test writes a prefix only where
+`classify` in `proxy/providers/*.rb` decides the kind of a credential by
+it (`sk-ant-`, `sk-ant-oat`, `sk-`, `eyJ` and the like), or where a case
+is about one documented form of key (`sk-ant-usr-`, which the proxy must
+accept like any `sk-ant-` key), and the random value follows it; it never
+writes the body of a key. A document that shows where a key goes
+describes it, as in `<your Gemini API key>`. `sh test/run.sh` fails when a
+tracked file holds a value in the form of a provider's key or token, or
+in the form that the tests make, a prefix followed by random hex
+(`test/check_files.py`).
 
 The checks need a POSIX shell, `git` and `python3`. Checks that start the
 proxy also need Docker with the Compose plugin; they never call a real

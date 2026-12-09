@@ -45,8 +45,8 @@ HOOK_TOKEN = env_token("AGENT_KIT_HOOK_TOKEN")
 
 # Credentials of the tests, made for this run from random values. The proxy
 # does not check the form of a Gemini API key or of a bearer token, so they
-# have no prefix; only the OpenAI key carries the prefix by which the proxy
-# refuses it (classify in proxy/providers/gemini.rb). None of the values,
+# have no prefix; only the key of another provider carries sk-, the prefix
+# by which the proxy refuses it (classify in proxy/providers/gemini.rb). None of the values,
 # and none of their random parts, may reach the summary or the log.
 PARTS = []
 
@@ -60,7 +60,7 @@ def made(prefix=""):
 GEMINI_KEY = made()
 SECOND_KEY = made()
 BEARER = made()
-OPENAI_KEY = made("sk-proj-")
+OPENAI_KEY = made("sk-")
 BASIC = made()
 SECRETS = [GEMINI_KEY, SECOND_KEY, BEARER, OPENAI_KEY, BASIC, HOOK_TOKEN, CONTROL_TOKEN] + PARTS
 PROMPT_MARKER = "PROMPT-MARKER-b81e"

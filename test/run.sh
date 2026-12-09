@@ -32,27 +32,37 @@ else
 fi
 rm -rf "$CF"
 # The check finds values in the forms of the providers' keys and tokens,
-# names the file and the line without the value, and passes a prefix that a
-# document names. The values are put together here when the run starts, so
-# that no file of the repository holds one.
+# and in the forms that the tests make (a prefix followed by random hex),
+# names each line once without the value, and passes lines that name
+# prefixes only. The values are put together here when the run starts, so
+# that no file of the repository holds one. Lines 1 to 11 hold a value;
+# lines 12 and 13 hold prefixes only.
 CF=$(mktemp -d "${TMPDIR:-/tmp}/agent-kit-check-files.XXXXXX")
 R=$(od -An -N8 -tx1 /dev/urandom | tr -d ' \n')
 {
   printf 'a = "%s%s%s"\n' AIza "$R" "$R"
   printf 'b = "%s%s"\n' sk-ant-api03- "$R"
-  printf 'c = "%s%s"\n' sk-proj- "$R"
-  printf 'd = "%s%s.%s%s.%s"\n' eyJ "$R" eyJ "$R" "$R"
-  printf 'e = "%s%s%s"\n' ghp_ "$R" "$R"
-  printf 'f = "%s%s"\n' AKIA "$(printf %s "$R" | tr a-f A-F)"
+  printf 'c = "%s%s"\n' sk-ant-oat "$R"
+  printf 'd = "%s%s"\n' sk-ant- "$R"
+  printf 'e = "%s%s"\n' sk-proj- "$R"
+  printf 'f = "%s%s"\n' sk- "$R"
+  printf 'g = "%s%s.%s%s.%s"\n' eyJ "$R" eyJ "$R" "$R"
+  printf 'h = "%s%s.%s.%s"\n' eyJ "$R" "$R" "$R"
+  printf 'i = "%s%s%s"\n' ghp_ "$R" "$R"
+  printf 'j = "%s%s"\n' AKIA "$(printf %s "$R" | tr a-f A-F)"
   printf -- '-----BEGIN %s KEY-----\n' 'RSA PRIVATE'
-  printf 'A sign-in token starts with `%s`, a key with `%s`.\n' sk-ant-oat sk-ant-api
+  printf 'A sign-in token starts with `%s`, a key with `%s`, an Admin API key with %s (see below).\n' sk-ant-oat sk-ant-api sk-ant-admin01-
+  printf 'An OpenAI key starts with `%s`, a project key with %s...\n' sk- sk-proj-
 } > "$CF/keys.txt"
 ( cd "$CF" && git init -q && git add keys.txt && python3 -I "$ROOT/test/check_files.py" ) > "$CF/out" 2>&1 && cf=0 || cf=$?
-found=$(grep -c '^keys.txt:[0-9]*: holds a value in the form of' "$CF/out" || true)
-if [ "$cf" -ne 0 ] && [ "$found" -eq 7 ] && ! grep -q "$R" "$CF/out" && ! grep -q '^keys.txt:8:' "$CF/out"; then
-  echo "ok - check_files finds the forms of keys and tokens, without printing them, and passes a prefix alone"
+each=0
+for n in 1 2 3 4 5 6 7 8 9 10 11; do
+  [ "$(grep -c "^keys.txt:$n: holds a value in the form of" "$CF/out" || true)" -eq 1 ] || each=1
+done
+if [ "$cf" -ne 0 ] && [ "$each" -eq 0 ] && [ "$(grep -c '^keys.txt:' "$CF/out" || true)" -eq 11 ] && ! grep -q "$R" "$CF/out"; then
+  echo "ok - check_files names each line with a key's or token's form once, without the value, and passes prefixes alone"
 else
-  cat "$CF/out"; rm -rf "$CF"; echo "not ok - check_files finds the forms of keys and tokens, without printing them, and passes a prefix alone"; exit 1
+  cat "$CF/out"; rm -rf "$CF"; echo "not ok - check_files names each line with a key's or token's form once, without the value, and passes prefixes alone"; exit 1
 fi
 rm -rf "$CF"
 

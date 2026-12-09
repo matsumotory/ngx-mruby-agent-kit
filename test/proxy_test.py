@@ -27,10 +27,12 @@ if len(CONTROL_TOKEN) < 16:
 # A token that differs from the control token in its last character.
 WRONG_TOKEN = CONTROL_TOKEN[:-1] + ("1" if CONTROL_TOKEN[-1] == "0" else "0")
 
-# Credentials of the tests, made for this run from random values. Only the
-# prefix by which the proxy tells the kind of a credential is written here
-# (classify in proxy/providers/*.rb). None of the values, and none of their
-# random parts, may appear in the proxy's log.
+# Credentials of the tests, made for this run from random values. A value
+# carries a prefix only where classify in proxy/providers/*.rb decides its
+# kind by that prefix, or where a case is about that form of key: sk-ant-usr-,
+# the form of the keys that the Console issues now, which the proxy must
+# accept as it accepts any sk-ant- key. None of the values, and none of
+# their random parts, may appear in the proxy's log.
 PARTS = []
 
 
@@ -40,19 +42,19 @@ def made(prefix=""):
     return prefix + part
 
 
-ANTHROPIC_KEY = made("sk-ant-api")
-# The form of the keys that the Console issues now.
+ANTHROPIC_KEY = made("sk-ant-")
 ANTHROPIC_USR_KEY = made("sk-ant-usr-")
-OTHER_ANTHROPIC_KEY = made("sk-ant-api")
-OPENAI_KEY = made("sk-proj-")
+# A second credential, which differs from ANTHROPIC_KEY.
+OTHER_CREDENTIAL = made()
+OPENAI_KEY = made("sk-")
 OAUTH_TOKEN = made("sk-ant-oat")
 SESSION_KEY = made("sk-ant-sid")
 SESSION_TOKEN = made("sk-ant-si-")
 ADMIN_KEY = made("sk-ant-admin")
-# Three dot-separated parts, the first two starting with eyJ: the form of a
+# Three dot-separated parts, the first starting with eyJ: the form of a
 # ChatGPT sign-in token that the proxy recognizes.
-CHATGPT_JWT = f"{made('eyJ')}.{made('eyJ')}.{made()}"
-SECRETS = [ANTHROPIC_KEY, ANTHROPIC_USR_KEY, OTHER_ANTHROPIC_KEY, OPENAI_KEY, OAUTH_TOKEN, SESSION_KEY,
+CHATGPT_JWT = f"{made('eyJ')}.{made()}.{made()}"
+SECRETS = [ANTHROPIC_KEY, ANTHROPIC_USR_KEY, OTHER_CREDENTIAL, OPENAI_KEY, OAUTH_TOKEN, SESSION_KEY,
            SESSION_TOKEN, ADMIN_KEY, CHATGPT_JWT, CONTROL_TOKEN] + PARTS
 
 # A word of the prompt and the text of the mock's answers, which must never
@@ -199,7 +201,7 @@ refusals = [
     ("an API key with the OAuth capability", "/v1/messages",
      {"x-api-key": ANTHROPIC_KEY, "anthropic-beta": "oauth-2025-04-20"}, "oauth"),
     ("two different credentials", "/v1/messages",
-     {"x-api-key": ANTHROPIC_KEY, "authorization": f"Bearer {OTHER_ANTHROPIC_KEY}"}, "other"),
+     {"x-api-key": ANTHROPIC_KEY, "authorization": f"Bearer {OTHER_CREDENTIAL}"}, "other"),
     ("an OpenAI key on the Messages API", "/v1/messages", {"x-api-key": OPENAI_KEY}, "other"),
     ("no credential, Responses API", "/v1/responses", {"content-type": "application/json"}, "none"),
     ("ChatGPT sign-in token", "/v1/responses",
@@ -241,12 +243,13 @@ for path, key in [("/v1/messages", ANTHROPIC_KEY), ("/v1/responses", OPENAI_KEY)
     check(status == 400 and "x-mock-provider" not in hs, f"Authorization sent twice on {path} is refused", str(status))
 
 # --- the other forms of an Anthropic API key pass
-for key, where in [(ANTHROPIC_USR_KEY, "x-api-key"), (ANTHROPIC_USR_KEY, "authorization"), (ANTHROPIC_KEY, "x-api-key")]:
+for form, key, where in [("sk-ant-usr-", ANTHROPIC_USR_KEY, "x-api-key"), ("sk-ant-usr-", ANTHROPIC_USR_KEY, "authorization"),
+                         ("sk-ant-", ANTHROPIC_KEY, "x-api-key")]:
     h = {"x-api-key": key} if where == "x-api-key" else {"authorization": f"Bearer {key}"}
     status, hs, _ = request(PROXY, "POST", "/v1/messages", h, MESSAGES_BODY)
     got = hs.get("x-mock-x-api-key") if where == "x-api-key" else hs.get("x-mock-authorization")
     want = key if where == "x-api-key" else f"Bearer {key}"
-    check(status == 200 and got == want, f"an Anthropic key {key[:11]}... in {where} is forwarded unchanged", str(status))
+    check(status == 200 and got == want, f"an Anthropic key {form}... in {where} is forwarded unchanged", str(status))
 status, hs, _ = request(PROXY, "POST", "/v1/messages", {"authorization": f"Bearer {ANTHROPIC_KEY}"}, MESSAGES_BODY)
 check(status == 200 and hs.get("x-mock-authorization") == f"Bearer {ANTHROPIC_KEY}" and hs.get("x-mock-x-api-key") == "-",
       "an Anthropic key in Authorization: Bearer only is forwarded unchanged", str(status))
