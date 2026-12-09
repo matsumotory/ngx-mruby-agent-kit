@@ -70,17 +70,48 @@ function upstreamAdvice(s) {
   return "The agent shows the provider's message.";
 }
 
-function keyVariable(provider) {
-  return provider === "openai" ? "OPENAI_API_KEY and start Codex with --profile agent-kit" : "ANTHROPIC_API_KEY";
+// The requests that the proxy refused for their credential, by what they
+// carried: the user does something different about each.
+const CREDENTIAL_REFUSALS = [
+  ["refused_sign_in", "a subscription sign-in"],
+  ["refused_no_key", "no API key"],
+  ["refused_other_credential", "a credential that is not an API key"],
+];
+
+function refusedText(x, carried) { return `${count(x, "request", "requests")} refused for carrying ${carried}`; }
+function stoppedText(x) { return `${count(x, "request", "requests")} stopped by a budget`; }
+
+// The credential refusals of a session or of the day, one piece per reason.
+function refusedParts(s) {
+  return CREDENTIAL_REFUSALS.filter(([f]) => s[f]).map(([f, carried]) => part(refusedText(s[f], carried), true));
 }
 
-function refusedText(x) { return `${count(x, "request", "requests")} refused because no API key was set`; }
-function stoppedText(x) { return `${count(x, "request", "requests")} stopped by a budget`; }
+// What happened and what to do next, for each reason of a refusal, by the
+// provider of the session's path.
+const REFUSAL_ADVICE = {
+  anthropic: {
+    refused_sign_in: "The proxy never relays a sign-in. To send this agent's requests through the proxy, set " +
+      "ANTHROPIC_API_KEY (billed per token), approve the key when Claude Code asks (or turn on \"Use custom API key\" " +
+      "in /config), then start a new session. To use the subscription instead, run /ngx-mruby-agent-kit:undo.",
+    refused_no_key: "Set ANTHROPIC_API_KEY (billed per token), then start a new session.",
+    refused_other_credential: "The proxy forwards only an Anthropic API key, not an Admin API key, another " +
+      "provider's key or two different keys. Put an API key from the Claude Console in ANTHROPIC_API_KEY, then " +
+      "start a new session.",
+  },
+  openai: {
+    refused_sign_in: "The proxy never relays a sign-in. Set OPENAI_API_KEY (billed per token) and start Codex with " +
+      "--profile agent-kit, whose provider sends that key; a provider with requires_openai_auth = true sends the " +
+      "sign-in instead.",
+    refused_no_key: "Set OPENAI_API_KEY (billed per token) and start Codex with --profile agent-kit.",
+    refused_other_credential: "The proxy forwards only an OpenAI API key, not an Admin API key or another " +
+      "provider's key. Put an OpenAI API key in OPENAI_API_KEY and start Codex with --profile agent-kit.",
+  },
+};
 
 function requestsParts(s) {
   const list = [part(`${n(s.requests)}: ${n(s.forwarded)} forwarded`)];
   if (s.refused_budget) list.push(part(stoppedText(s.refused_budget), true));
-  if (s.refused_credential) list.push(part(refusedText(s.refused_credential), true));
+  list.push(...refusedParts(s));
   if (s.refused_request) list.push(part(`${n(s.refused_request)} refused as not supported`));
   return list;
 }
@@ -113,9 +144,10 @@ function attention(summary, sessions) {
     if (s.upstream_errors) {
       items.push([s, `got errors from ${s.provider}: ${statusWords(s)}, the last at ${when(s.error_at)}. ${upstreamAdvice(s)}`]);
     }
-    if (s.refused_credential) {
-      items.push([s, `had ${refusedText(s.refused_credential)}: the request carried no ${s.provider} key, or a subscription ` +
-        `sign-in, which the proxy never relays. Set ${keyVariable(s.provider)}, then start a new session.`]);
+    for (const [f, carried] of CREDENTIAL_REFUSALS) {
+      if (!s[f]) continue;
+      const advice = (REFUSAL_ADVICE[s.provider] || REFUSAL_ADVICE.anthropic)[f];
+      items.push([s, `had ${refusedText(s[f], carried)}. ${advice}`]);
     }
   }
   return items;
@@ -140,7 +172,7 @@ function renderDay(summary) {
   const p = document.getElementById("day");
   p.replaceChildren(`${n(d.total_tokens)} tokens in ${n(d.requests)} requests: ${n(d.forwarded)} forwarded`);
   if (d.refused_budget) p.append(", ", el("span", stoppedText(d.refused_budget), "alert"));
-  if (d.refused_credential) p.append(", ", el("span", refusedText(d.refused_credential), "alert"));
+  for (const r of refusedParts(d)) p.append(", ", el("span", r.text, "alert"));
   p.append("; ");
   if (d.upstream_errors) p.append("the providers answered ", el("span", count(d.upstream_errors, "request", "requests"), "alert"), " with an error. ");
   else p.append("no error from the providers. ");
@@ -180,7 +212,7 @@ function renderCards(sessions, limit) {
     const line = [part(`${n(s.total_tokens)} tokens`)];
     if (limit) line.push(...(s.stopped_by === "session" ? [part(`budget: stopped ${when(s.stopped_at)}`, true)]
       : [part(`budget ${n(Math.max(limit - s.budget_used, 0))} left`)]));
-    if (s.refused_credential) line.push(part(refusedText(s.refused_credential), true));
+    line.push(...refusedParts(s));
     if (s.upstream_errors) line.push(part(`errors ${statusList(s)}`, true));
     const item = el("li");
     const head = el("p");

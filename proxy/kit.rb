@@ -24,9 +24,15 @@ module Kit
   SESSION_ID = /\A[A-Za-z0-9._:-]{1,128}\z/
   TOKEN_FIELDS = %w[input_tokens output_tokens cache_read_tokens cache_write_tokens].freeze
   # What became of a request. Every request of the API paths counts once in
-  # requests and once in one of these.
-  OUTCOMES = %w[forwarded refused_credential refused_budget refused_request].freeze
-  REFUSALS = { 400 => 'refused_request', 401 => 'refused_credential', 429 => 'refused_budget' }.freeze
+  # requests and once in one of these. A request refused for its credential
+  # (401) counts by the kind that the provider's classify gave: a sign-in,
+  # no credential, or a credential that is not an API key of the provider;
+  # the user does something different about each.
+  OUTCOMES = %w[forwarded refused_sign_in refused_no_key refused_other_credential refused_budget
+                refused_request].freeze
+  REFUSALS = { 400 => 'refused_request', 429 => 'refused_budget' }.freeze
+  CREDENTIAL_REFUSALS = { 'oauth' => 'refused_sign_in', 'none' => 'refused_no_key',
+                          'other' => 'refused_other_credential' }.freeze
 
   module_function
 
@@ -112,6 +118,7 @@ module Kit
 
     kind = provider.classify(h)
     v.kit_credential = kind.to_s
+    r.store[:credential] = kind.to_s
     return reject(r, provider, 400, 'the WebSocket transport is not supported by this proxy') unless header(h, 'Upgrade').empty?
     return reject(r, provider, 401, provider.refusal(kind, h)) unless kind == :api_key
 
@@ -223,7 +230,13 @@ module Kit
       end
     end
 
-    outcome = store[:forwarded] ? 'forwarded' : (REFUSALS[status] || 'refused_request')
+    outcome = if store[:forwarded]
+                'forwarded'
+              elsif status == 401
+                CREDENTIAL_REFUSALS[store[:credential].to_s] || 'refused_other_credential'
+              else
+                REFUSALS[status] || 'refused_request'
+              end
     upstream_error = store[:forwarded] && status >= 400
     now = Time.now.to_i
     sessions = Nginx::SharedDict[SESSIONS]

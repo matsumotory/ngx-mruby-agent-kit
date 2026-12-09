@@ -1,8 +1,25 @@
 # ngx-mruby-agent-kit
 
 **Early prototype.** Interfaces, file layout and settings will change, and
-nothing here is released yet. The tests run against mock providers; the
-kit has not yet been run against the providers' real APIs.
+nothing here is released yet. The tests run against mock providers. Against
+the providers' real APIs, the API key track has been checked as follows:
+
+- Codex CLI 0.174.0 with an OpenAI API key, started with
+  `codex --profile agent-kit` (the profile that
+  `agent-kit-connect codex apply --yes` writes): its responses reach it
+  unchanged, and the proxy records its `session-id`, the model and the
+  tokens.
+- Claude Code 2.1.221 with an Anthropic API key, run from the Claude Agent
+  SDK 0.2.190 for Python: its responses reach it unchanged, the proxy
+  records its `x-claude-code-session-id`, and the input, output and
+  prompt-cache write tokens that the proxy reads from the stream equal the
+  usage that the SDK reports.
+- A plain streamed call of the Messages API reaches the caller unchanged
+  and is recorded.
+- A request with a mark of a subscription sign-in (an `oauth-` value in
+  `anthropic-beta`, a key that starts with `sk-ant-oat`, or a
+  `chatgpt-account-id` header) is refused with 401 and is not sent to the
+  provider.
 
 ngx-mruby-agent-kit runs [ngx_mruby](https://github.com/matsumotory/ngx_mruby)
 (nginx with Ruby handlers) on your own machine, next to your coding agent,
@@ -124,17 +141,20 @@ that is a symbolic link stays a link.
   shows them.
 - `http://127.0.0.1:18420/` is a dashboard. It lists first what needs
   attention, with what to do next: a session stopped by its budget and
-  when, the status of a provider's error and when, requests refused for
-  want of an API key. Then today's totals against the day budget, and the
-  sessions of the last 7 days, most tokens first, each with its total and
-  its tokens by kind, what is left of its budget, the statuses of its
-  provider errors and its requests (forwarded, stopped by a budget,
-  refused because no API key was set). A session is shown by the first 8
+  when, the status of a provider's error and when, and requests refused
+  for their credential, apart by what they carried: a subscription
+  sign-in, no API key, or a credential that is not an API key of the
+  provider. Then today's totals against the day budget, and the sessions
+  of the last 7 days, most tokens first, each with its total and its
+  tokens by kind, what is left of its budget, the statuses of its provider
+  errors and its requests (forwarded, stopped by a budget, refused for
+  each of those credentials). A session is shown by the first 8
   characters of its id, which open to the full id. On a narrow screen, one
   summary line per session follows "Needs attention". When the proxy does
   not answer, the page says so, names the commands that check and start
-  it, and keeps trying. `GET /api/summary` gives the same as JSON, and
-  `bin/agent-kit-status` prints it.
+  it, and keeps trying. `GET /api/summary` gives the same as JSON, where
+  the credential refusals are `refused_sign_in`, `refused_no_key` and
+  `refused_other_credential`, and `bin/agent-kit-status` prints it.
 
 ### How an API key is told apart from a sign-in
 
