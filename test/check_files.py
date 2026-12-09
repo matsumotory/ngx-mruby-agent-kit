@@ -7,6 +7,11 @@
   that are not UTF-8 text are searched as bytes.
 - No Python bytecode (__pycache__/, .pyc) is tracked: it holds the absolute
   path of the checkout where it was written.
+- No tracked file holds a value in the form of a provider's key or token
+  (AGENTS.md, "Build and test"): the tests make their credentials when they
+  run. A prefix alone, as the documents and the proxy's code name it
+  (sk-ant-oat, sk-), is not a value. A finding names the file and the line,
+  never the value.
 
 Run from the root of the checkout: python3 -I test/check_files.py
 """
@@ -27,6 +32,25 @@ errors = []
 link = re.compile(r"\]\(([^)\s]+)\)")
 home = re.compile(r"/(Users|home)/[A-Za-z0-9._-]+/")
 home_bytes = re.compile(rb"/(Users|home)/[A-Za-z0-9._-]+/")
+# The forms of the providers' keys and tokens, and the forms that the tests
+# make at run time (a prefix followed by random hex, with or without a dash
+# between them). Each needs a body of 8 or more letters, digits or
+# underscores after its prefix, so a prefix that a document names
+# (sk-ant-oat, sk-ant-admin01-) does not match.
+credentials = [
+    ("a Google API key", rb"AIza[0-9A-Za-z_-]{20,}"),
+    ("an Anthropic key or token", rb"(?<![A-Za-z0-9])sk-ant-(?:[a-z]+[0-9]*-?)?[A-Za-z0-9_]{8,}"),
+    ("an OpenAI key", rb"(?<![A-Za-z0-9])sk-(?:(?:proj|svcacct|admin)-)?[A-Za-z0-9_]{8,}"),
+    ("an OpenAI key", rb"[A-Za-z0-9_-]{4,}T3BlbkFJ"),
+    ("a Google OAuth token", rb"ya29\.[A-Za-z0-9_-]{8,}"),
+    ("a JWT", rb"eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\."),
+    ("a GitHub token", rb"gh[pousr]_[A-Za-z0-9]{20,}"),
+    ("a GitHub token", rb"github_pat_[A-Za-z0-9_]{20,}"),
+    ("an AWS access key", rb"AKIA[0-9A-Z]{16}"),
+    ("a Slack token", rb"xox[abpr]-[0-9A-Za-z-]{8,}"),
+    ("a private key", rb"-----BEGIN [A-Z ]*PRIVATE KEY-----"),
+]
+credentials = [(name, re.compile(form)) for name, form in credentials]
 
 for p in tracked:
     if "__pycache__/" in p or p.endswith((".pyc", ".pyo")):
@@ -35,6 +59,10 @@ for p in tracked:
         raw = open(p, "rb").read()
     except (IsADirectoryError, FileNotFoundError):
         continue
+    for name, form in credentials:
+        for m in form.finditer(raw):
+            line = raw.count(b"\n", 0, m.start()) + 1
+            errors.append(f"{p}:{line}: holds a value in the form of {name}")
     try:
         text = raw.decode("utf-8")
     except UnicodeDecodeError:

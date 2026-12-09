@@ -16,6 +16,47 @@ set -eu
 cd "$(dirname "$0")/.."
 ROOT=$(pwd -P)
 
+# Prints how many lines of the file $2 hold one of the values listed in the
+# file $1, one per line, of any length. Empty lines of $1 are left out,
+# since they would match every line.
+leaked_lines() {
+  grep -v '^$' "$1" > "$1.search" || true
+  if [ -s "$1.search" ]; then grep -c -F -f "$1.search" "$2" || true; else echo 0; fi
+}
+
+# The run's values: test/run.sh and each test write every value that they
+# make (tokens, keys, their random parts) into the file that
+# AGENT_KIT_TEST_VALUES names, and the run passes only when its output,
+# CI's log included, holds none of them. Without that variable, the script
+# runs itself again with it, its output copied into a temporary file, and
+# searches that file at the end, printing the count of lines, never a value.
+if [ -z "${AGENT_KIT_TEST_VALUES:-}" ]; then
+  W=$(mktemp -d "${TMPDIR:-/tmp}/agent-kit-run.XXXXXX")
+  : > "$W/values"
+  { AGENT_KIT_TEST_VALUES="$W/values" sh "$ROOT/test/run.sh" "$@" && s=0 || s=$?; echo "$s" > "$W/status"; } 2>&1 | tee "$W/output"
+  status=$(cat "$W/status")
+  echo "== no value made for the run is in its output"
+  # The search finds a value of any length, at the start, in the middle and
+  # at the end of a line, and finds nothing where no value is.
+  printf '0a1b2c3d4e5f\nfedcba98765432100123\n\n' > "$W/self.values"
+  printf 'x 0a1b2c3d4e5f\nfedcba98765432100123 y\nnothing here\n' > "$W/self.output"
+  printf 'nothing here\n' > "$W/self.clean"
+  if [ "$(leaked_lines "$W/self.values" "$W/self.output")" = 2 ] && [ "$(leaked_lines "$W/self.values" "$W/self.clean")" = 0 ]; then
+    echo "ok - the search finds values of any length in the output"
+  else
+    echo "not ok - the search finds values of any length in the output"; status=1
+  fi
+  made=$(grep -c -v '^$' "$W/values" || true)
+  found=$(leaked_lines "$W/values" "$W/output")
+  if [ "$made" -gt 0 ] && [ "$found" -eq 0 ]; then
+    echo "ok - none of the $made values made for the run is in its output"
+  else
+    echo "not ok - $found line(s) of the output hold a value made for the run ($made values made)"; status=1
+  fi
+  rm -rf "$W"
+  exit "$status"
+fi
+
 echo "== tracked files"
 python3 -I test/check_files.py
 # The check itself finds Python bytecode and a home path inside a file that
@@ -30,6 +71,42 @@ if [ "$cf" -ne 0 ] && grep -q "blob.bin: contains a local home directory path" "
   echo "ok - check_files finds bytecode and a home path in a binary file"
 else
   cat "$CF/out"; rm -rf "$CF"; echo "not ok - check_files finds bytecode and a home path in a binary file"; exit 1
+fi
+rm -rf "$CF"
+# The check finds values in the forms of the providers' keys and tokens,
+# and in the forms that the tests make (a prefix followed by random hex),
+# names each line once without the value, and passes lines that name
+# prefixes only. The values are put together here when the run starts, so
+# that no file of the repository holds one. Lines 1 to 11 hold a value;
+# lines 12 and 13 hold prefixes only.
+CF=$(mktemp -d "${TMPDIR:-/tmp}/agent-kit-check-files.XXXXXX")
+R=$(od -An -N8 -tx1 /dev/urandom | tr -d ' \n')
+RU=$(printf %s "$R" | tr a-f A-F)
+printf '%s\n%s\n' "$R" "$RU" >> "$AGENT_KIT_TEST_VALUES"
+{
+  printf 'a = "%s%s%s"\n' AIza "$R" "$R"
+  printf 'b = "%s%s"\n' sk-ant-api03- "$R"
+  printf 'c = "%s%s"\n' sk-ant-oat "$R"
+  printf 'd = "%s%s"\n' sk-ant- "$R"
+  printf 'e = "%s%s"\n' sk-proj- "$R"
+  printf 'f = "%s%s"\n' sk- "$R"
+  printf 'g = "%s%s.%s%s.%s"\n' eyJ "$R" eyJ "$R" "$R"
+  printf 'h = "%s%s.%s.%s"\n' eyJ "$R" "$R" "$R"
+  printf 'i = "%s%s%s"\n' ghp_ "$R" "$R"
+  printf 'j = "%s%s"\n' AKIA "$RU"
+  printf -- '-----BEGIN %s KEY-----\n' 'RSA PRIVATE'
+  printf 'A sign-in token starts with `%s`, a key with `%s`, an Admin API key with %s (see below).\n' sk-ant-oat sk-ant-api sk-ant-admin01-
+  printf 'An OpenAI key starts with `%s`, a project key with %s...\n' sk- sk-proj-
+} > "$CF/keys.txt"
+( cd "$CF" && git init -q && git add keys.txt && python3 -I "$ROOT/test/check_files.py" ) > "$CF/out" 2>&1 && cf=0 || cf=$?
+each=0
+for n in 1 2 3 4 5 6 7 8 9 10 11; do
+  [ "$(grep -c "^keys.txt:$n: holds a value in the form of" "$CF/out" || true)" -eq 1 ] || each=1
+done
+if [ "$cf" -ne 0 ] && [ "$each" -eq 0 ] && [ "$(grep -c '^keys.txt:' "$CF/out" || true)" -eq 11 ] && ! grep -q -e "$R" -e "$RU" "$CF/out"; then
+  echo "ok - check_files names each line with a key's or token's form once, without the value, and passes prefixes alone"
+else
+  sed -e "s/$R/<made value>/g" -e "s/$RU/<made value>/g" "$CF/out"; rm -rf "$CF"; echo "not ok - check_files names each line with a key's or token's form once, without the value, and passes prefixes alone"; exit 1
 fi
 rm -rf "$CF"
 
@@ -135,11 +212,21 @@ AGENT_KIT_TEST_MOCK_OPENAI_PORT=${AGENT_KIT_TEST_MOCK_OPENAI_PORT:-18432}
 AGENT_KIT_TEST_MOCK_GEMINI_PORT=${AGENT_KIT_TEST_MOCK_GEMINI_PORT:-18434}
 AGENT_KIT_BUDGET_SESSION_TOKENS=1000
 AGENT_KIT_BUDGET_DAY_TOKENS=100000
-AGENT_KIT_CONTROL_TOKEN=test-control-token-0123456789abcdef
+# The tokens of the run: the control token, the hook token, the token that
+# the mock MCP server requires, and the key in the query of a registered
+# MCP server. Each run makes new random values; the tests read them from
+# the environment and stop without them. No credential is written in a
+# tracked file (AGENTS.md, "Build and test").
+rand() { od -An -N8 -tx1 /dev/urandom | tr -d ' \n'; }
+AGENT_KIT_CONTROL_TOKEN=$(rand)
+AGENT_KIT_HOOK_TOKEN=$(rand)
+AGENT_KIT_TEST_MCP_TOKEN=$(rand)
+AGENT_KIT_TEST_QUERY_KEY=$(rand)
+printf '%s\n' "$AGENT_KIT_CONTROL_TOKEN" "$AGENT_KIT_HOOK_TOKEN" "$AGENT_KIT_TEST_MCP_TOKEN" \
+  "$AGENT_KIT_TEST_QUERY_KEY" >> "$AGENT_KIT_TEST_VALUES"
 # The subscription track: every built-in rule in force, one MCP server
 # allowed, and thresholds of the day and of the plan usage that
 # test/companion_test.py reaches.
-AGENT_KIT_HOOK_TOKEN=test-hook-token-0123456789abcdef
 AGENT_KIT_RULES=no-push-to-main,mcp-allow-list,no-write-outside-project
 AGENT_KIT_MCP_ALLOW=docs,tracker__read_issue
 AGENT_KIT_DAY_WARN_TOKENS=5000
@@ -149,10 +236,11 @@ AGENT_KIT_PLAN_STOP_PERCENT=90
 export AGENT_KIT_PLAN_WARN_PERCENT AGENT_KIT_PLAN_STOP_PERCENT
 export AGENT_KIT_PORT AGENT_KIT_TEST_MOCK_ANTHROPIC_PORT AGENT_KIT_TEST_MOCK_OPENAI_PORT AGENT_KIT_TEST_MOCK_GEMINI_PORT \
   AGENT_KIT_BUDGET_SESSION_TOKENS AGENT_KIT_BUDGET_DAY_TOKENS AGENT_KIT_CONTROL_TOKEN \
-  AGENT_KIT_HOOK_TOKEN AGENT_KIT_RULES AGENT_KIT_MCP_ALLOW AGENT_KIT_DAY_WARN_TOKENS AGENT_KIT_DAY_STOP_COST_USD
+  AGENT_KIT_HOOK_TOKEN AGENT_KIT_TEST_MCP_TOKEN AGENT_KIT_TEST_QUERY_KEY AGENT_KIT_RULES AGENT_KIT_MCP_ALLOW AGENT_KIT_DAY_WARN_TOKENS AGENT_KIT_DAY_STOP_COST_USD
 # The kit's state directory of the MCP tests: kit.env with the port and the
 # control token for bin/agent-kit-mcp, and the directory mcp with the
-# servers of test/mcp/servers.json, which the proxy mounts.
+# servers of test/mcp/servers.json, with the key of the run in place of
+# @AGENT_KIT_TEST_QUERY_KEY@, which the proxy mounts.
 # It is a temporary directory, never the kit's real state directory:
 # test/mcp_test.py stops when it is not, and runs bin/agent-kit-mcp with
 # HOME, CLAUDE_CONFIG_DIR, CODEX_HOME and every XDG_* directory inside it.
@@ -163,7 +251,7 @@ case $STATE in
   *) echo "test/run.sh: $STATE is not a temporary directory; stopping" >&2; exit 1 ;;
 esac
 mkdir -p "$STATE/mcp"
-cp test/mcp/servers.json "$STATE/mcp/servers.json"
+sed "s/@AGENT_KIT_TEST_QUERY_KEY@/$AGENT_KIT_TEST_QUERY_KEY/g" test/mcp/servers.json > "$STATE/mcp/servers.json"
 printf 'AGENT_KIT_PORT=%s\nAGENT_KIT_CONTROL_TOKEN=%s\n' "$AGENT_KIT_PORT" "$AGENT_KIT_CONTROL_TOKEN" > "$STATE/kit.env"
 AGENT_KIT_MCP_DIR="$STATE/mcp"
 AGENT_KIT_TEST_MOCK_MCP_PORT=${AGENT_KIT_TEST_MOCK_MCP_PORT:-18433}
@@ -190,8 +278,14 @@ if [ "$status" -eq 0 ]; then
     "$COMPOSE logs --no-log-prefix proxy" "$COMPOSE" "$STATE" || status=$?
 fi
 if [ "$status" -ne 0 ]; then
-  echo "== the proxy's error log"
-  $COMPOSE logs --no-log-prefix proxy 2>&1 | grep -v '^{' | tail -40
+  echo "== the proxy's error log, with each value made for the run as <made value>"
+  $COMPOSE logs --no-log-prefix proxy 2>&1 | grep -v '^{' | tail -40 | python3 -I -c '
+import sys
+values = sorted({l.strip() for l in open(sys.argv[1]) if l.strip()}, key=len, reverse=True)
+text = sys.stdin.read()
+for v in values:
+    text = text.replace(v, "<made value>")
+sys.stdout.write(text)' "$AGENT_KIT_TEST_VALUES"
   exit "$status"
 fi
 

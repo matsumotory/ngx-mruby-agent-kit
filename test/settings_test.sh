@@ -37,9 +37,25 @@ inside "$("$CONNECT" codex plan | sed -n '1{s/ does not exist.*//;s/: apply.*//;
 inside "$("$CONNECT" codex-subscription plan | sed -n '1{s/ does not exist.*//;s/: apply.*//;p;}')" "Codex's config.toml (subscription)"
 inside "$("$CONNECT" antigravity plan | sed -n '1{s/ does not exist.*//;s/: apply.*//;p;}')" "the settings of Antigravity CLI"
 inside "$("$CONNECT" antigravity-hooks plan | sed -n '1{s/^Apply writes //;s/ (mode 600).*//;p;}')" "the hook file of Antigravity CLI"
+# The hook token of kit.env, made for this run. test/run.sh searches the
+# output of the run for it (AGENT_KIT_TEST_VALUES).
+HT=$(od -An -N8 -tx1 /dev/urandom | tr -d ' \n')
+# A value that stands for a key or token of the user's own settings, which
+# no plan may show. Made for this run, like HT.
+SV=$(od -An -N8 -tx1 /dev/urandom | tr -d ' \n')
+printf '%s\n' "$HT" "$SV" >> "${AGENT_KIT_TEST_VALUES:?test/run.sh names the file of the values of the run}"
+MADE="$HT $SV"
 fails=0
-ok() { echo "ok - $1"; }
-not_ok() { echo "not ok - $1"; fails=$((fails + 1)); }
+# The values made for this run (hex, separated by spaces). ok and not_ok
+# print each of them as <made value>, also in the details of a failure.
+MADE=${MADE:-}
+hide() {
+  h=$1
+  for v in $MADE; do h=$(printf '%s\n' "$h" | sed "s/$v/<made value>/g"); done
+  printf '%s' "$h"
+}
+ok() { echo "ok - $(hide "$1")"; }
+not_ok() { echo "not ok - $(hide "$1")"; fails=$((fails + 1)); }
 same() { if cmp -s "$1" "$2"; then ok "$3"; else not_ok "$3"; fi; }
 
 # --- Claude Code, with a settings.local.json that has its own formatting
@@ -156,7 +172,7 @@ rm -rf "$CODEX_HOME"
 
 # --- Claude Code, subscription track: ~/.claude/settings.json and the hook files
 mkdir -p "$AGENT_KIT_STATE_DIR" "$HOME/.claude"
-printf 'AGENT_KIT_PORT=18499\nAGENT_KIT_HOOK_TOKEN=test-hook-token-for-settings-0123\n' > "$AGENT_KIT_STATE_DIR/kit.env"
+printf 'AGENT_KIT_PORT=18499\nAGENT_KIT_HOOK_TOKEN=%s\n' "$HT" > "$AGENT_KIT_STATE_DIR/kit.env"
 U="$HOME/.claude/settings.json"
 D="$T/plugin-data"
 printf '{\n    "model": "opus",\n    "env": {"KEEP": "1"},\n    "permissions": {"allow": ["Bash(ls)"]}\n}' > "$U"
@@ -164,7 +180,7 @@ chmod 600 "$U"
 cp -p "$U" "$T/before-user.json"
 out=$("$CONNECT" claude-code-subscription plan --data-dir "$D")
 case $out in *'"OTEL_EXPORTER_OTLP_LOGS_PROTOCOL": "http/json"'*'"OTEL_EXPORTER_OTLP_LOGS_ENDPOINT": "http://127.0.0.1:18499/otlp/v1/logs"'*'hook.curl'*) ok "subscription plan shows the telemetry lines and the hook file";; *) not_ok "subscription plan shows the telemetry lines and the hook file";; esac
-case $out in *test-hook-token*) not_ok "subscription plan does not show the hook token";; *) ok "subscription plan does not show the hook token";; esac
+case $out in *"$HT"*) not_ok "subscription plan does not show the hook token";; *) ok "subscription plan does not show the hook token";; esac
 same "$U" "$T/before-user.json" "subscription plan changes nothing"
 [ ! -e "$D" ] && ok "subscription plan writes no hook file" || not_ok "subscription plan writes no hook file"
 if "$CONNECT" claude-code-subscription apply --data-dir "$D" >/dev/null 2>&1; then not_ok "subscription apply without --yes fails"; else ok "subscription apply without --yes fails"; fi
@@ -172,7 +188,7 @@ same "$U" "$T/before-user.json" "subscription apply without --yes changes nothin
 "$CONNECT" claude-code-subscription apply --yes --data-dir "$D" >/dev/null
 v=$(python3 -I -c 'import json,sys; d=json.load(open(sys.argv[1])); e=d["env"]; print(e["CLAUDE_CODE_ENABLE_TELEMETRY"], e["OTEL_LOGS_EXPORTER"], e["OTEL_EXPORTER_OTLP_LOGS_PROTOCOL"], e["OTEL_EXPORTER_OTLP_LOGS_ENDPOINT"], e["KEEP"], d["model"])' "$U" || true)
 [ "$v" = "1 otlp http/json http://127.0.0.1:18499/otlp/v1/logs 1 opus" ] && ok "subscription apply sets the telemetry variables and keeps the rest" || not_ok "subscription apply sets the telemetry variables and keeps the rest ($v)"
-grep -q 'url = "http://127.0.0.1:18499/hooks/claude-code"' "$D/hook.curl" && grep -q 'Bearer test-hook-token-for-settings-0123' "$D/hook.curl" \
+grep -q 'url = "http://127.0.0.1:18499/hooks/claude-code"' "$D/hook.curl" && grep -q "Bearer $HT" "$D/hook.curl" \
   && ok "subscription apply writes the URL and the token into hook.curl" || not_ok "subscription apply writes the URL and the token into hook.curl"
 m=$(ls -l "$D/hook.curl" | cut -c1-10)
 [ "$m" = "-rw-------" ] && ok "hook.curl is readable by its owner only" || not_ok "hook.curl is readable by its owner only ($m)"
@@ -226,7 +242,7 @@ if "$CONNECT" claude-code-subscription apply --yes --data-dir "$D" >/dev/null 2>
 [ ! -e "$HOME/.claude" ] && ok "the refused subscription apply writes no settings" || not_ok "the refused subscription apply writes no settings"
 
 # CLAUDE_CONFIG_DIR moves the user's settings, as it moves Claude Code's.
-printf 'AGENT_KIT_HOOK_TOKEN=test-hook-token-for-settings-0123\n' > "$AGENT_KIT_STATE_DIR/kit.env"
+printf 'AGENT_KIT_HOOK_TOKEN=%s\n' "$HT" > "$AGENT_KIT_STATE_DIR/kit.env"
 CLAUDE_CONFIG_DIR="$T/config" "$CONNECT" claude-code-subscription apply --yes --data-dir "$D" >/dev/null
 [ -f "$T/config/settings.json" ] && [ ! -e "$HOME/.claude" ] && ok "subscription apply follows CLAUDE_CONFIG_DIR" || not_ok "subscription apply follows CLAUDE_CONFIG_DIR"
 CLAUDE_CONFIG_DIR="$T/config" "$CONNECT" claude-code-subscription undo --data-dir "$D" >/dev/null
@@ -234,7 +250,7 @@ CLAUDE_CONFIG_DIR="$T/config" "$CONNECT" claude-code-subscription undo --data-di
 
 # --- Claude Code, the plan usage option: statusLine wraps the command that was there
 mkdir -p "$HOME/.claude"
-printf 'AGENT_KIT_PORT=18499\nAGENT_KIT_HOOK_TOKEN=test-hook-token-for-settings-0123\n' > "$AGENT_KIT_STATE_DIR/kit.env"
+printf 'AGENT_KIT_PORT=18499\nAGENT_KIT_HOOK_TOKEN=%s\n' "$HT" > "$AGENT_KIT_STATE_DIR/kit.env"
 printf '{\n  "statusLine": {"type": "command", "command": "echo \\"my line\\"; cat >/dev/null", "padding": 1, "refreshInterval": 5},\n  "env": {"KEEP": "1"}\n}\n' > "$U"
 cp -p "$U" "$T/before-sl.json"
 out=$("$CONNECT" claude-code-subscription plan --plan-usage --data-dir "$D")
@@ -302,14 +318,14 @@ case $out in *"/slproject/.claude/settings.json sets its own statusLine"*) ok "p
 case $out in *"workspace trust"*) ok "plan usage plan says that the folder must be trusted";; *) not_ok "plan usage plan says that the folder must be trusted";; esac
 
 # The plans show only what apply adds: no value of the user's around it.
-printf '{\n    "env": {\n        "ANTHROPIC_API_KEY": "sk-ant-api03-SECRETSECRET"\n    },\n    "statusLine": {"type": "command", "command": "TOKEN=status-SECRET ~/bin/line"}\n}\n' > "$U"
+printf '{\n    "env": {\n        "ANTHROPIC_API_KEY": "%s"\n    },\n    "statusLine": {"type": "command", "command": "TOKEN=%s ~/bin/line"}\n}\n' "$SV" "$SV" > "$U"
 out=$("$CONNECT" claude-code-subscription plan --plan-usage --data-dir "$D")
-case $out in *SECRET*) not_ok "the subscription plan shows no value of the user's settings ($out)";; *) ok "the subscription plan shows no value of the user's settings";; esac
+case $out in *"$SV"*) not_ok "the subscription plan shows no value of the user's settings ($out)";; *) ok "the subscription plan shows no value of the user's settings";; esac
 case $out in *"its layout changes"*) ok "the subscription plan says that the file is written back indented by two spaces";; *) not_ok "the subscription plan says that the file is written back indented by two spaces";; esac
 mkdir -p "$T/secretproject/.claude"
-printf '{"env": {"ANTHROPIC_AUTH_TOKEN": "local-SECRET"}}' > "$T/secretproject/.claude/settings.local.json"
+printf '{"env": {"ANTHROPIC_AUTH_TOKEN": "%s"}}' "$SV" > "$T/secretproject/.claude/settings.local.json"
 out=$("$CONNECT" claude-code plan --project "$T/secretproject")
-case $out in *SECRET*) not_ok "the API key track's plan shows no value of the user's settings ($out)";; *'"ANTHROPIC_BASE_URL": "http://127.0.0.1:18499"'*) ok "the API key track's plan shows no value of the user's settings";; *) not_ok "the API key track's plan shows its line ($out)";; esac
+case $out in *"$SV"*) not_ok "the API key track's plan shows no value of the user's settings ($out)";; *'"ANTHROPIC_BASE_URL": "http://127.0.0.1:18499"'*) ok "the API key track's plan shows no value of the user's settings";; *) not_ok "the API key track's plan shows its line ($out)";; esac
 
 # A status line that is not a command is refused.
 printf '{"statusLine": "text"}\n' > "$U"
@@ -323,7 +339,7 @@ printf 'model = "gpt-x"\n\n[projects."/work"]\ntrust_level = "trusted"' > "$CODE
 cp -p "$CODEX_HOME/config.toml" "$T/before-cx.toml"
 out=$("$CONNECT" codex-subscription plan)
 case $out in *'[otel]'*'exporter = { otlp-http = { endpoint = "http://127.0.0.1:18499/otlp/v1/logs", protocol = "json" } }'*'/hooks/codex'*) ok "codex subscription plan shows the [otel] table and the hook file";; *) not_ok "codex subscription plan shows the [otel] table and the hook file ($out)";; esac
-case $out in *test-hook-token*) not_ok "codex subscription plan does not show the hook token";; *) ok "codex subscription plan does not show the hook token";; esac
+case $out in *"$HT"*) not_ok "codex subscription plan does not show the hook token";; *) ok "codex subscription plan does not show the hook token";; esac
 same "$CODEX_HOME/config.toml" "$T/before-cx.toml" "codex subscription plan changes nothing"
 if "$CONNECT" codex-subscription apply >/dev/null 2>&1; then not_ok "codex subscription apply without --yes fails"; else ok "codex subscription apply without --yes fails"; fi
 "$CONNECT" codex-subscription apply --yes >/dev/null
@@ -361,14 +377,14 @@ same "$CODEX_HOME/config.toml" "$T/edited-insert.toml" "the refused codex subscr
 same "$CODEX_HOME/config.toml" "$T/before-insert.toml" "codex subscription undo --force restores the copy"
 
 # The plans show only the lines that apply adds, not the lines around them.
-printf '[mcp_servers.docs]\nurl = "https://mcp.example.test"\nhttp_headers = { "Authorization" = "Bearer mcp-SECRET-TOKEN" }\n' > "$CODEX_HOME/config.toml"
+printf '[mcp_servers.docs]\nurl = "https://mcp.example.test"\nhttp_headers = { "Authorization" = "Bearer %s" }\n' "$SV" > "$CODEX_HOME/config.toml"
 out=$("$CONNECT" codex-subscription plan)
-case $out in *SECRET*) not_ok "codex subscription plan shows no line of the user's ($out)";; *'exporter = { otlp-http'*) ok "codex subscription plan shows no line of the user's";; *) not_ok "codex subscription plan shows its lines ($out)";; esac
+case $out in *"$SV"*) not_ok "codex subscription plan shows no line of the user's ($out)";; *'exporter = { otlp-http'*) ok "codex subscription plan shows no line of the user's";; *) not_ok "codex subscription plan shows its lines ($out)";; esac
 out=$("$CONNECT" codex plan)
-case $out in *SECRET*) not_ok "codex plan shows no line of the user's ($out)";; *'base_url = "http://127.0.0.1:18499/v1"'*) ok "codex plan shows no line of the user's";; *) not_ok "codex plan shows its lines ($out)";; esac
-printf 'bearer_token = "top-SECRET"\n[otel]\nenvironment = "SECRET-env"\n' > "$CODEX_HOME/config.toml"
+case $out in *"$SV"*) not_ok "codex plan shows no line of the user's ($out)";; *'base_url = "http://127.0.0.1:18499/v1"'*) ok "codex plan shows no line of the user's";; *) not_ok "codex plan shows its lines ($out)";; esac
+printf 'bearer_token = "%s"\n[otel]\nenvironment = "%s"\n' "$SV" "$SV" > "$CODEX_HOME/config.toml"
 out=$("$CONNECT" codex-subscription plan)
-case $out in *SECRET*) not_ok "codex subscription plan shows no line around the [otel] header ($out)";; *'(under the line [otel])'*) ok "codex subscription plan shows no line around the [otel] header";; *) not_ok "codex subscription plan says where it inserts ($out)";; esac
+case $out in *"$SV"*) not_ok "codex subscription plan shows no line around the [otel] header ($out)";; *'(under the line [otel])'*) ok "codex subscription plan shows no line around the [otel] header";; *) not_ok "codex subscription plan says where it inserts ($out)";; esac
 
 # An exporter that is there already, or otel in another form: apply refuses,
 # with Python's tomllib and without it (before Python 3.11, the line checks
@@ -524,15 +540,15 @@ printf '{}\n' > "$G"
 
 # --- Antigravity CLI, hooks: hook.curl in the kit's state directory
 A="$AGENT_KIT_STATE_DIR/antigravity"
-printf 'AGENT_KIT_PORT=18499\nAGENT_KIT_HOOK_TOKEN=test-hook-token-for-settings-0123\n' > "$AGENT_KIT_STATE_DIR/kit.env"
+printf 'AGENT_KIT_PORT=18499\nAGENT_KIT_HOOK_TOKEN=%s\n' "$HT" > "$AGENT_KIT_STATE_DIR/kit.env"
 out=$("$CONNECT" antigravity-hooks plan)
 case $out in *"$A/hook.curl"*'/hooks/antigravity'*'go on'*) ok "antigravity-hooks plan names the file, the URL and the default";; *) not_ok "antigravity-hooks plan names the file, the URL and the default";; esac
-case $out in *test-hook-token*) not_ok "antigravity-hooks plan does not show the hook token";; *) ok "antigravity-hooks plan does not show the hook token";; esac
+case $out in *"$HT"*) not_ok "antigravity-hooks plan does not show the hook token";; *) ok "antigravity-hooks plan does not show the hook token";; esac
 [ ! -e "$A" ] && ok "antigravity-hooks plan writes nothing" || not_ok "antigravity-hooks plan writes nothing"
 if "$CONNECT" antigravity-hooks apply >/dev/null 2>&1; then not_ok "antigravity-hooks apply without --yes fails"; else ok "antigravity-hooks apply without --yes fails"; fi
 [ ! -e "$A" ] && ok "antigravity-hooks apply without --yes writes nothing" || not_ok "antigravity-hooks apply without --yes writes nothing"
 "$CONNECT" antigravity-hooks apply --yes >/dev/null
-grep -q 'url = "http://127.0.0.1:18499/hooks/antigravity"' "$A/hook.curl" && grep -q 'Bearer test-hook-token-for-settings-0123' "$A/hook.curl" \
+grep -q 'url = "http://127.0.0.1:18499/hooks/antigravity"' "$A/hook.curl" && grep -q "Bearer $HT" "$A/hook.curl" \
   && ok "antigravity-hooks apply writes the URL and the token into hook.curl" || not_ok "antigravity-hooks apply writes the URL and the token into hook.curl"
 m=$(ls -l "$A/hook.curl" | cut -c1-10)
 [ "$m" = "-rw-------" ] && ok "Antigravity CLI's hook.curl is readable by its owner only" || not_ok "Antigravity CLI's hook.curl is readable by its owner only ($m)"

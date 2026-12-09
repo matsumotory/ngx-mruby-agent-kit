@@ -12,6 +12,7 @@ temporary HOME, with every configuration directory inside it."""
 import http.server
 import json
 import os
+import secrets
 import subprocess
 import sys
 import tempfile
@@ -19,7 +20,15 @@ import threading
 import time
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-TOKEN = "test-hook-token-noproxy-0123456789"
+# The token of the kit for this run, made at random and written into the
+# file of the run's values (AGENT_KIT_TEST_VALUES), which test/run.sh
+# searches its output for. check() prints it as <made value>.
+VALUES = os.environ.get("AGENT_KIT_TEST_VALUES", "")
+if not VALUES:
+    sys.exit("noproxy_test: AGENT_KIT_TEST_VALUES is not set; test/run.sh names the file of the run's values")
+TOKEN = secrets.token_hex(16)
+with open(VALUES, "a") as f:
+    f.write(TOKEN + "\n")
 fails = 0
 
 
@@ -29,7 +38,7 @@ def check(cond, name, detail=""):
         print(f"ok - {name}")
     else:
         fails += 1
-        print(f"not ok - {name} {detail}")
+        print(f"not ok - {name} {detail}".replace(TOKEN, "<made value>"))
 
 
 def server(seen, answer):

@@ -4,16 +4,17 @@ starts the proxy).
 
     python3 -I test/companion_test.py PROXY_PORT LOG_COMMAND
 
-The proxy runs with the settings that test/run.sh exports: the hook token
-below, every built-in rule in force, AGENT_KIT_MCP_ALLOW=docs,tracker__read_issue,
-a warning at 5000 tokens of the day and a stop at an estimated 0.5 USD,
-a warning at 70% and a stop at 90% of the plan usage, and the user rules
-of test/rules/. The events and hook inputs of Claude Code follow the
-examples and field lists of its documentation (monitoring-usage, hooks and
-statusline, read on 2026-12-09); those of Codex follow the source of
-openai/codex at commit 3130843 (codex-rs/otel/src/events/shared.rs,
-session_telemetry.rs and tool_result.rs, and the hook schemas in
-codex-rs/hooks/schema/generated/). No agent and no provider is involved.
+The proxy runs with the settings that test/run.sh exports: the control
+and hook tokens that it makes for the run, every built-in rule in force,
+AGENT_KIT_MCP_ALLOW=docs,tracker__read_issue, a warning at 5000 tokens of
+the day and a stop at an estimated 0.5 USD, a warning at 70% and a stop at
+90% of the plan usage, and the user rules of test/rules/. The events and
+hook inputs of Claude Code follow the examples and field lists of its
+documentation (monitoring-usage, hooks and statusline, read on
+2026-12-09); those of Codex follow the source of openai/codex at commit
+3130843 (codex-rs/otel/src/events/shared.rs, session_telemetry.rs and
+tool_result.rs, and the hook schemas in codex-rs/hooks/schema/generated/).
+No agent and no provider is involved.
 """
 import http.client
 import json
@@ -27,8 +28,48 @@ import time
 PROXY = int(sys.argv[1])
 LOG_COMMAND = sys.argv[2]
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-HOOK_TOKEN = "test-hook-token-0123456789abcdef"
-CONTROL_TOKEN = "test-control-token-0123456789abcdef"
+
+
+# test/run.sh names a file in AGENT_KIT_TEST_VALUES, and searches the output
+# of the run for each value that a test writes there: no value made for the
+# run may be printed, in a check's name or in its message.
+VALUES = os.environ.get("AGENT_KIT_TEST_VALUES", "")
+if not VALUES:
+    sys.exit("companion_test: AGENT_KIT_TEST_VALUES is not set; test/run.sh names the file of the run's values")
+
+
+# The values that this test knows: the tokens of test/run.sh and the values
+# that the test makes. check() prints none of them, also when it fails.
+KNOWN = []
+
+
+def record(*values):
+    KNOWN.extend(values)
+    with open(VALUES, "a") as f:
+        f.write("".join(v + "\n" for v in values))
+
+
+def hide(text):
+    """Returns text with each known value replaced by <made value>."""
+    text = str(text)
+    for value in sorted(KNOWN, key=len, reverse=True):
+        text = text.replace(value, "<made value>")
+    return text
+
+
+def env_token(name):
+    value = os.environ.get(name, "")
+    if len(value) < 16:
+        sys.exit(f"companion_test: {name} is not set; test/run.sh makes it for each run")
+    KNOWN.append(value)
+    return value
+
+
+HOOK_TOKEN = env_token("AGENT_KIT_HOOK_TOKEN")
+CONTROL_TOKEN = env_token("AGENT_KIT_CONTROL_TOKEN")
+# A token that differs from the hook token in its last character.
+WRONG_TOKEN = HOOK_TOKEN[:-1] + ("1" if HOOK_TOKEN[-1] == "0" else "0")
+record(WRONG_TOKEN)
 
 # Values that must never reach the summary or the proxy's log.
 EMAIL = "person@example.test"
@@ -42,9 +83,9 @@ failures = []
 
 def check(cond, name, detail=""):
     if cond:
-        print(f"ok - {name}")
+        print(f"ok - {hide(name)}")
     else:
-        print(f"not ok - {name} {detail}")
+        print(f"not ok - {hide(name)} {hide(detail)}")
         failures.append(name)
 
 
@@ -61,7 +102,7 @@ def request(method, path, headers=None, body=None, host=None):
     data = r.read()
     hs = {k.lower(): v for k, v in r.getheaders()}
     c.close()
-    check(not any(k.startswith("access-control-") for k in hs), f"no CORS header on {method} {path}")
+    check(not any(k.startswith("access-control-") for k in hs), f"no CORS header on {method} {path.split('?', 1)[0]}")
     return r.status, hs, data
 
 
@@ -227,7 +268,7 @@ check(tel_session(summary(), "s-tel-1")["requests"] == 2, "OTLP: refused exports
 # --- the hook endpoint: the token, Host and Origin
 st, _, _ = hook({"hook_event_name": "PreToolUse"}, token=None)
 check(st == 401, "hook: no token is refused with 401")
-st, _, _ = hook({"hook_event_name": "PreToolUse"}, token="test-hook-token-0123456789abcdeX")
+st, _, _ = hook({"hook_event_name": "PreToolUse"}, token=WRONG_TOKEN)
 check(st == 401, "hook: a wrong token is refused with 401")
 st, _, _ = hook({"hook_event_name": "PreToolUse"}, token=CONTROL_TOKEN)
 check(st == 401, "hook: the control token is not the hook token")
@@ -420,7 +461,7 @@ check(st == 200 and denied(answer), "codex hook: the rules stop a push to main o
 st, answer = codex_hook(dict(CXBASE, hook_event_name="PreToolUse", tool_name="Bash", tool_use_id="call_10",
                              tool_input={"command": "ls"}))
 check(st == 200 and answer == {}, "codex hook: a call that goes on gets {}", json.dumps(answer))
-st, _ = codex_hook(dict(CXBASE, hook_event_name="PreToolUse"), token="wrong-token-0123456789abcdef")
+st, _ = codex_hook(dict(CXBASE, hook_event_name="PreToolUse"), token=WRONG_TOKEN)
 check(st == 401, "codex hook: a wrong token is refused with 401")
 st, answer = codex_hook(dict(CXBASE, hook_event_name="UserPromptSubmit", prompt=PROMPT_MARKER))
 check(st == 200 and answer == {}, "codex hook: Codex's prompt goes on below its own day's thresholds, whatever Claude Code's day is",
@@ -535,7 +576,7 @@ def plan_post(limits, token=HOOK_TOKEN, session="s-plan"):
     return st, as_json(data)
 
 now = int(time.time())
-st, _ = plan_post({"five_hour": {"used_percentage": 50, "resets_at": now + 3600}}, token="wrong-token-0123456789abcdef")
+st, _ = plan_post({"five_hour": {"used_percentage": 50, "resets_at": now + 3600}}, token=WRONG_TOKEN)
 check(st == 401, "plan usage: a wrong token is refused with 401")
 st, answer = plan_post({"five_hour": {"used_percentage": 23.5, "resets_at": now + 3600},
                         "seven_day": {"used_percentage": 41, "resets_at": now + 5 * 86400}})

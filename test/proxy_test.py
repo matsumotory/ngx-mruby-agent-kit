@@ -5,12 +5,15 @@
 LOG_COMMAND is a shell command that prints the proxy's log (docker compose
 logs of the proxy service). The proxy runs with a session budget of 1000
 tokens, a day budget of 100000 tokens and a control token, which test/run.sh
-passes in its environment (CONTROL_TOKEN below). No real provider is called.
+makes for the run and passes in the environment (AGENT_KIT_CONTROL_TOKEN).
+No real provider is called.
 """
 import hashlib
 import http.client
 import json
+import os
 import re
+import secrets
 import socket
 import subprocess
 import sys
@@ -18,17 +21,71 @@ import time
 
 PROXY, MOCK_A, MOCK_O = (int(x) for x in sys.argv[1:4])
 LOG_COMMAND = sys.argv[4]
-CONTROL_TOKEN = "test-control-token-0123456789abcdef"
+# test/run.sh names a file in AGENT_KIT_TEST_VALUES, and searches the output
+# of the run for each value that a test writes there: no value made for the
+# run may be printed, in a check's name or in its message.
+VALUES = os.environ.get("AGENT_KIT_TEST_VALUES", "")
+if not VALUES:
+    sys.exit("proxy_test: AGENT_KIT_TEST_VALUES is not set; test/run.sh names the file of the run's values")
 
-# Credentials of the tests. They are not real keys; none of them may appear
-# in the proxy's log.
-ANTHROPIC_KEY = "sk-ant-api03-TESTKEY-not-real-1234567890"
-# The form of the keys that the Console issues now.
-ANTHROPIC_USR_KEY = "sk-ant-usr-TESTKEY-not-real-1234567890"
-OPENAI_KEY = "sk-proj-TESTKEY-not-real-1234567890"
-OAUTH_TOKEN = "sk-ant-oat01-TESTOAUTH-not-real-1234567890"
-CHATGPT_JWT = "eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiJ0ZXN0In0.TESTSIGNATUREnotreal"
-SECRETS = [ANTHROPIC_KEY, ANTHROPIC_USR_KEY, OPENAI_KEY, OAUTH_TOKEN, CHATGPT_JWT, CONTROL_TOKEN, "TESTKEY", "TESTOAUTH", "TESTSESSION", "TESTADMIN"]
+
+# The values that this test knows: the tokens of test/run.sh and the values
+# that the test makes. check() prints none of them, also when it fails.
+KNOWN = []
+
+
+def record(*values):
+    KNOWN.extend(values)
+    with open(VALUES, "a") as f:
+        f.write("".join(v + "\n" for v in values))
+
+
+def hide(text):
+    """Returns text with each known value replaced by <made value>."""
+    text = str(text)
+    for value in sorted(KNOWN, key=len, reverse=True):
+        text = text.replace(value, "<made value>")
+    return text
+
+
+CONTROL_TOKEN = os.environ.get("AGENT_KIT_CONTROL_TOKEN", "")
+if len(CONTROL_TOKEN) < 16:
+    sys.exit("proxy_test: AGENT_KIT_CONTROL_TOKEN is not set; test/run.sh makes it for each run")
+KNOWN.append(CONTROL_TOKEN)
+# A token that differs from the control token in its last character.
+WRONG_TOKEN = CONTROL_TOKEN[:-1] + ("1" if CONTROL_TOKEN[-1] == "0" else "0")
+record(WRONG_TOKEN)
+
+# Credentials of the tests, made for this run from random values. A value
+# carries a prefix only where classify in proxy/providers/*.rb decides its
+# kind by that prefix, or where a case is about that form of key: sk-ant-usr-,
+# the form of the keys that the Console issues now, which the proxy must
+# accept as it accepts any sk-ant- key. None of the values, and none of
+# their random parts, may appear in the proxy's log.
+PARTS = []
+
+
+def made(prefix=""):
+    part = secrets.token_hex(6)
+    PARTS.append(part)
+    record(part)
+    return prefix + part
+
+
+ANTHROPIC_KEY = made("sk-ant-")
+ANTHROPIC_USR_KEY = made("sk-ant-usr-")
+# A second credential, which differs from ANTHROPIC_KEY.
+OTHER_CREDENTIAL = made()
+OPENAI_KEY = made("sk-")
+OAUTH_TOKEN = made("sk-ant-oat")
+SESSION_KEY = made("sk-ant-sid")
+SESSION_TOKEN = made("sk-ant-si-")
+ADMIN_KEY = made("sk-ant-admin")
+# Three dot-separated parts, the first starting with eyJ: the form of a
+# ChatGPT sign-in token that the proxy recognizes.
+CHATGPT_JWT = f"{made('eyJ')}.{made()}.{made()}"
+SECRETS = [ANTHROPIC_KEY, ANTHROPIC_USR_KEY, OTHER_CREDENTIAL, OPENAI_KEY, OAUTH_TOKEN, SESSION_KEY,
+           SESSION_TOKEN, ADMIN_KEY, CHATGPT_JWT, CONTROL_TOKEN] + PARTS
 
 # A word of the prompt and the text of the mock's answers, which must never
 # reach the proxy's log.
@@ -47,9 +104,9 @@ cors_seen = []
 
 def check(cond, name, detail=""):
     if cond:
-        print(f"ok - {name}")
+        print(f"ok - {hide(name)}")
     else:
-        print(f"not ok - {name} {detail}")
+        print(f"not ok - {hide(name)} {hide(detail)}")
         failures.append(name)
 
 
@@ -168,13 +225,13 @@ refusals = [
       "x-claude-code-session-id": "s-oauth"}, "oauth"),
     ("OAuth token without the beta value", "/v1/messages", {"authorization": f"Bearer {OAUTH_TOKEN}"}, "oauth"),
     ("OAuth token in x-api-key", "/v1/messages", {"x-api-key": OAUTH_TOKEN}, "oauth"),
-    ("a claude.ai session key", "/v1/messages", {"x-api-key": "sk-ant-sid01-TESTSESSION-not-real"}, "oauth"),
-    ("a session access token", "/v1/messages", {"authorization": "Bearer sk-ant-si-TESTSESSION-not-real"}, "oauth"),
-    ("a Console Admin API key", "/v1/messages", {"x-api-key": "sk-ant-admin01-TESTADMIN-not-real"}, "other"),
+    ("a claude.ai session key", "/v1/messages", {"x-api-key": SESSION_KEY}, "oauth"),
+    ("a session access token", "/v1/messages", {"authorization": f"Bearer {SESSION_TOKEN}"}, "oauth"),
+    ("a Console Admin API key", "/v1/messages", {"x-api-key": ADMIN_KEY}, "other"),
     ("an API key with the OAuth capability", "/v1/messages",
      {"x-api-key": ANTHROPIC_KEY, "anthropic-beta": "oauth-2025-04-20"}, "oauth"),
     ("two different credentials", "/v1/messages",
-     {"x-api-key": ANTHROPIC_KEY, "authorization": "Bearer sk-ant-api03-OTHER"}, "other"),
+     {"x-api-key": ANTHROPIC_KEY, "authorization": f"Bearer {OTHER_CREDENTIAL}"}, "other"),
     ("an OpenAI key on the Messages API", "/v1/messages", {"x-api-key": OPENAI_KEY}, "other"),
     ("no credential, Responses API", "/v1/responses", {"content-type": "application/json"}, "none"),
     ("ChatGPT sign-in token", "/v1/responses",
@@ -216,12 +273,13 @@ for path, key in [("/v1/messages", ANTHROPIC_KEY), ("/v1/responses", OPENAI_KEY)
     check(status == 400 and "x-mock-provider" not in hs, f"Authorization sent twice on {path} is refused", str(status))
 
 # --- the other forms of an Anthropic API key pass
-for key, where in [(ANTHROPIC_USR_KEY, "x-api-key"), (ANTHROPIC_USR_KEY, "authorization"), (ANTHROPIC_KEY, "x-api-key")]:
+for form, key, where in [("sk-ant-usr-", ANTHROPIC_USR_KEY, "x-api-key"), ("sk-ant-usr-", ANTHROPIC_USR_KEY, "authorization"),
+                         ("sk-ant-", ANTHROPIC_KEY, "x-api-key")]:
     h = {"x-api-key": key} if where == "x-api-key" else {"authorization": f"Bearer {key}"}
     status, hs, _ = request(PROXY, "POST", "/v1/messages", h, MESSAGES_BODY)
     got = hs.get("x-mock-x-api-key") if where == "x-api-key" else hs.get("x-mock-authorization")
     want = key if where == "x-api-key" else f"Bearer {key}"
-    check(status == 200 and got == want, f"an Anthropic key {key[:11]}... in {where} is forwarded unchanged", str(status))
+    check(status == 200 and got == want, f"an Anthropic key {form}... in {where} is forwarded unchanged", str(status))
 status, hs, _ = request(PROXY, "POST", "/v1/messages", {"authorization": f"Bearer {ANTHROPIC_KEY}"}, MESSAGES_BODY)
 check(status == 200 and hs.get("x-mock-authorization") == f"Bearer {ANTHROPIC_KEY}" and hs.get("x-mock-x-api-key") == "-",
       "an Anthropic key in Authorization: Bearer only is forwarded unchanged", str(status))
@@ -303,7 +361,7 @@ for hdrs, path in [
           "x-claude-code-session-id": "sess-refused"}, "/v1/messages"),
         ({"x-api-key": OAUTH_TOKEN, "x-claude-code-session-id": "sess-refused"}, "/v1/messages"),
         ({"x-claude-code-session-id": "sess-refused"}, "/v1/messages"),
-        ({"x-api-key": "sk-ant-admin01-TESTADMIN-not-real", "x-claude-code-session-id": "sess-refused"}, "/v1/messages"),
+        ({"x-api-key": ADMIN_KEY, "x-claude-code-session-id": "sess-refused"}, "/v1/messages"),
         ({"authorization": f"Bearer {CHATGPT_JWT}", "chatgpt-account-id": "acct-test", "session-id": "sess-refused-o"},
          "/v1/responses")]:
     request(PROXY, "POST", path, hdrs, MESSAGES_BODY if "messages" in path else RESPONSES_BODY)
@@ -343,7 +401,7 @@ check(day[0] == 429 and 0 < ra <= 86400 and as_json(day[2]).get("error", {}).get
 # --- the control endpoint needs the token
 status, _, _ = request(PROXY, "POST", "/api/reset")
 check(status == 401, "reset without the control token gets 401")
-status, _, _ = request(PROXY, "POST", "/api/reset", {"authorization": "Bearer wrong-token-0123456789abcdef"})
+status, _, _ = request(PROXY, "POST", "/api/reset", {"authorization": f"Bearer {WRONG_TOKEN}"})
 check(status == 401, "reset with a wrong token gets 401")
 status, _, data = reset()
 check(status == 200 and as_json(data).get("removed", 0) > 0, "reset with the control token clears the records")
