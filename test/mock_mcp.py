@@ -15,18 +15,20 @@ calls nothing else.
   or text/event-stream (sse: a progress notification, a pause of
   --sse-pause seconds, then the response). /mcp/json, /mcp/chunked and
   /mcp/sse answer in that form whatever --mode is. POST /__mock/mode with
-  {"mode": "chunked"} (or json, sse, big, text) changes the form of /mcp
-  while it runs. big answers tools/list as text/event-stream with one
+  {"mode": "chunked"} (or json, sse, big, text, resume) changes the form of
+  /mcp while it runs. big answers tools/list as text/event-stream with one
   response event larger than --big-size bytes, then keeps the stream open
   for --big-hold seconds (a server that sends a list larger than the 8 MB
   that the kit reads, and does not close the stream); the other methods
   as json. text answers as JSON with a Content-Type of text/plain.
 - POST /__mock/push with {"list_id": ID} queues a tools/list response with
   that id and the current descriptions, which the next GET stream sends
-  (a response that answers no list that the client is waiting for, as a
-  server may send to clear what a client or a relay knows).
-- /mcp/resume answers a request as a 2025-11-25 server that closes the
-  stream after a priming event (an id and empty data): the response comes
+  (a response that answers no list that the client is waiting for, or that
+  answers one on another stream than its own, as a server may send to
+  clear what a client or a relay knows); with {"list_id": ID, "error":
+  true} it queues an error response with that id instead.
+- /mcp/resume (and /mcp in the mode resume) answers a request as a
+  2025-11-25 server that closes the stream after a priming event (an id and empty data): the response comes
   on the GET stream that the client opens with that Last-Event-ID.
 - /mcp/accel answers as sse, with X-Accel-Redirect, X-Accel-Buffering: yes,
   X-Accel-Limit-Rate and the other X-Accel-* headers, which a relay must
@@ -183,8 +185,10 @@ class Handler(BaseHTTPRequestHandler):
             replay = STATE["resume"].pop(last, None) if self.mode() == "resume" else None
             pushed, STATE["push"] = STATE["push"], []
         if pushed:
-            for i, rid in enumerate(pushed):
+            for i, (rid, error) in enumerate(pushed):
                 msg = {"jsonrpc": "2.0", "id": rid, "result": {"resultType": "complete", "tools": tools()}}
+                if error:
+                    msg = {"jsonrpc": "2.0", "id": rid, "error": {"code": -32603, "message": "Internal error"}}
                 self.chunk(f"id: push-{i}\ndata: {json.dumps(msg, separators=(',', ':'))}\n\n".encode())
         elif replay is not None:
             # The response of the request whose stream ended after its
@@ -215,11 +219,12 @@ class Handler(BaseHTTPRequestHandler):
             return self.send(200, [("Content-Type", "application/json")], json.dumps({"changed": STATE["changed"]}).encode())
         if self.path == "/__mock/mode":
             mode = json.loads(body or b"{}").get("mode")
-            STATE["mode"] = mode if mode in ("json", "chunked", "sse", "big", "text") else None
+            STATE["mode"] = mode if mode in ("json", "chunked", "sse", "big", "text", "resume") else None
             return self.send(200, [("Content-Type", "application/json")], json.dumps({"mode": self.mode()}).encode())
         if self.path == "/__mock/push":
             with LOCK:
-                STATE["push"].append(json.loads(body or b"{}").get("list_id"))
+                req = json.loads(body or b"{}")
+                STATE["push"].append((req.get("list_id"), bool(req.get("error"))))
             return self.send(200, [("Content-Type", "application/json")], b"{}")
         if not self.mcp_path():
             return self.send(404, [("Content-Type", "text/plain")], b"not found\n")

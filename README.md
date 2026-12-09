@@ -409,7 +409,8 @@ of ngx_mruby (3.0.0-beta.1) has: the SSE event filter for a
 `application/json` response with a `Content-Length`. The event filter
 also reads the `GET` streams of a server, where a 2025-11-25 server may
 send the response of a list again when the agent resumes with
-`Last-Event-ID`. For each tool it keeps the SHA-256 of its description and
+`Last-Event-ID`; such a list records changes but does not count as read
+(below). For each tool it keeps the SHA-256 of its description and
 input schema (as JSON with the keys in order), and their text when it is
 up to 16 KB. When a later list gives a tool another description or
 schema, the kit stops the calls of that tool, also when the server
@@ -438,18 +439,43 @@ pins, so the kit stops every call to that server, the tools that it
 pinned before included, with a reason that says so, until it reads a list
 of the server again (reconnect the server in the agent).
 
-Only a list that answers a `tools/list` of the agent counts as read: its
-id is one that the kit relayed and whose answer the agent still waits
-for. A server could otherwise send the old list again with another id, or
-with the id of the list that the kit could not read, on a `GET` stream:
-the agent drops such a response and keeps the list it got, while the kit
-would take it as read. A list with another id records a change of a tool
-that the kit pinned before (which stops that tool), pins no new tool and
-clears no mark. While the response of a list streams in as SSE and the
+Only a list that comes on the stream of the agent's `tools/list` with
+its id counts as read, while that request is open and no other response
+with its id came before. The agent takes the first response with an id,
+on whatever stream it comes, and drops the others, and it stops waiting
+for a list after its own timeout (60 seconds in the TypeScript SDK of
+MCP), which the kit does not know. A server could otherwise send the old
+list again, with another id or with the id of a list that the kit could
+not read or that the agent no longer waits for, on a `GET` stream, and the
+kit would take it as read while the agent keeps the list it got. A list
+on any other stream records a change of a tool that the kit pinned
+before (which stops that tool), pins no new tool and clears no mark. When
+it carries the id of a list whose request is still open, the kit marks
+the server as one whose list it could not read, because it cannot tell
+which of the two responses the agent took, and the list's own response no
+longer counts. This includes the response that a 2025-11-25 server sends
+again on a `GET` stream after the stream of the request ended: the calls
+stay stopped until the agent lists the tools again (reconnect the
+server). While the response of a list streams in as SSE and the
 kit has not read it yet, the calls to that server are stopped as well,
 because an event larger than 8 MB reaches the agent before the kit can
 tell, and the server may keep the stream open after it; the stop ends
-when the kit reads the list, which is before the agent gets it. A tool that the kit has not seen in a list since it
+when the kit reads the list, which is before the agent gets it.
+
+One case is left that the published image cannot close. An event larger
+than 8 MB on a `GET` stream runs no Ruby, and the kit learns of it only at
+the next event of that stream or at its end. If a server sends such an
+event with the id of a pending list on a `GET` stream, and then the list
+on the list's own stream, the agent takes the first and the kit reads the
+second; the calls run with descriptions that the kit did not compare
+until that `GET` stream sends another event or ends, which the server
+decides. A server that answers on a `GET` stream a list that the agent
+sent on its own `POST` stream already breaks the 2025-11-25
+specification, which sends a response there only when the agent resumes.
+Closing it needs the event filter of ngx_mruby to tell the kit that an
+event is over its limit when the event starts, not at the next event.
+
+A tool that the kit has not seen in a list since it
 started, and a tool whose name is longer than the 128 characters of the
 specification, is stopped in the same way. `--allow-unpinned` lets these
 calls run: the tools that are not pinned, and every tool of a server

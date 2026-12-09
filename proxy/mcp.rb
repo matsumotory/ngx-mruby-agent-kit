@@ -24,12 +24,21 @@
 #   body filter of the ngx_mruby image does not read it), and so does a
 #   compressed one; the server is then marked, and its calls are stopped
 #   until a list is read.
-# - A list counts as read only when it answers a tools/list that the agent
-#   sent and still waits for (its id is pending). A list with another id,
-#   which the agent drops, records the changes of the tools pinned before
-#   but pins nothing and clears no mark, so that a server cannot clear the
-#   mark of a list that the kit could not read by sending the old list
-#   again.
+# - A list counts as read only when it comes on the stream of the
+#   tools/list that it answers, while that list is pending (the kit relayed
+#   it and has not seen another answer to it). The agent takes the first
+#   response with an id, on whatever stream it comes, and drops the others;
+#   the kit cannot tell the order of two streams, nor see an event larger
+#   than it reads until the next event of that stream. So a list that comes
+#   on any other stream (a GET stream, or the stream of another request)
+#   records the changes of the tools pinned before but pins nothing and
+#   clears no mark; when it carries the id of a pending list, the server is
+#   marked as one whose list the kit could not read, and that id no longer
+#   counts on its own stream either. A server cannot clear the mark by
+#   sending the old list again. A list that a 2025-11-25 server sends again
+#   on a GET stream after the stream of the request ended (Last-Event-ID)
+#   is read in the same way, and the agent lists the tools again to let
+#   the calls run.
 # - While the response of a list streams in as SSE and the kit has not read
 #   it, the calls of that server are stopped: an event larger than the
 #   filter reads reaches the agent without running Ruby, and the stream may
@@ -76,9 +85,10 @@ module Kit
     # must give back.
     HASH_SHOWN = 16
     # How long a tools/list stays pending (pend:<server>:<id>) and in
-    # flight (fly:<server>:<id>) at most: the proxy_read_timeout of the
-    # relay, and a minute more. The log handler removes them before; the
-    # time bounds them when a worker ends while a list is open.
+    # flight (fly:<server>:<id>:<request>) at most: the proxy_read_timeout
+    # of the relay, and a minute more. Both last only while the request of
+    # the list is open: its log handler removes them, and the time bounds
+    # them when a worker ends while a list is open.
     PENDING_TTL = 3660
     # A JSON-RPC id longer than this is kept as a hash in the keys above.
     ID_KEY_MAX = 128
@@ -281,13 +291,37 @@ module Kit
       text.length <= ID_KEY_MAX ? text : 'h' + Digest::SHA256.hexdigest(text)[0, 32]
     end
 
-    # Removes the pending list and the list in flight with this id key.
-    def drop_list(name, idk)
+    # Removes the pending list with this id key.
+    def drop_pending(name, idk)
       return unless name && idk
 
-      marks = Nginx::SharedDict[MARKS]
-      marks.delete("pend:#{name}:#{idk}")
-      marks.delete("fly:#{name}:#{idk}")
+      Nginx::SharedDict[MARKS].delete("pend:#{name}:#{idk}")
+    end
+
+    # Removes the pending list of this request and its mark in flight, and
+    # no other request's: the key of the mark names the request.
+    def drop_own_list(r)
+      drop_pending(r.store[:mcp], r.store[:list_id])
+      Nginx::SharedDict[MARKS].delete(r.store[:fly]) if r.store[:fly]
+    end
+
+    # The stream of this request carries the answer to the pending list
+    # idk only when it is the stream of that list.
+    def own_list?(r, idk)
+      r.store[:list] && idk == r.store[:list_id]
+    end
+
+    # A response with the id of a pending list came on another stream than
+    # the list's. The agent takes whichever response with that id comes
+    # first, and the kit cannot tell which: the list's own stream may have
+    # sent an event larger than the kit reads before it. The server is
+    # marked, and the id no longer counts on the list's own stream. The
+    # mark in flight stays with the list's request.
+    def answered_elsewhere(name, idk)
+      mark(name, 'unread', { 'at' => Time.now.to_i,
+                             'why' => 'the response to a tools/list came on another stream than the request, so ' \
+                                      'the kit cannot tell which response the agent took' })
+      drop_pending(name, idk)
     end
 
     # Removes every pending list of a server: after an event or a body that
@@ -472,10 +506,11 @@ module Kit
         if why
           unread(r, why)
           # The agent gets this response: no later list with its id counts.
-          drop_list(name, r.store[:list_id])
+          drop_own_list(r)
         elsif sse
           r.store[:sse] = true
-          Nginx::SharedDict[MARKS].set("fly:#{name}:#{r.store[:list_id]}", Time.now.to_i, PENDING_TTL)
+          r.store[:fly] = "fly:#{name}:#{r.store[:list_id]}:#{v.request_id}"
+          Nginx::SharedDict[MARKS].set(r.store[:fly], Time.now.to_i, PENDING_TTL)
         end
       elsif r.method == 'GET' && sse && compressed
         # A GET stream may carry the response of a list again.
@@ -503,7 +538,7 @@ module Kit
       read_list(r, tools, data['id']) if tools.is_a?(Array)
     rescue StandardError => e
       unread(r, "a JSON response that the kit could not read (#{e.class})")
-      drop_list(r.store[:mcp], r.store[:list_id])
+      drop_own_list(r)
     end
 
     # The event filter of both locations: reads the response of a list in
@@ -525,11 +560,16 @@ module Kit
       if tools.is_a?(Array)
         read_list(r, tools, e.json('id'))
       elsif !e.json('error').nil?
-        # A list that ended in an error: the agent got no tools from it.
+        # A list that ended in an error: the agent got no tools from it,
+        # when this is the stream of the list.
         idk = id_key(e.json('id'))
         if Nginx::SharedDict[MARKS].get("pend:#{r.store[:mcp]}:#{idk}")
-          drop_list(r.store[:mcp], idk)
-          r.store[:list_answered] = true if idk == r.store[:list_id]
+          if own_list?(r, idk)
+            drop_own_list(r)
+            r.store[:list_answered] = true
+          else
+            answered_elsewhere(r.store[:mcp], idk)
+          end
         end
       end
     rescue StandardError => e
@@ -561,16 +601,18 @@ module Kit
     # pins is full, the server is marked as one whose list was not read,
     # which stops its calls: a change that could not be recorded must not
     # let the tool run.
-    # Only a list whose id is pending answers a tools/list of the agent: it
-    # pins new tools and clears the marks. Any other list, which the agent
-    # drops, only records changes of the tools pinned before.
+    # Only a list that comes on the stream of a pending tools/list with its
+    # id answers that list: it pins new tools and clears the marks. Any
+    # other list only records changes of the tools pinned before, and one
+    # with the id of a pending list marks the server (answered_elsewhere).
     def read_list(r, tools, id)
       name = r.store[:mcp]
       return unless name
 
       idk = id_key(id)
       marks = Nginx::SharedDict[MARKS]
-      answer = !marks.get("pend:#{name}:#{idk}").nil?
+      pending = !marks.get("pend:#{name}:#{idk}").nil?
+      answer = pending && own_list?(r, idk)
       dict = Nginx::SharedDict[PINS]
       now = Time.now.to_i
       tools.each do |t|
@@ -588,13 +630,16 @@ module Kit
           dict.set("chg:#{key}", JSON.generate(seen)) unless change && change['h'] == seen['h']
         end
       end
-      return unless answer
+      unless answer
+        answered_elsewhere(name, idk) if pending
+        return
+      end
 
       marks.set("listed:#{name}", now)
       marks.delete("unread:#{name}")
       marks.delete('full')
-      drop_list(name, idk)
-      r.store[:list_read] = true if idk == r.store[:list_id]
+      drop_own_list(r)
+      r.store[:list_read] = true
     rescue Nginx::SharedDict::FullError => e
       Nginx.errlogger Nginx::LOG_ERR, "agent kit: the MCP pins dictionary is full: #{e.message}"
       mark(name, 'unread', { 'at' => Time.now.to_i, 'why' => "the kit's memory for pinned descriptions is full",
@@ -604,8 +649,12 @@ module Kit
       rescue Nginx::SharedDict::FullError
         nil
       end
-      drop_list(name, idk) if answer
-      r.store[:list_read] = true if answer && idk == r.store[:list_id]
+      if answer
+        drop_own_list(r)
+        r.store[:list_read] = true
+      elsif pending
+        drop_pending(name, idk)
+      end
     end
 
     # JSON with the keys of every object in order, so that the same
@@ -638,18 +687,18 @@ module Kit
         oversize_seen(r)
       end
       if st[:list]
-        # The response may still come on a GET stream (2025-11-25) only
-        # when this stream ended without it and without an event that the
-        # kit could not read; in every other case the agent got it, or gets
-        # none, and no later list with its id counts as read.
+        # A stream that ended without the response: the server may still
+        # send it on a GET stream (2025-11-25), which the kit reads but does
+        # not count, so the server stays marked until the agent lists the
+        # tools again. The list is no longer pending in any case, so that
+        # no later list with its id counts, however long after the agent
+        # stopped waiting for it.
         clean = status == 200 && st[:sse] && !st[:list_read] && !st[:list_answered] && !st[:unread]
         if clean
           unread(r, 'its stream ended before the kit read a list in it: the server may send the response on ' \
                     'another stream')
         end
-        marks = Nginx::SharedDict[MARKS]
-        marks.delete("fly:#{name}:#{st[:list_id]}")
-        marks.delete("pend:#{name}:#{st[:list_id]}") unless clean
+        drop_own_list(r)
       end
       ms = (v.request_time.to_f * 1000).round
       day = Kit.today
