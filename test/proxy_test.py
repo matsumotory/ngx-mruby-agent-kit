@@ -275,8 +275,8 @@ request(PROXY, "POST", "/v1/responses",
 request(PROXY, "POST", "/v1/messages", {"x-claude-code-session-id": "sess-one"}, MESSAGES_BODY)
 s = summary()
 one, two = session_row(s, "sess-one"), session_row(s, "sess-two")
-check(one is not None and one["requests"] == 3 and one["forwarded"] == 2 and one["refused_no_key"] == 1
-      and one["refused_sign_in"] == 0 and one["refused_other_credential"] == 0
+check(one is not None and one["requests"] == 3 and one["forwarded"] == 2 and one.get("refused_no_key") == 1
+      and one.get("refused_sign_in") == 0 and one.get("refused_other_credential") == 0
       and one["refused_budget"] == 0 and one["input_tokens"] == 40 and one["total_tokens"] == 287
       and one["output_tokens"] == 7 and one["cache_read_tokens"] == 200 and one["cache_write_tokens"] == 40
       and one["model"] == "claude-test" and one["provider"] == "anthropic",
@@ -285,7 +285,7 @@ check(two is not None and two["requests"] == 1 and two["input_tokens"] == 7 and 
       and two["cache_read_tokens"] == 50 and two["cache_write_tokens"] == 0 and two["model"] == "gpt-test"
       and two["provider"] == "openai",
       "summary: the session of the Responses API", json.dumps(two))
-check(s["day"]["requests"] == 4 and s["day"]["forwarded"] == 3 and s["day"]["refused_no_key"] == 1
+check(s["day"]["requests"] == 4 and s["day"]["forwarded"] == 3 and s["day"].get("refused_no_key") == 1
       and s["day"]["input_tokens"] == 47 and s["day"]["total_tokens"] == 348,
       "summary: the day counts every request as the sessions do", json.dumps(s["day"]))
 request(PROXY, "POST", "/v1/responses", openai_headers("sess-two", **{"x-mock-status": "529"}), RESPONSES_BODY)
@@ -309,14 +309,14 @@ for hdrs, path in [
     request(PROXY, "POST", path, hdrs, MESSAGES_BODY if "messages" in path else RESPONSES_BODY)
 s = summary()
 refused, refused_o = session_row(s, "sess-refused"), session_row(s, "sess-refused-o")
-check(refused is not None and refused["requests"] == 4 and refused["refused_sign_in"] == 2
-      and refused["refused_no_key"] == 1 and refused["refused_other_credential"] == 1 and refused["forwarded"] == 0
+check(refused is not None and refused["requests"] == 4 and refused.get("refused_sign_in") == 2
+      and refused.get("refused_no_key") == 1 and refused.get("refused_other_credential") == 1 and refused["forwarded"] == 0
       and "refused_credential" not in refused,
       "summary: a session's credential refusals count by sign-in, no key and another credential", json.dumps(refused))
-check(refused_o is not None and refused_o["refused_sign_in"] == 1 and refused_o["refused_no_key"] == 0,
+check(refused_o is not None and refused_o.get("refused_sign_in") == 1 and refused_o.get("refused_no_key") == 0,
       "summary: a ChatGPT sign-in counts as a sign-in", json.dumps(refused_o))
-check(s["day"]["requests"] == 5 and s["day"]["refused_sign_in"] == 3 and s["day"]["refused_no_key"] == 1
-      and s["day"]["refused_other_credential"] == 1,
+check(s["day"]["requests"] == 5 and s["day"].get("refused_sign_in") == 3 and s["day"].get("refused_no_key") == 1
+      and s["day"].get("refused_other_credential") == 1,
       "summary: the day counts the credential refusals by reason", json.dumps(s["day"]))
 
 # --- budgets: 429 with retry-after
