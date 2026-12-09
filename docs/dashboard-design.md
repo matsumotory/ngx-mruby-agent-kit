@@ -1,14 +1,18 @@
 # Design of the dashboard
 
 The dashboard (`proxy/dashboard/`) is one page on `127.0.0.1` that a
-developer opens next to a coding agent. It shows three sources on the
+developer opens next to a coding agent. It shows four sources on the
 same page:
 
 - the model requests that went through the local proxy (the API key
-  track): tokens per session, budgets, refused credentials;
+  track), from Claude Code, Codex and Antigravity CLI: tokens per session,
+  budgets, refused credentials;
 - what Claude Code itself reports to the kit (the subscription track): its
   telemetry events (`api_request`, `tool_result`, `tool_decision`) and the
   tool calls that the kit's rules stopped through its hooks;
+- what Antigravity CLI's `PreToolUse` hook reports to the kit: the tool
+  calls per session and tool, and the calls that the rules stopped. The
+  CLI documents no telemetry export, so this source has no tokens or cost;
 - the remote MCP servers behind the kit: the calls that went through it
   per server and tool, the calls that it stopped, and the state of the
   pinned tool descriptions.
@@ -22,13 +26,13 @@ grouping or marking) starts here.
 
 The reader is the developer who runs the agent. They open the page:
 
-1. to learn whether something stops or fails the agent now, and what to
-   do about it (a budget used up, a provider's error, a refused
-   credential, a prompt stopped at the day's threshold, a tool call
-   stopped by a rule, an MCP tool whose description changed, an MCP server
-   that asks for OAuth, an MCP server whose list of tools the kit could not
-   read, a full store of pinned descriptions, an MCP tool call that the
-   kit stopped);
+1. to learn whether something stops or fails the agent now, and what to do
+   about it (a budget used up, a provider's error, a refused credential, a
+   prompt stopped at the day's threshold, a tool call of Claude Code or
+   Antigravity CLI stopped by a rule, an MCP tool whose description changed,
+   an MCP server that asks for OAuth, an MCP server whose list of tools the
+   kit could not read, a full store of pinned descriptions, an MCP tool call
+   that the kit stopped);
 2. to see what today's work used: requests, tokens, and for the
    subscription track the estimated cost at list price;
 3. to compare sessions and projects: which used the most, with which
@@ -172,33 +176,35 @@ text was not at hand. Nothing here rests on them.
     reload or the proxy's answer changes, so that a screen reader does not
     speak every 5 seconds. When the proxy does not answer, the figures keep
     their color and the line says from when they are.
-11. **At most four figures on the page to see at a glance, each with what
-    it is compared to.** About four items are held at once (Luck and
-    Vogel), and the reader looks at the figures of both tracks on one page,
-    so each track shows two: the API key track its tokens against the day
-    budget and its requests against how many were forwarded; the telemetry
-    its tokens and its estimated cost against the day's thresholds for the
-    prompts. The other counts of the day (the requests that were not
-    forwarded by reason, the provider errors of the forwarded requests, the
-    prompts with their model requests, API errors and warnings, the tool
-    runs and the calls that the rules stopped) follow in one line of text
-    under the figures. A figure that has a limit has a bar from 0 to the
-    limit directly under its comparison, in the same block, so that a long
+11. **At most four figures on the page to see at a glance, each with what it
+    is compared to.** About four items are held at once (Luck and Vogel),
+    and the reader looks at the figures of both tracks on one page, so each
+    track shows two: the API key track its tokens against the day budget and
+    its requests against how many were forwarded; the telemetry its tokens
+    and its estimated cost against the day's thresholds for the prompts. The
+    other counts of the day (the requests that were not forwarded by reason,
+    the provider errors of the forwarded requests, the prompts with their
+    model requests, API errors and warnings, the tool runs and the calls
+    that the rules stopped) follow in one line of text under the figures.
+    Antigravity CLI's hook gives counts of tool calls only, with no limit or
+    threshold to compare them with, so its day is one line of text and adds
+    no figure. A figure that has a limit has a bar from 0 to the limit
+    directly under its comparison, in the same block, so that a long
     comparison next to it does not move the bar away from its figure; the
     bar repeats a value that the text gives, so it is hidden from screen
     readers (Cleveland and McGill; WCAG 1.4.11 for its edge). Each "Today"
-    heading names the span of the day, which is a day in UTC for the
-    proxy, the telemetry and the MCP servers alike, in the reader's time
-    zone; the MCP headings name the same span.
-12. **Records newest first, ten at most.** The tool calls that the rules
-    or the kit stopped are listed newest first, and the page shows the ten
-    newest (Granka, Joachims and Gay). `/api/summary` returns at most the
-    20 newest records of each list (the telemetry keeps more, the MCP
-    relay keeps a ring of 20), so the number it returned is not how many
-    calls were stopped; the counts of the day say that. When the page
-    leaves records out, a line says how many of the records that
-    `/api/summary` returned are listed, that it returns the 20 newest at
-    most, and that older stopped calls are not in it.
+    heading names the span of the day, which is a day in UTC for the proxy,
+    the telemetry, Antigravity CLI's hook and the MCP servers alike, in the
+    reader's time zone; the MCP headings name the same span.
+12. **Records newest first, ten at most.** The tool calls that the rules or
+    the kit stopped are listed newest first, and the page shows the ten
+    newest (Granka, Joachims and Gay). `/api/summary` returns at most the 20
+    newest records of each list (the telemetry and the hook of Antigravity
+    CLI keep more, the MCP relay keeps a ring of 20), so the number it
+    returned is not how many calls were stopped; the counts of the day say
+    that. When the page leaves records out, a line says how many of the
+    records that `/api/summary` returned are listed, that it returns the 20
+    newest at most, and that older stopped calls are not in it.
 13. **An empty cell says why in words.** A cell with no value says "none",
     "not reported" or "not recorded" instead of a dash, which a screen
     reader may skip and a program may read as zero. The first cell of each
@@ -293,7 +299,28 @@ In order, each section shown only when it has something to show:
    - tool calls stopped by the rules, the ten newest: when, session, tool,
      rule, reason;
    - the rules in force, with where each comes from.
-5. **MCP servers behind the kit**:
+5. **Reported by Antigravity CLI (hooks)**:
+   - today, with the span of the day: one line, the tool calls and the
+     calls that the rules stopped. It has no figure: the hook gives no
+     tokens or cost and the day has no limit or threshold for its calls to
+     be compared with, and the page keeps four figures (principle 11). Why
+     the section has no tokens is in "About the figures";
+   - sessions: the short id with the project under it, tool calls, calls
+     stopped by a rule, the tools (each with its calls and stopped calls,
+     opening from the row; "none" when the hook reported none) and the
+     last call; most tool calls first. On a narrow screen, one list of
+     names and values per session, as the other sessions;
+   - tool calls stopped by the rules, the ten newest: when, session, tool,
+     rule, and the reason that the agent got, as Claude Code's list; the
+     recent stops are in "Needs attention" as warnings;
+   - the rules in force, each with its summary. Not every rule checks both
+     agents: `mcp-allow-list` and `no-write-outside-project` read Claude
+     Code's tool names only, and a rule of the rules directory decides for
+     itself; the summary of a built-in rule names the agents it checks.
+   It has its own tables and does not share those of Claude Code: the
+   counts come from a hook, not from telemetry, and the two agents name
+   their tools differently.
+6. **MCP servers behind the kit**:
    - servers: where each relays to (the scheme and host of its URL only,
      since a path or a query may hold a key), the allowed tools, the state
      of the pins (how many, which changed, a list that could not be read,
@@ -305,7 +332,7 @@ In order, each section shown only when it has something to show:
    - tool calls stopped by the kit, the ten newest: when, server, tool,
      and the reason that the agent got, after the words "stopped" and the
      kind of stop.
-6. About the figures: what the figures are, what the kit does not keep,
+7. About the figures: what the figures are, what the kit does not keep,
    and the link to the same values as JSON.
 
 A section of a track that has no data is hidden; when no source has

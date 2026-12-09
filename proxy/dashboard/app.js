@@ -134,7 +134,7 @@ function upstreamAdvice(s) {
 const CREDENTIAL_REFUSALS = [
   ["refused_sign_in", "a subscription sign-in"],
   ["refused_no_key", "no API key"],
-  ["refused_other_credential", "a credential that is not an API key"],
+  ["refused_other_credential", "a credential that the proxy does not forward"],
 ];
 
 function refusedText(x, carried) { return `${count(x, "request", "requests")} refused for carrying ${carried}`; }
@@ -165,6 +165,16 @@ const REFUSAL_ADVICE = {
     refused_other_credential: "The proxy forwards only an OpenAI API key, not an Admin API key or another " +
       "provider's key. Put an OpenAI API key in OPENAI_API_KEY and start Codex with --profile agent-kit.",
   },
+  gemini: {
+    refused_sign_in: "The proxy never relays a sign-in or another bearer token. To send Antigravity CLI's requests " +
+      "through the proxy, set \"modelProvider\": \"gemini\" in its settings (its setup skill writes it) and " +
+      "GEMINI_API_KEY (billed per token); to use the Google sign-in instead, unset GOOGLE_GEMINI_BASE_URL.",
+    refused_no_key: "Set GEMINI_API_KEY (billed per token) in the shell that starts Antigravity CLI, with " +
+      "\"modelProvider\": \"gemini\" in its settings.",
+    refused_other_credential: "The proxy forwards only a Gemini API key in the X-Goog-Api-Key header, with no " +
+      "other credential: not a key in the URL's query, a second credential header or another provider's key. " +
+      "Antigravity CLI sends GEMINI_API_KEY in that header.",
+  },
 };
 
 function requestsParts(s) {
@@ -184,6 +194,20 @@ function budgetParts(s, limit) {
 function errorParts(s) {
   if (!s.upstream_errors) return ["none"];
   return [statusList(s), `last ${when(s.error_at)}`];
+}
+
+// What to do about a session that its budget stopped. A row without a
+// session id (<provider>-without-session) counts every request of the
+// provider that names no session: every request of Antigravity CLI to the
+// Gemini API, since that API has no session header. A new session of the
+// agent counts there too, so starting one does not help.
+function sessionBudgetAdvice(s) {
+  const raise = "raise AGENT_KIT_BUDGET_SESSION_TOKENS in kit.env and run agent-kit-start";
+  if (!/-without-session$/.test(s.id)) return `Start a new session, or ${raise}.`;
+  const who = s.provider === "gemini" ? "every request of Antigravity CLI to the Gemini API, from all its sessions"
+    : `every request to ${s.provider} that names no session`;
+  return `This row counts ${who}, so a new session counts here too and stays stopped. To go on, ${raise}, ` +
+    "or clear the counters with agent-kit-status --reset.";
 }
 
 // --- Needs attention ---
@@ -229,8 +253,7 @@ function attention(summary, sessions) {
   for (const s of sessions) {
     if (s.stopped_by === "session") {
       items.push(item("error", `was stopped by its session budget at ${when(s.stopped_at)}: ${n(s.budget_used)} tokens used of ` +
-        `${n(b.session_tokens)}; ${stoppedText(s.refused_budget)} since.`,
-      "Start a new session, or raise AGENT_KIT_BUDGET_SESSION_TOKENS in kit.env and run agent-kit-start.", s.stopped_at, s));
+        `${n(b.session_tokens)}; ${stoppedText(s.refused_budget)} since.`, sessionBudgetAdvice(s), s.stopped_at, s));
     }
     if (s.upstream_errors) {
       items.push(item(needsAction(s) ? "error" : "warning",
@@ -601,6 +624,121 @@ function renderTelemetry(t, b) {
   return true;
 }
 
+// --- What Antigravity CLI's hook reports to the kit ---
+//
+// The CLI documents no telemetry export, so this section has no tokens or
+// cost and no figure of "Today": its counts of the day are one line of text,
+// and the four figures of the page stay those of the two tracks above.
+
+function agAttention(a) {
+  return recentGroups(a.stopped_calls || [], (c) => `${c.session}\n${c.rule}\n${c.tool}`).map((g) =>
+    item("warning", `the rule ${g.c.rule} stopped ${callsText(g)} (Antigravity CLI).`,
+      "The agent was told the reason; if the call was right, change the rule or make the change yourself.", g.c.at,
+      { id: g.c.session }));
+}
+
+// The tools of a session, most calls first: one line each.
+function agToolLines(s) {
+  const ul = el("ul", undefined, "tools");
+  for (const t of (s.tools_by_name || []).slice().sort((x, y) => y.n - x.n || x.name.localeCompare(y.name))) {
+    const line = [`${t.name}: ${count(t.n, "call", "calls")}`];
+    if (t.denied) line.push(`${n(t.denied)} stopped by a rule of the kit`);
+    ul.appendChild(pieces("li", line, ", "));
+  }
+  return ul;
+}
+
+function agToolsCell(s) {
+  const td = el("td");
+  if (!(s.tools_by_name || []).length) { td.textContent = "none"; return td; }
+  td.appendChild(disclosure(`ag-tools:${s.id}`, el("summary", count(s.tools_by_name.length, "tool", "tools")), agToolLines(s)));
+  return td;
+}
+
+function renderAgDay(a, b) {
+  const d = a.day;
+  document.getElementById("ag-today-h").textContent = `Today, ${dayRange(b)}`;
+  document.getElementById("ag-day").textContent = `${count(d.calls, "tool call", "tool calls")}; ` +
+    (d.denied ? `${count(d.denied, "tool call", "tool calls")} stopped by the rules.` : "no tool call stopped by the rules.");
+}
+
+// The rules in force, each with its summary, which names the agents whose
+// calls a built-in rule checks: not every rule checks Antigravity CLI's
+// calls (mcp-allow-list and no-write-outside-project read Claude Code's
+// tool names only), and a rule of the rules directory decides for itself.
+function renderAgRules(t) {
+  const list = document.getElementById("ag-rule-list");
+  list.replaceChildren();
+  const inForce = ((t && t.rules) || []).filter((r) => r.in_force);
+  for (const r of inForce) {
+    const from = r.source === "builtin" ? "built in" : "your rules directory";
+    const li = el("li");
+    li.append(el("span", r.name, "id"), `: ${r.summary || "no summary"} (${from})`);
+    list.appendChild(li);
+  }
+  if (!inForce.length) list.appendChild(el("li", "No rule is in force; every call goes on."));
+  list.appendChild(el("li", "The summary of a built-in rule names the agents whose calls it checks. Rules only stop " +
+    "calls; the CLI's own permission settings and prompts stay in force.", "muted"));
+}
+
+function renderAgSessions(sessions) {
+  const rows = document.getElementById("ag-rows");
+  const cards = document.getElementById("ag-cards");
+  rows.replaceChildren();
+  cards.replaceChildren();
+  for (const s of sessions) {
+    const where = s.project || "project not reported";
+    const tr = el("tr");
+    tr.append(rowHead(idDisclosure(s.id, "ag-rows"), el("div", where, "muted id")), el("td", n(s.calls), "num"),
+      el("td", n(s.denied), "num"), agToolsCell(s), el("td", when(s.last)));
+    rows.appendChild(tr);
+
+    const li = el("li");
+    li.append(idDisclosure(s.id, "ag-cards"), el("p", where, "muted id"));
+    const tools = el("dd");
+    if ((s.tools_by_name || []).length) tools.appendChild(agToolLines(s)); else tools.textContent = "none";
+    li.appendChild(figures([["Tool calls", n(s.calls)], ["Stopped by a rule", n(s.denied)], ["Tools", tools],
+      ["Last call", when(s.last)]]));
+    cards.appendChild(li);
+  }
+}
+
+function renderAgStopped(all) {
+  const calls = newest(all).slice(0, RECORDS);
+  const rows = document.getElementById("ag-stopped-rows");
+  const cards = document.getElementById("ag-stopped-cards");
+  rows.replaceChildren();
+  cards.replaceChildren();
+  for (const c of calls) {
+    const tr = el("tr");
+    tr.append(rowHead(when(c.at)), el("td", shortId(c.session), "id nowrap"),
+      el("td", c.tool, "id nowrap"), el("td", c.rule, "id nowrap"), el("td", c.reason));
+    tr.firstChild.className = "nowrap";
+    rows.appendChild(tr);
+    const li = el("li");
+    const head = el("p");
+    head.append(`${when(c.at)} · `, el("span", c.rule, "id"), " stopped ", el("span", c.tool, "id"),
+      " in session ", el("span", shortId(c.session), "id"));
+    li.append(head, el("p", c.reason, "muted"));
+    cards.appendChild(li);
+  }
+  moreText("ag-stopped-more", calls.length, all.length);
+  document.getElementById("ag-stopped").hidden = all.length === 0;
+}
+
+// Returns true when Antigravity CLI's hook has reported a call.
+function renderAntigravity(a, t, b) {
+  const any = !!a && (a.sessions.length > 0 || a.stopped_calls.length > 0);
+  document.getElementById("ag").hidden = !any;
+  if (!any) return false;
+  const sessions = a.sessions.slice().sort((x, y) => y.calls - x.calls || y.last - x.last);
+  renderAgDay(a, b);
+  renderAgSessions(sessions);
+  renderAgStopped(a.stopped_calls);
+  renderAgRules(t);
+  return true;
+}
+
 // --- The remote MCP servers behind the kit ---
 
 // What a stop of the kit means, by its kind.
@@ -784,8 +922,10 @@ function render(summary) {
   const limit = summary.budgets.session_tokens;
   const t = summary.telemetry;
   const m = summary.mcp;
+  const a = summary.antigravity;
   const b = summary.budgets;
-  const items = sortAttention(attention(summary, sessions).concat(t ? telAttention(t, b) : [], m ? mcpAttention(m) : []));
+  const items = sortAttention(attention(summary, sessions).concat(t ? telAttention(t, b) : [], a ? agAttention(a) : [],
+    m ? mcpAttention(m) : []));
   renderAttention(items);
   renderDay(summary);
   renderTable(sessions, limit);
@@ -793,12 +933,15 @@ function render(summary) {
   const none = sessions.length === 0;
   const proxyUsed = !none || summary.day.requests > 0;
   const telUsed = t ? renderTelemetry(t, b) : false;
+  const agUsed = renderAntigravity(a, t, b);
   const mcpUsed = renderMcp(m, b);
-  document.getElementById("empty").hidden = proxyUsed || telUsed || mcpUsed;
+  document.getElementById("empty").hidden = proxyUsed || telUsed || agUsed || mcpUsed;
   ["sessions", "brief", "details"].forEach((id) => { document.getElementById(id).hidden = none; });
   ["proxy-h", "today"].forEach((id) => { document.getElementById(id).hidden = !proxyUsed; });
   const notes = [];
-  if (summary.truncated || (t && t.truncated)) notes.push("Only the 50 most recent sessions of each track are listed.");
+  if (summary.truncated || (t && t.truncated) || (a && a.truncated)) {
+    notes.push("Only the 50 most recent sessions of each track are listed.");
+  }
   notes.push("Tokens are input, output, cache read and cache write tokens together, as the providers reported them " +
     "in their streams. Times are in your time zone. The proxy keeps no prompt, response or credential.");
   if (telUsed) {
@@ -807,6 +950,13 @@ function render(summary) {
       "subscription is not charged per token. The first token time is Claude Code's ttft_ms. The kit keeps counts, " +
       "the project directory that the hooks report, and for a stopped call its rule and reason; it keeps no email, " +
       "account id, prompt or tool input.");
+  }
+  if (agUsed) {
+    notes.push("Under \"Reported by Antigravity CLI\", the counts come from the CLI's PreToolUse hook: each call " +
+      "that asked the kit, by tool, and the calls that a rule stopped. The CLI documents no telemetry export, so " +
+      "that section has no tokens or cost; its model requests appear under the API key track when they go through " +
+      "the proxy with a Gemini API key. The kit keeps the project directory that the hook reports and, for a " +
+      "stopped call, its rule and reason; it keeps no command, file, prompt or other tool input.");
   }
   if (mcpUsed) {
     notes.push("Under \"MCP servers behind the kit\", the kit counts the requests and the tool calls per server, tool " +

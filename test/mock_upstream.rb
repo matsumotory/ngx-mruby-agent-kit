@@ -2,15 +2,18 @@
 
 # Mock providers for the tests (CRuby 3.0 or later, standard library only).
 # Port 9001 answers like the Anthropic Messages API, port 9002 like the
-# OpenAI Responses API, with output that depends only on the request, so
+# OpenAI Responses API, port 9003 like the Gemini API (generateContent and
+# streamGenerateContent), with output that depends only on the request, so
 # that a test can compare a stream byte for byte. No real provider is
 # called. The approach follows test/soak/mock_llm.rb of ngx_mruby.
 #
-#   ruby test/mock_upstream.rb [--anthropic-port 9001] [--openai-port 9002]
+#   ruby test/mock_upstream.rb [--anthropic-port 9001] [--openai-port 9002] [--gemini-port 9003]
 #
 # Each answer tells the test what the mock received, in response headers:
-#   x-mock-provider        anthropic or openai
+#   x-mock-provider        anthropic, openai or gemini
 #   x-mock-x-api-key       the x-api-key header that arrived, or "-"
+#   x-mock-x-goog-api-key  the x-goog-api-key header that arrived, or "-"
+#   x-mock-query           the query string that arrived, or "-"
 #   x-mock-authorization   the Authorization header that arrived, or "-"
 #   x-mock-body-sha256     SHA-256 of the request body that arrived
 #   x-mock-accept-encoding the Accept-Encoding that arrived, or "-"
@@ -23,11 +26,16 @@
 #   x-mock-input N          input tokens of the usage [11]
 #   x-mock-cache-read N     tokens read from the prompt cache [0]
 #   x-mock-cache-write N    tokens written to the prompt cache [0]
+#   x-mock-thoughts N       thought tokens of the Gemini API [0]
+#   x-mock-tool-prompt N    tool-use prompt tokens of the Gemini API [0]
 #   x-mock-status CODE      answer this status with an error body
 #
 # Paths: POST /v1/messages (stream or not), POST /v1/messages/count_tokens,
 # HEAD or GET /api/hello, GET /v1/models, POST /v1/responses (stream or
-# not). Anything else: 404.
+# not); on the Gemini port, POST /v1beta/models/<model>:streamGenerateContent
+# (an SSE stream whose events have no name, each with the usage so far, the
+# last with the final usage, separated by CRLF as the Gemini API does) and
+# POST /v1beta/models/<model>:generateContent. Anything else: 404.
 
 require 'digest'
 require 'json'
@@ -39,12 +47,13 @@ module MockUpstream
   module_function
 
   def main(argv)
-    ports = { anthropic: 9001, openai: 9002 }
+    ports = { anthropic: 9001, openai: 9002, gemini: 9003 }
     until argv.empty?
       case argv.shift
       when '--anthropic-port' then ports[:anthropic] = Integer(argv.shift)
       when '--openai-port' then ports[:openai] = Integer(argv.shift)
-      else abort 'usage: mock_upstream.rb [--anthropic-port N] [--openai-port N]'
+      when '--gemini-port' then ports[:gemini] = Integer(argv.shift)
+      else abort 'usage: mock_upstream.rb [--anthropic-port N] [--openai-port N] [--gemini-port N]'
       end
     end
     threads = ports.map do |provider, port|
@@ -102,7 +111,8 @@ module MockUpstream
     elsif headers['content-length']
       body = io.read(headers['content-length'].to_i)
     end
-    { method: method, path: target.split('?', 2)[0], headers: headers, body: body }
+    path, query = target.split('?', 2)
+    { method: method, path: path, query: query, headers: headers, body: body }
   end
 
   def echo_headers(provider, request)
@@ -110,10 +120,12 @@ module MockUpstream
     {
       'x-mock-provider' => provider.to_s,
       'x-mock-x-api-key' => h['x-api-key'] || '-',
+      'x-mock-x-goog-api-key' => h['x-goog-api-key'] || '-',
+      'x-mock-query' => request[:query] || '-',
       'x-mock-authorization' => h['authorization'] || '-',
       'x-mock-body-sha256' => Digest::SHA256.hexdigest(request[:body]),
       'x-mock-accept-encoding' => h['accept-encoding'] || '-',
-      'x-mock-session-id' => h[provider == :anthropic ? 'x-claude-code-session-id' : 'session-id'] || '-',
+      'x-mock-session-id' => h[{ anthropic: 'x-claude-code-session-id', openai: 'session-id' }[provider].to_s] || '-',
       'access-control-allow-origin' => '*'
     }
   end
@@ -127,6 +139,13 @@ module MockUpstream
 
     key = [request[:method], request[:path]]
     case provider
+    when :gemini
+      m = request[:path].match(%r{\A/v1beta/models/([^/:]+):(streamGenerateContent|generateContent)\z})
+      if request[:method] == 'POST' && m
+        gemini(io, request, extra, m[1], m[2] == 'streamGenerateContent')
+      else
+        write_json(io, 404, error_body(provider, 404), extra)
+      end
     when :anthropic
       case key
       when %w[POST /v1/messages] then messages(io, request, extra)
@@ -148,7 +167,9 @@ module MockUpstream
   end
 
   def error_body(provider, status)
-    if provider == :anthropic
+    if provider == :gemini
+      { 'error' => { 'code' => status, 'message' => "mock status #{status}", 'status' => 'UNAVAILABLE' } }
+    elsif provider == :anthropic
       { 'type' => 'error', 'error' => { 'type' => 'api_error', 'message' => "mock status #{status}" } }
     else
       { 'error' => { 'message' => "mock status #{status}", 'type' => 'server_error', 'param' => nil, 'code' => nil } }
@@ -237,6 +258,40 @@ module MockUpstream
     write_stream(io, events, extra, h)
   end
 
+  # The Gemini API: the usage of every event is the usage so far; the
+  # prompt's count includes the cached tokens, and the total is the prompt,
+  # the tool-use prompt, the thoughts and the candidates together.
+  def gemini(io, request, extra, model, stream)
+    h = request[:headers]
+    n = (h['x-mock-events'] || 3).to_i
+    cached = number(h, 'x-mock-cache-read')
+    prompt = input_tokens(h) + cached
+    thoughts = number(h, 'x-mock-thoughts')
+    tool_prompt = number(h, 'x-mock-tool-prompt')
+    version = "#{model}-mock-001"
+    usage = lambda do |candidates, final|
+      u = { 'promptTokenCount' => prompt }
+      u['cachedContentTokenCount'] = cached if cached.positive?
+      u['toolUsePromptTokenCount'] = tool_prompt if tool_prompt.positive?
+      if final
+        u['candidatesTokenCount'] = candidates
+        u['thoughtsTokenCount'] = thoughts if thoughts.positive?
+      end
+      u['totalTokenCount'] = prompt + tool_prompt + (final ? candidates + thoughts : 0)
+      u
+    end
+    chunk = lambda do |text, final|
+      candidate = { 'content' => { 'parts' => [{ 'text' => text }], 'role' => 'model' }, 'index' => 0 }
+      candidate['finishReason'] = 'STOP' if final
+      { 'candidates' => [candidate], 'usageMetadata' => usage.call(n, final), 'modelVersion' => version,
+        'responseId' => 'mock-response-id' }
+    end
+    return write_json(io, 200, chunk.call(TEXT * n, true), extra) unless stream
+
+    events = Array.new(n) { |i| [nil, chunk.call(TEXT, i == n - 1)] }
+    write_stream(io, events, extra, h, "\r\n")
+  end
+
   def head(status, headers)
     reason = { 200 => 'OK', 404 => 'Not Found' }[status] || 'Status'
     "HTTP/1.1 #{status} #{reason}\r\n" + headers.map { |k, v| "#{k}: #{v}\r\n" }.join + "\r\n"
@@ -254,13 +309,13 @@ module MockUpstream
 
   # One chunk per event; a pause before each event after the first when the
   # request asks for one.
-  def write_stream(io, events, extra, h)
+  def write_stream(io, events, extra, h, eol = "\n")
     delay = h['x-mock-delay-ms'].to_i / 1000.0
     io.write(head(200, extra.merge('content-type' => 'text/event-stream', 'cache-control' => 'no-cache',
                                    'transfer-encoding' => 'chunked')))
     events.each_with_index do |(name, data), i|
       sleep delay if i.positive? && delay.positive?
-      chunk = "event: #{name}\ndata: #{JSON.generate(data)}\n\n"
+      chunk = (name ? "event: #{name}#{eol}" : '') + "data: #{JSON.generate(data)}#{eol}#{eol}"
       io.write("#{chunk.bytesize.to_s(16)}\r\n#{chunk}\r\n")
       io.flush
     end

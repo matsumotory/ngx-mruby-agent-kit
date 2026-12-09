@@ -56,8 +56,8 @@ module Kit
     end
 
     define 'no-push-to-main',
-           'Stops git push that names main or master as the branch to write' do |call|
-      next nil unless %w[Bash PowerShell].include?(call.tool)
+           'Stops git push that names main or master as the branch to write (Claude Code and Antigravity CLI)' do |call|
+      next nil unless call.shell?
 
       if Builtin.push_to?(call.command, %w[main master])
         'git push to main or master is stopped by the rule no-push-to-main of ngx-mruby-agent-kit. ' \
@@ -66,7 +66,7 @@ module Kit
     end
 
     define 'mcp-allow-list',
-           'Stops an MCP tool whose server or tool is not in AGENT_KIT_MCP_ALLOW' do |call|
+           'Stops an MCP tool whose server or tool is not in AGENT_KIT_MCP_ALLOW (Claude Code)' do |call|
       next nil unless call.mcp?
 
       allowed = setting('AGENT_KIT_MCP_ALLOW').split(',').map(&:strip).reject(&:empty?)
@@ -80,8 +80,8 @@ module Kit
     end
 
     define 'no-write-outside-project',
-           'Stops Write, Edit and NotebookEdit of a file outside the working directory and the scratchpad' do |call|
-      next nil unless %w[Write Edit MultiEdit NotebookEdit].include?(call.tool)
+           'Stops Write, Edit and NotebookEdit of a file outside the working directory and the scratchpad (Claude Code)' do |call|
+      next nil if call.antigravity? || !%w[Write Edit MultiEdit NotebookEdit].include?(call.tool)
 
       path = Builtin.normalize(call.file_path.tr('\\', '/'))
       next nil if path.nil?

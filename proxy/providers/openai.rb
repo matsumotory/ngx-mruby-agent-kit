@@ -33,7 +33,7 @@ module Kit
     # - :other for anything else: an x-api-key header (the OpenAI API does
     #   not read it, and it would carry another provider's key to OpenAI),
     #   an Authorization header that came twice.
-    def classify(headers)
+    def classify(headers, _args = nil)
       return :oauth if Kit.chatgpt_account?(headers) || Kit.oauth_beta?(headers)
       return :other unless Kit.header(headers, 'x-api-key').strip.empty?
       return :other if Kit.repeated?(headers, 'Authorization')

@@ -12,9 +12,9 @@
 <h1>ngx-mruby-agent-kit</h1>
 <p id="status"><span id="live" role="status">Reading the values…</span> <span id="time"></span></p>
 <p class="controls"><button id="reload" type="button">Stop automatic reload</button> <button id="read-now" type="button" hidden>Read now</button></p>
-<p class="muted about">Model requests through the local proxy, what Claude Code reports to the kit, and the MCP servers behind it.</p>
+<p class="muted about">Model requests through the local proxy, what Claude Code and Antigravity CLI report to the kit, and the MCP servers behind it.</p>
 
-<p id="empty" class="lead" hidden>Nothing recorded yet. To send an agent's model requests through the proxy with your own API key, run the plugin's setup skill (in Claude Code, <code>/ngx-mruby-agent-kit:setup</code>; in Codex, the skill <code>setup</code>). To see what Claude Code reports with a subscription, and to apply the kit's rules to its tool calls, run <code>/ngx-mruby-agent-kit:setup-subscription</code>. To put a remote MCP server that takes a token in a header behind the kit, run the plugin's <code>setup-mcp</code> skill. Then start a new session of the agent.</p>
+<p id="empty" class="lead" hidden>Nothing recorded yet. To send an agent's model requests through the proxy with your own API key, run the plugin's setup skill (in Claude Code, <code>/ngx-mruby-agent-kit:setup</code>; in Codex and in Antigravity CLI, the skill <code>setup</code>). To see what Claude Code reports with a subscription, and to apply the kit's rules to its tool calls, run <code>/ngx-mruby-agent-kit:setup-subscription</code>; for Antigravity CLI's tool calls, its skill <code>setup-hooks</code>. To put a remote MCP server that takes a token in a header behind the kit, run the plugin's <code>setup-mcp</code> skill. Then start a new session of the agent.</p>
 
 <section id="attention" aria-labelledby="attention-h" hidden>
 <h2 id="attention-h">Needs attention</h2>
@@ -129,6 +129,55 @@
 <section id="tel-rules" aria-labelledby="tel-rules-h">
 <h3 id="tel-rules-h">Rules for tool calls</h3>
 <ul id="tel-rule-list"></ul>
+</section>
+</section>
+
+<section id="ag" aria-labelledby="ag-h" hidden>
+<h2 id="ag-h" class="track">Reported by Antigravity CLI (hooks)</h2>
+
+<section aria-labelledby="ag-today-h">
+<h3 id="ag-today-h">Today</h3>
+<p id="ag-day" class="day-more"></p>
+</section>
+
+<section id="ag-sessions" aria-labelledby="ag-sessions-h">
+<h3 id="ag-sessions-h">Sessions of the last 7 days, most tool calls first</h3>
+<table class="wide" aria-labelledby="ag-sessions-h">
+<thead>
+<tr>
+<th scope="col">Session</th>
+<th scope="col" class="num">Tool calls</th>
+<th scope="col" class="num">Stopped by a rule</th>
+<th scope="col">Tools</th>
+<th scope="col">Last call</th>
+</tr>
+</thead>
+<tbody id="ag-rows"></tbody>
+</table>
+<ol id="ag-cards" class="narrow"></ol>
+</section>
+
+<section id="ag-stopped" aria-labelledby="ag-stopped-h">
+<h3 id="ag-stopped-h">Tool calls stopped by the rules, newest first</h3>
+<p id="ag-stopped-more" class="muted" hidden></p>
+<table class="wide" aria-labelledby="ag-stopped-h">
+<thead>
+<tr>
+<th scope="col">When</th>
+<th scope="col">Session</th>
+<th scope="col">Tool</th>
+<th scope="col">Rule</th>
+<th scope="col">Reason given to the agent</th>
+</tr>
+</thead>
+<tbody id="ag-stopped-rows"></tbody>
+</table>
+<ol id="ag-stopped-cards" class="narrow"></ol>
+</section>
+
+<section id="ag-rules" aria-labelledby="ag-rules-h">
+<h3 id="ag-rules-h">Rules in force</h3>
+<ul id="ag-rule-list"></ul>
 </section>
 </section>
 

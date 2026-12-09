@@ -5,8 +5,9 @@
 # The proxy checks start the proxy and the mock providers with Docker
 # Compose, under the project name agent-kit-test, on 127.0.0.1 ports
 # AGENT_KIT_TEST_PORT (18421), AGENT_KIT_TEST_MOCK_ANTHROPIC_PORT (18431),
-# AGENT_KIT_TEST_MOCK_OPENAI_PORT (18432) and AGENT_KIT_TEST_MOCK_MCP_PORT
-# (18433, the mock MCP server), and remove them at the end.
+# AGENT_KIT_TEST_MOCK_OPENAI_PORT (18432), AGENT_KIT_TEST_MOCK_MCP_PORT
+# (18433, the mock MCP server) and AGENT_KIT_TEST_MOCK_GEMINI_PORT (18434),
+# and remove them at the end.
 # They call no real provider. Without Docker, the run fails; set
 # AGENT_KIT_SKIP_DOCKER=1 to run the other checks only, and say so in the
 # pull request.
@@ -50,7 +51,7 @@ echo "== plugin manifests"
 python3 -I -c '
 import json
 for f in [".claude-plugin/plugin.json", ".claude-plugin/marketplace.json", ".codex-plugin/plugin.json",
-          ".agents/plugins/marketplace.json"]:
+          ".agents/plugins/marketplace.json", ".antigravity-plugin/plugin.json", "hooks.json"]:
     json.load(open(f))
     print("ok - " + f + " is JSON")
 '
@@ -59,6 +60,44 @@ if command -v claude >/dev/null 2>&1; then
   claude plugin validate .
 else
   echo "skip - claude plugin validate: the claude CLI is not installed"
+fi
+# Antigravity CLI reads the plugin from the root of the repository
+# (.antigravity-plugin/plugin.json, hooks.json, the skills of
+# antigravity/skills). Its validator warns that the repository's AGENTS.md
+# is not a rule of the plugin, which it is not meant to be, so the run is
+# not --strict; it fails on an error, and the counts must match. agy
+# writes files of its own when it runs (its .gemini directory), so it runs
+# with HOME, CLAUDE_CONFIG_DIR, CODEX_HOME and every XDG_* directory in a
+# temporary directory, without the variables of Antigravity CLI and Google
+# that could name a real configuration or key, and the run stops before agy
+# starts when any of them is outside that directory (AGENTS.md, "Build and
+# test").
+if command -v agy >/dev/null 2>&1; then
+  AGY=$(command -v agy)
+  AH=$(mktemp -d "${TMPDIR:-/tmp}/agent-kit-agy.XXXXXX")
+  if out=$(
+      export HOME="$AH/home" CLAUDE_CONFIG_DIR="$AH/home/.claude" CODEX_HOME="$AH/home/.codex" \
+        XDG_CONFIG_HOME="$AH/xdg/config" XDG_STATE_HOME="$AH/xdg/state" XDG_DATA_HOME="$AH/xdg/data" \
+        XDG_CACHE_HOME="$AH/xdg/cache"
+      mkdir -p "$HOME"
+      for v in $(env | sed -n 's/^\(XDG_[A-Z_]*\)=.*/\1/p'); do
+        case $v in (XDG_CONFIG_HOME|XDG_STATE_HOME|XDG_DATA_HOME|XDG_CACHE_HOME) ;; (*) eval "export $v=\"\$AH/xdg/$v\"" ;; esac
+      done
+      for v in $(env | grep -E '^(AGY|ANTIGRAVITY|GEMINI|GOOGLE)_[A-Z0-9_]*=' | sed 's/=.*//'); do unset "$v"; done
+      for v in HOME CLAUDE_CONFIG_DIR CODEX_HOME $(env | sed -n 's/^\(XDG_[A-Z_]*\)=.*/\1/p'); do
+        eval "d=\${$v}"
+        case $d in ("$AH"/*) ;; (*) echo "test/run.sh: $v ($d) is outside the temporary directory; stopping before agy runs"; exit 3 ;; esac
+      done
+      "$AGY" plugin validate . 2>&1); then v=0; else v=$?; fi
+  rm -rf "$AH"
+  echo "$out"
+  case $out in
+    *"skills 4 · agents 0 · rules 0 · hooks 1 · mcpServers 0"*) [ "$v" -eq 0 ] && echo "ok - agy plugin validate ." ;;
+    *) v=1 ;;
+  esac
+  [ "$v" -eq 0 ] || { echo "not ok - agy plugin validate ."; exit 1; }
+else
+  echo "skip - agy plugin validate: Antigravity CLI is not installed"
 fi
 
 if [ "${AGENT_KIT_SKIP_DOCKER:-}" = "1" ]; then
@@ -89,6 +128,7 @@ echo "== the proxy against the mock providers"
 AGENT_KIT_PORT=${AGENT_KIT_TEST_PORT:-18421}
 AGENT_KIT_TEST_MOCK_ANTHROPIC_PORT=${AGENT_KIT_TEST_MOCK_ANTHROPIC_PORT:-18431}
 AGENT_KIT_TEST_MOCK_OPENAI_PORT=${AGENT_KIT_TEST_MOCK_OPENAI_PORT:-18432}
+AGENT_KIT_TEST_MOCK_GEMINI_PORT=${AGENT_KIT_TEST_MOCK_GEMINI_PORT:-18434}
 AGENT_KIT_BUDGET_SESSION_TOKENS=1000
 AGENT_KIT_BUDGET_DAY_TOKENS=100000
 AGENT_KIT_CONTROL_TOKEN=test-control-token-0123456789abcdef
@@ -99,7 +139,7 @@ AGENT_KIT_RULES=no-push-to-main,mcp-allow-list,no-write-outside-project
 AGENT_KIT_MCP_ALLOW=docs,tracker__read_issue
 AGENT_KIT_DAY_WARN_TOKENS=5000
 AGENT_KIT_DAY_STOP_COST_USD=0.5
-export AGENT_KIT_PORT AGENT_KIT_TEST_MOCK_ANTHROPIC_PORT AGENT_KIT_TEST_MOCK_OPENAI_PORT \
+export AGENT_KIT_PORT AGENT_KIT_TEST_MOCK_ANTHROPIC_PORT AGENT_KIT_TEST_MOCK_OPENAI_PORT AGENT_KIT_TEST_MOCK_GEMINI_PORT \
   AGENT_KIT_BUDGET_SESSION_TOKENS AGENT_KIT_BUDGET_DAY_TOKENS AGENT_KIT_CONTROL_TOKEN \
   AGENT_KIT_HOOK_TOKEN AGENT_KIT_RULES AGENT_KIT_MCP_ALLOW AGENT_KIT_DAY_WARN_TOKENS AGENT_KIT_DAY_STOP_COST_USD
 # The kit's state directory of the MCP tests: kit.env with the port and the
@@ -130,6 +170,11 @@ python3 -I test/proxy_test.py "$AGENT_KIT_PORT" "$AGENT_KIT_TEST_MOCK_ANTHROPIC_
 if [ "$status" -eq 0 ]; then
   echo "== the subscription track: telemetry, hooks and rules"
   python3 -I test/companion_test.py "$AGENT_KIT_PORT" "$COMPOSE logs --no-log-prefix proxy" || status=$?
+fi
+if [ "$status" -eq 0 ]; then
+  echo "== Antigravity CLI: the Gemini API, the hook and the record of tool calls"
+  python3 -I test/antigravity_test.py "$AGENT_KIT_PORT" "$AGENT_KIT_TEST_MOCK_GEMINI_PORT" \
+    "$COMPOSE logs --no-log-prefix proxy" || status=$?
 fi
 if [ "$status" -eq 0 ]; then
   echo "== MCP servers behind the kit"

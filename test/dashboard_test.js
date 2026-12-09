@@ -370,6 +370,88 @@ const fixture = (p) => p.clock && summary(Math.floor(p.clock.now / 1000));
       "the headers of the time columns name the unit");
   }
 
+  // --- Antigravity CLI: the counts of its hook, the stops of its rules, and
+  // a row of the Gemini API without a session
+  {
+    const UUID = "5a1b2c3d-0000-4000-8000-000000000001";
+    const AG = "ec33ebf9-0cba-4100-8142-c61503f6c587";
+    const p = load({ answer: () => summary(Math.floor(p.clock.now / 1000), (s) => {
+      const now = s.generated_at;
+      const row = (id, provider, extra) => ({ id, provider, model: `${provider}-model`, requests: 3, forwarded: 3,
+        total_tokens: 1200, input_tokens: 600, output_tokens: 600, cache_read_tokens: 0, cache_write_tokens: 0,
+        budget_used: 1200, last: now, ...extra });
+      s.sessions.push(row("gemini-without-session", "gemini", { stopped_by: "session", stopped_at: now - 60, refused_budget: 4 }),
+        row(UUID, "anthropic", { stopped_by: "session", stopped_at: now - 60, refused_budget: 1 }));
+      s.telemetry.rules = [
+        { name: "no-push-to-main", summary: "Stops git push that names main or master as the branch to write " +
+          "(Claude Code and Antigravity CLI)", source: "builtin", in_force: true },
+        { name: "no-write-outside-project", summary: "Stops Write, Edit and NotebookEdit of a file outside the " +
+          "working directory and the scratchpad (Claude Code)", source: "builtin", in_force: true },
+        { name: "mcp-allow-list", summary: "Stops an MCP tool whose server or tool is not in AGENT_KIT_MCP_ALLOW " +
+          "(Claude Code)", source: "builtin", in_force: true },
+        { name: "test-off", summary: "A rule that is off", source: "user", in_force: false },
+      ];
+      s.antigravity = {
+        truncated: false, day: { date: "d", calls: 21, denied: 12 },
+        sessions: [
+          { id: AG, project: "/work/a", calls: 20, denied: 12, first: now - 4000, last: now - 100,
+            tools_by_name: [{ name: "run_command", n: 14, denied: 12 }, { name: "view_file", n: 6 }] },
+          { id: "antigravity-without-session", project: null, calls: 1, denied: 0, first: now - 200, last: now - 200,
+            tools_by_name: [] },
+        ],
+        // 12 stops of one rule and tool in one session, 6 in the last hour.
+        stopped_calls: Array.from({ length: 12 }, (_, i) => ({ at: now - 100 - i * 600, session: AG, tool: "run_command",
+          rule: "no-push-to-main", reason: `reason ${i}` })),
+      };
+      return s;
+    }) });
+    await advance(p.clock, 0);
+    const texts = p.el("attention-list").children.map((li) => li.textContent);
+    const gemini = texts.find((t) => t.includes("gemini-without-session")) || "";
+    check(gemini.startsWith("Error: ") && gemini.includes("every request of Antigravity CLI to the Gemini API, from all its sessions")
+      && gemini.includes("agent-kit-status --reset") && !gemini.includes("Start a new session"),
+    "a stopped gemini-without-session is an error that does not say to start a new session", JSON.stringify(gemini));
+    const one = texts.find((t) => t.includes(UUID.slice(0, 8))) || "";
+    check(one.startsWith("Error: ") && one.includes("Start a new session"), "a stopped session with an id is told to start a new one",
+      JSON.stringify(one));
+    const ag = texts.filter((t) => t.includes("run_command"));
+    check(ag.length === 1 && ag[0].startsWith("Warning: ") &&
+      ag[0].includes("the rule no-push-to-main stopped 6 calls of the tool run_command in the last hour") &&
+      ag[0].includes("(Antigravity CLI)"), "recent stops of Antigravity CLI are one warning with their count", JSON.stringify(ag));
+
+    check(p.el("ag-day").textContent === "21 tool calls; 12 tool calls stopped by the rules." && p.el("ag-day").children.length === 0,
+      "Antigravity CLI's day is one line of counts, not a figure", JSON.stringify(p.el("ag-day").textContent));
+    check(p.el("day").children.length + p.el("tel-day").children.length === 4, "the page keeps four figures");
+    check(p.el("ag-today-h").textContent === p.el("today-h").textContent, "Antigravity CLI's day names the same span");
+    check(p.el("note").textContent.includes("documents no telemetry export"), "the notes say why that section has no tokens");
+
+    const rules = p.el("ag-rule-list").textContent;
+    check(rules.includes("mcp-allow-list: Stops an MCP tool") && rules.includes("(Claude Code) (built in)")
+      && rules.includes("(Claude Code and Antigravity CLI) (built in)") && !rules.includes("test-off"),
+    "the rules in force are listed with the agents that each checks", JSON.stringify(rules));
+    check(!p.doc.body.textContent.includes("both agents"), "the page does not say that every rule applies to both agents");
+
+    const marked = ["ag-day", "ag-rows", "ag-cards", "ag-stopped-rows", "ag-stopped-cards"]
+      .flatMap((id) => p.el(id).all()).filter((e) => /\b(state|alert)\b/.test(e.className));
+    check(marked.length === 0, "the section marks nothing in color: only the state words of Needs attention are");
+    const rows = p.el("ag-rows").children;
+    check(rows.length === 2 && rows[0].children[0].tagName === "TH" && rows[1].children[3].textContent === "none",
+      "a row is named by its session, and an empty list of tools says none");
+    const labels = p.el("ag-cards").children.map((li) => li.all().filter((e) => e.tagName === "DT").map((e) => e.textContent).join("|"));
+    check(labels.every((l) => l === "Tool calls|Stopped by a rule|Tools|Last call") &&
+      p.el("ag-cards").children[0].all().some((e) => e.tagName === "DL" && e.className === "figures"),
+    "a card is one list of names and values, as the other cards", JSON.stringify(labels));
+
+    const stopped = p.el("ag-stopped-rows").children;
+    check(stopped.length === 10 && p.el("ag-stopped-cards").children.length === 10, "ten of the 12 stopped calls are listed",
+      stopped.length);
+    check(stopped[0].children[4].textContent === "reason 0" && stopped[9].children[4].textContent === "reason 9", "newest first");
+    check(!p.el("ag-stopped-more").hidden && p.el("ag-stopped-more").textContent.startsWith("The 10 newest of the 12 records"),
+      "the line over the list says what /api/summary has", p.el("ag-stopped-more").textContent);
+    check(p.el("ag-stopped-cards").textContent.includes("no-push-to-main stopped run_command in session ec33ebf9"),
+      "a card of a stopped call reads as Claude Code's", JSON.stringify(p.el("ag-stopped-cards").children[0].textContent));
+  }
+
   // --- A reading keeps what the reader opened and where the focus was
   {
     const p = load({ answer: () => fixture(p) });
