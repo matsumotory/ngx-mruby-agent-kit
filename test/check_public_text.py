@@ -32,8 +32,13 @@ run a check on each OS.
 
 For each finding it prints the place, the kind and how to rewrite it, never
 the matched text, and it exits with 1. It exits with 0 when it finds
-nothing, and with 2 on a usage or git error. There is no marker or setting
-that turns a finding off: a finding is fixed by rewriting the text.
+nothing, and with 2 on a usage or git error. Its last line, on stderr,
+says what it read, so that a pull request can quote it:
+
+    check_public_text: no findings (added lines: 412, commit messages: 3, title: read, description: read)
+
+There is no marker or setting that turns a finding off: a finding is fixed
+by rewriting the text.
 
 Only the standard library of Python 3 is used. test/check_files.py reads
 the tracked files with the forms of CREDENTIALS below.
@@ -273,9 +278,11 @@ def unquote_path(name):
 
 def scan_diff(diff, out):
     """The added lines of a diff made with -U0, with the patterns of stage
-    1. A binary file has no added lines in such a diff."""
+    1. A binary file has no added lines in such a diff. Returns the number
+    of added lines read."""
     path = None
     number = 0
+    read = 0
     # The header of a file runs from "diff --git" to its first hunk; only
     # there is a line that starts with "+++ " the name of the file. Inside a
     # hunk, it is an added line whose text starts with "++ ".
@@ -303,6 +310,8 @@ def scan_diff(diff, out):
             for kind, fix in scan_line(line[1:], STAGE1):
                 out.append("%s, line %d: %s: %s" % (path, number, kind, fix))
             number += 1
+            read += 1
+    return read
 
 
 def diff_args(old, new):
@@ -312,7 +321,7 @@ def diff_args(old, new):
 
 def scan_added_lines(root, base, head, out):
     merge_base = git(root, "merge-base", base, head).decode().strip()
-    scan_diff(git(root, *diff_args(merge_base, head)), out)
+    return scan_diff(git(root, *diff_args(merge_base, head)), out)
 
 
 def scan_commit_messages(root, base, head, out):
@@ -321,6 +330,7 @@ def scan_commit_messages(root, base, head, out):
         message = git(root, "log", "-1", "--format=%B", commit).decode("utf-8", "replace")
         scan_text(message, "the message of commit %s" % commit[:12],
                   STAGE1 + STAGE2, out)
+    return len(commits)
 
 
 def scan_file(path, place, out):
@@ -343,6 +353,8 @@ def scan_event(path, out):
 
 
 def scan_all(root, out):
+    """Returns the number of files read."""
+    read = 0
     names = git(root, "ls-files", "-z").split(b"\0")
     for raw in names:
         if not raw:
@@ -356,6 +368,8 @@ def scan_all(root, out):
         if b"\0" in data[:8192]:
             continue
         scan_text(data.decode("utf-8", "replace"), path, STAGE1, out)
+        read += 1
+    return read
 
 
 def main(argv=None):
@@ -375,28 +389,36 @@ def main(argv=None):
 
     root = git(os.getcwd(), "rev-parse", "--show-toplevel").decode().strip()
     out = []
+    # What was read, for the last line on stderr, which a pull request
+    # quotes: it shows whether the title and the description were checked.
+    read = []
     if args.all:
         if args.base or args.head:
             parser.error("--all takes no BASE and HEAD")
-        scan_all(root, out)
+        read.append("tracked files: %d" % scan_all(root, out))
     else:
         if not (args.base and args.head):
             parser.error("BASE and HEAD are needed (or --all)")
-        scan_added_lines(root, args.base, args.head, out)
-        scan_commit_messages(root, args.base, args.head, out)
+        read.append("added lines: %d" % scan_added_lines(root, args.base, args.head, out))
+        read.append("commit messages: %d" % scan_commit_messages(root, args.base, args.head, out))
     if args.title_file:
         scan_file(args.title_file, "the title of the pull request", out)
     if args.body_file:
         scan_file(args.body_file, "the body of the pull request", out)
     if args.event_file:
         scan_event(args.event_file, out)
+    given = lambda f: "read" if f or args.event_file else "not given"
+    read.append("title: " + given(args.title_file))
+    read.append("description: " + given(args.body_file))
 
     for line in out:
         print(line)
     if out:
-        print("%d finding(s). Rewrite each line as \"What public records hold\" "
-              "in AGENTS.md says." % len(out), file=sys.stderr)
+        print("check_public_text: %d finding(s) (%s). Rewrite each line as "
+              "\"What public records hold\" in AGENTS.md says."
+              % (len(out), ", ".join(read)), file=sys.stderr)
         return 1
+    print("check_public_text: no findings (%s)" % ", ".join(read), file=sys.stderr)
     return 0
 
 

@@ -296,6 +296,21 @@ class CommandTest(Case):
         result = run([self.base, "HEAD"], self.repo)
         self.assertEqual(result.returncode, 0, hide(result.stdout + result.stderr))
         self.assertEqual(result.stdout, "", hide(result.stdout))
+        # The last line says what was read, also that no title or
+        # description was given.
+        self.assertEqual(result.stderr.splitlines()[-1],
+                         "check_public_text: no findings (added lines: 2, commit messages: 1, "
+                         "title: not given, description: not given)", result.stderr)
+        title = os.path.join(self.repo, "title.txt")
+        body = os.path.join(self.repo, "body.txt")
+        for path in (title, body):
+            with open(path, "w") as f:
+                f.write("docs: add a page\n")
+        result = run([self.base, "HEAD", "--title-file", title, "--body-file", body], self.repo)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertEqual(result.stderr.splitlines()[-1],
+                         "check_public_text: no findings (added lines: 2, commit messages: 1, "
+                         "title: read, description: read)", result.stderr)
 
     def test_findings(self):
         key = j("sk", "-ant-", "api03-", R)
@@ -315,6 +330,10 @@ class CommandTest(Case):
         self.assertIn("the body of the pull request, line 2: home path:", out, hide(out))
         self.assertFalse(R in out + result.stderr, "the output holds the made value")
         self.assertEqual(len(out.splitlines()), 4, hide(out))
+        self.assertEqual(result.stderr.splitlines()[-1],
+                         "check_public_text: 4 finding(s) (added lines: 4, commit messages: 1, "
+                         "title: not given, description: read). Rewrite each line as "
+                         "\"What public records hold\" in AGENTS.md says.", hide(result.stderr))
 
     def test_added_line_that_starts_with_two_plus_signs(self):
         # In a hunk, "+++ " is an added line, not the header of a file.
@@ -354,6 +373,9 @@ class CommandTest(Case):
             json.dump({"pull_request": {"title": "docs: a page", "body": None}}, f)
         result = run([self.base, "HEAD", "--event-file", event], self.repo)
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertEqual(result.stderr.splitlines()[-1],
+                         "check_public_text: no findings (added lines: 0, commit messages: 0, "
+                         "title: read, description: read)", result.stderr)
 
     def test_stage2_is_not_for_files(self):
         self.write("docs/a.md", j("run it in Docker ", "Desktop\n"))
@@ -378,6 +400,8 @@ class CommandTest(Case):
         result = run(["--all"], self.repo)
         self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
         self.assertIn("docs/a.md, line 1: who decided:", result.stdout, result.stdout)
+        self.assertIn("(tracked files: 2, title: not given, description: not given)",
+                      result.stderr, result.stderr)
 
     def test_usage(self):
         self.assertEqual(run([], self.repo).returncode, 2)
