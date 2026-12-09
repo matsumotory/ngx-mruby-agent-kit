@@ -97,7 +97,7 @@ with tempfile.TemporaryDirectory() as t:
     check(p.stdout == b"wrapped\n" and any(s[1] == "/hooks/claude-code/plan-usage" for s in kit_seen),
           "the status line command reaches the kit with http_proxy set", f"{p.stdout!r} {kit_seen!r}")
 
-    p = subprocess.run([sys.executable, "-I", os.path.join(ROOT, "scripts", "mcp_settings.py"), "pins"],
+    p = subprocess.run([sys.executable, "-I", "-B", os.path.join(ROOT, "scripts", "mcp_settings.py"), "pins"],
                        capture_output=True, env=env, timeout=20)
     check(any(s[2] == f"Bearer {TOKEN}" and s[1].startswith("/api/") for s in kit_seen),
           "mcp_settings.py reaches the kit's control endpoint with http_proxy set",
