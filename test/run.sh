@@ -31,6 +31,30 @@ else
   cat "$CF/out"; rm -rf "$CF"; echo "not ok - check_files finds bytecode and a home path in a binary file"; exit 1
 fi
 rm -rf "$CF"
+# The check finds values in the forms of the providers' keys and tokens,
+# names the file and the line without the value, and passes a prefix that a
+# document names. The values are put together here when the run starts, so
+# that no file of the repository holds one.
+CF=$(mktemp -d "${TMPDIR:-/tmp}/agent-kit-check-files.XXXXXX")
+R=$(od -An -N8 -tx1 /dev/urandom | tr -d ' \n')
+{
+  printf 'a = "%s%s%s"\n' AIza "$R" "$R"
+  printf 'b = "%s%s"\n' sk-ant-api03- "$R"
+  printf 'c = "%s%s"\n' sk-proj- "$R"
+  printf 'd = "%s%s.%s%s.%s"\n' eyJ "$R" eyJ "$R" "$R"
+  printf 'e = "%s%s%s"\n' ghp_ "$R" "$R"
+  printf 'f = "%s%s"\n' AKIA "$(printf %s "$R" | tr a-f A-F)"
+  printf -- '-----BEGIN %s KEY-----\n' 'RSA PRIVATE'
+  printf 'A sign-in token starts with `%s`, a key with `%s`.\n' sk-ant-oat sk-ant-api
+} > "$CF/keys.txt"
+( cd "$CF" && git init -q && git add keys.txt && python3 -I "$ROOT/test/check_files.py" ) > "$CF/out" 2>&1 && cf=0 || cf=$?
+found=$(grep -c '^keys.txt:[0-9]*: holds a value in the form of' "$CF/out" || true)
+if [ "$cf" -ne 0 ] && [ "$found" -eq 7 ] && ! grep -q "$R" "$CF/out" && ! grep -q '^keys.txt:8:' "$CF/out"; then
+  echo "ok - check_files finds the forms of keys and tokens, without printing them, and passes a prefix alone"
+else
+  cat "$CF/out"; rm -rf "$CF"; echo "not ok - check_files finds the forms of keys and tokens, without printing them, and passes a prefix alone"; exit 1
+fi
+rm -rf "$CF"
 
 echo "== settings: setup and undo of each agent"
 sh test/settings_test.sh
@@ -131,20 +155,29 @@ AGENT_KIT_TEST_MOCK_OPENAI_PORT=${AGENT_KIT_TEST_MOCK_OPENAI_PORT:-18432}
 AGENT_KIT_TEST_MOCK_GEMINI_PORT=${AGENT_KIT_TEST_MOCK_GEMINI_PORT:-18434}
 AGENT_KIT_BUDGET_SESSION_TOKENS=1000
 AGENT_KIT_BUDGET_DAY_TOKENS=100000
-AGENT_KIT_CONTROL_TOKEN=test-control-token-0123456789abcdef
+# The tokens of the run: the control token, the hook token, the token that
+# the mock MCP server requires, and the key in the query of a registered
+# MCP server. Each run makes new random values; the tests read them from
+# the environment and stop without them. No credential is written in a
+# tracked file (AGENTS.md, "Build and test").
+rand() { od -An -N8 -tx1 /dev/urandom | tr -d ' \n'; }
+AGENT_KIT_CONTROL_TOKEN=$(rand)
+AGENT_KIT_HOOK_TOKEN=$(rand)
+AGENT_KIT_TEST_MCP_TOKEN=$(rand)
+AGENT_KIT_TEST_QUERY_KEY=$(rand)
 # The subscription track: every built-in rule in force, one MCP server
 # allowed, and thresholds of the day that test/companion_test.py reaches.
-AGENT_KIT_HOOK_TOKEN=test-hook-token-0123456789abcdef
 AGENT_KIT_RULES=no-push-to-main,mcp-allow-list,no-write-outside-project
 AGENT_KIT_MCP_ALLOW=docs,tracker__read_issue
 AGENT_KIT_DAY_WARN_TOKENS=5000
 AGENT_KIT_DAY_STOP_COST_USD=0.5
 export AGENT_KIT_PORT AGENT_KIT_TEST_MOCK_ANTHROPIC_PORT AGENT_KIT_TEST_MOCK_OPENAI_PORT AGENT_KIT_TEST_MOCK_GEMINI_PORT \
   AGENT_KIT_BUDGET_SESSION_TOKENS AGENT_KIT_BUDGET_DAY_TOKENS AGENT_KIT_CONTROL_TOKEN \
-  AGENT_KIT_HOOK_TOKEN AGENT_KIT_RULES AGENT_KIT_MCP_ALLOW AGENT_KIT_DAY_WARN_TOKENS AGENT_KIT_DAY_STOP_COST_USD
+  AGENT_KIT_HOOK_TOKEN AGENT_KIT_TEST_MCP_TOKEN AGENT_KIT_TEST_QUERY_KEY AGENT_KIT_RULES AGENT_KIT_MCP_ALLOW AGENT_KIT_DAY_WARN_TOKENS AGENT_KIT_DAY_STOP_COST_USD
 # The kit's state directory of the MCP tests: kit.env with the port and the
 # control token for bin/agent-kit-mcp, and the directory mcp with the
-# servers of test/mcp/servers.json, which the proxy mounts.
+# servers of test/mcp/servers.json, with the key of the run in place of
+# @AGENT_KIT_TEST_QUERY_KEY@, which the proxy mounts.
 # It is a temporary directory, never the kit's real state directory:
 # test/mcp_test.py stops when it is not, and runs bin/agent-kit-mcp with
 # HOME, CLAUDE_CONFIG_DIR, CODEX_HOME and every XDG_* directory inside it.
@@ -155,7 +188,7 @@ case $STATE in
   *) echo "test/run.sh: $STATE is not a temporary directory; stopping" >&2; exit 1 ;;
 esac
 mkdir -p "$STATE/mcp"
-cp test/mcp/servers.json "$STATE/mcp/servers.json"
+sed "s/@AGENT_KIT_TEST_QUERY_KEY@/$AGENT_KIT_TEST_QUERY_KEY/g" test/mcp/servers.json > "$STATE/mcp/servers.json"
 printf 'AGENT_KIT_PORT=%s\nAGENT_KIT_CONTROL_TOKEN=%s\n' "$AGENT_KIT_PORT" "$AGENT_KIT_CONTROL_TOKEN" > "$STATE/kit.env"
 AGENT_KIT_MCP_DIR="$STATE/mcp"
 AGENT_KIT_TEST_MOCK_MCP_PORT=${AGENT_KIT_TEST_MOCK_MCP_PORT:-18433}

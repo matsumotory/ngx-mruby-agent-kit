@@ -181,6 +181,22 @@ environment of a session may name a real configuration directory (Claude
 Code sets `CLAUDE_CONFIG_DIR` for its own configuration, for example), and
 a test that only changes `HOME` then writes the machine's settings.
 
+Tests make their credentials when they run. No file of the repository
+holds a string that looks like a key or a token: not a test, not a
+sample, not a document, and not as a dummy. A value in the form of a real
+key sets off secret scanners, and a reader has to make sure that it is not
+real. A test needs only values that it knows itself (it compares what it
+sent with what reached the mock upstream, and looks for it in the logs,
+the dashboard and the error messages), so values made at run time are
+enough: `test/run.sh` makes the kit's tokens for each run and passes them
+in the environment, a test stops without them, and each test makes the
+providers' keys from random values. Only where the proxy decides by a
+prefix (`sk-ant-oat`, `sk-`, `eyJ` and the like, in
+`proxy/providers/*.rb`) does a test write the prefix, followed by the
+random value. A document that shows where a key goes describes it, as in
+`<your Gemini API key>`. `sh test/run.sh` fails when a tracked file holds
+a value in the form of a provider's key or token (`test/check_files.py`).
+
 The checks need a POSIX shell, `git` and `python3`. Checks that start the
 proxy also need Docker with the Compose plugin; they never call a real
 provider's API, and they use mock upstreams instead, so that a run costs

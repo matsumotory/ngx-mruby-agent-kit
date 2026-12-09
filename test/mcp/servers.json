@@ -8,9 +8,9 @@
     "docs-resume": {"url": "http://mcp:9100/mcp/resume"},
     "accel": {"url": "http://mcp:9100/mcp/accel"},
     "many": {"url": "http://mcp:9100/mcp/many"},
-    "limited": {"url": "http://mcp:9100/mcp/json?team=a&key=QUERY-SECRET-7d1e", "allow": ["echo", "search"]},
+    "limited": {"url": "http://mcp:9100/mcp/json?team=a&key=@AGENT_KIT_TEST_QUERY_KEY@", "allow": ["echo", "search"]},
     "signin": {"url": "http://mcp:9100/oauth/mcp"},
-    "gone": {"url": "http://mcp:9199/mcp/json?key=QUERY-SECRET-7d1e", "allow_unpinned": true},
+    "gone": {"url": "http://mcp:9199/mcp/json?key=@AGENT_KIT_TEST_QUERY_KEY@", "allow_unpinned": true},
     "bad name": {"url": "http://mcp:9100/mcp/json"},
     "with-user": {"url": "http://user:pass@mcp:9100/mcp/json"}
   }

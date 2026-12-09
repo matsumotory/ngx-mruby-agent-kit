@@ -22,6 +22,7 @@ import hashlib
 import http.client
 import json
 import os
+import secrets
 import subprocess
 import sys
 import tempfile
@@ -29,13 +30,39 @@ import tempfile
 PROXY, MOCK = int(sys.argv[1]), int(sys.argv[2])
 LOG_COMMAND = sys.argv[3]
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-CONTROL_TOKEN = "test-control-token-0123456789abcdef"
-HOOK_TOKEN = "test-hook-token-0123456789abcdef"
 
-# Credentials of the tests. They are not real keys; none may reach the log.
-GEMINI_KEY = "AIzaTESTKEY-not-real-0123456789abcdefgh"
-BEARER = "ya29.TESTOAUTH-not-real-0123456789"
-SECRETS = [GEMINI_KEY, BEARER, HOOK_TOKEN, CONTROL_TOKEN, "TESTKEY", "TESTOAUTH"]
+
+def env_token(name):
+    value = os.environ.get(name, "")
+    if len(value) < 16:
+        sys.exit(f"antigravity_test: {name} is not set; test/run.sh makes it for each run")
+    return value
+
+
+# The kit's tokens, which test/run.sh makes for the run.
+CONTROL_TOKEN = env_token("AGENT_KIT_CONTROL_TOKEN")
+HOOK_TOKEN = env_token("AGENT_KIT_HOOK_TOKEN")
+
+# Credentials of the tests, made for this run from random values. The proxy
+# does not check the form of a Gemini API key or of a bearer token, so they
+# have no prefix; only the OpenAI key carries the prefix by which the proxy
+# refuses it (classify in proxy/providers/gemini.rb). None of the values,
+# and none of their random parts, may reach the summary or the log.
+PARTS = []
+
+
+def made(prefix=""):
+    part = secrets.token_hex(6)
+    PARTS.append(part)
+    return prefix + part
+
+
+GEMINI_KEY = made()
+SECOND_KEY = made()
+BEARER = made()
+OPENAI_KEY = made("sk-proj-")
+BASIC = made()
+SECRETS = [GEMINI_KEY, SECOND_KEY, BEARER, OPENAI_KEY, BASIC, HOOK_TOKEN, CONTROL_TOKEN] + PARTS
 PROMPT_MARKER = "PROMPT-MARKER-b81e"
 INPUT_MARKER = "TOOL-INPUT-MARKER-5d0c"
 MODEL = "gemini-test-pro"
@@ -156,17 +183,17 @@ refusals = [
      gemini_headers(key=None), "other"),
     ("the key in the query beside the header", f"{UNARY}?key={GEMINI_KEY}", gemini_headers(), "other"),
     ("the query parameter key, percent-encoded", f"{UNARY}?%6Bey={GEMINI_KEY}", gemini_headers(key=None), "other"),
-    ("the key in the query parameter $key beside the header", f"{UNARY}?$key=AIzaSECOND-not-real", gemini_headers(), "other"),
+    ("the key in the query parameter $key beside the header", f"{UNARY}?$key={SECOND_KEY}", gemini_headers(), "other"),
     ("the key only in the query parameter $key", f"{STREAM}&$key={GEMINI_KEY}", gemini_headers(key=None), "other"),
     ("the query parameter $key, percent-encoded", f"{UNARY}?%24key={GEMINI_KEY}", gemini_headers(), "other"),
     ("the query parameter $key, wholly percent-encoded", f"{UNARY}?%24%6B%65%79={GEMINI_KEY}", gemini_headers(), "other"),
     ("a bearer token beside the key", STREAM, gemini_headers(authorization=f"Bearer {BEARER}"), "other"),
     ("an Authorization header that is not a bearer token", STREAM,
-     gemini_headers(key=None, authorization="Basic dGVzdDp0ZXN0"), "other"),
+     gemini_headers(key=None, authorization=f"Basic {BASIC}"), "other"),
     ("an x-api-key header beside the key", STREAM, gemini_headers(x_api_key=GEMINI_KEY), "other"),
     ("the key header sent twice", STREAM,
      [("content-type", "application/json"), ("x-goog-api-key", GEMINI_KEY), ("x-goog-api-key", GEMINI_KEY)], "other"),
-    ("an OpenAI key in the key header", STREAM, gemini_headers(key="sk-proj-TESTKEY-not-real"), "other"),
+    ("an OpenAI key in the key header", STREAM, gemini_headers(key=OPENAI_KEY), "other"),
     ("the mark of a claude.ai sign-in", STREAM, gemini_headers(anthropic_beta="oauth-2025-04-20"), "oauth"),
     ("the mark of a ChatGPT sign-in", STREAM, gemini_headers(chatgpt_account_id="acct-test"), "oauth"),
 ]

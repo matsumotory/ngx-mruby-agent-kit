@@ -36,6 +36,8 @@ inside "$("$CONNECT" claude-code-subscription plan --data-dir "$T/plugin-data" |
 inside "$("$CONNECT" codex plan | sed -n '1{s/ does not exist.*//;s/: apply.*//;p;}')" "Codex's config.toml"
 inside "$("$CONNECT" antigravity plan | sed -n '1{s/ does not exist.*//;s/: apply.*//;p;}')" "the settings of Antigravity CLI"
 inside "$("$CONNECT" antigravity-hooks plan | sed -n '1{s/^Apply writes //;s/ (mode 600).*//;p;}')" "the hook file of Antigravity CLI"
+# The hook token of kit.env, made for this run.
+HT=$(od -An -N8 -tx1 /dev/urandom | tr -d ' \n')
 fails=0
 ok() { echo "ok - $1"; }
 not_ok() { echo "not ok - $1"; fails=$((fails + 1)); }
@@ -155,7 +157,7 @@ rm -rf "$CODEX_HOME"
 
 # --- Claude Code, subscription track: ~/.claude/settings.json and the hook files
 mkdir -p "$AGENT_KIT_STATE_DIR" "$HOME/.claude"
-printf 'AGENT_KIT_PORT=18499\nAGENT_KIT_HOOK_TOKEN=test-hook-token-for-settings-0123\n' > "$AGENT_KIT_STATE_DIR/kit.env"
+printf 'AGENT_KIT_PORT=18499\nAGENT_KIT_HOOK_TOKEN=%s\n' "$HT" > "$AGENT_KIT_STATE_DIR/kit.env"
 U="$HOME/.claude/settings.json"
 D="$T/plugin-data"
 printf '{\n    "model": "opus",\n    "env": {"KEEP": "1"},\n    "permissions": {"allow": ["Bash(ls)"]}\n}' > "$U"
@@ -163,7 +165,7 @@ chmod 600 "$U"
 cp -p "$U" "$T/before-user.json"
 out=$("$CONNECT" claude-code-subscription plan --data-dir "$D")
 case $out in *'"OTEL_EXPORTER_OTLP_LOGS_PROTOCOL": "http/json"'*'"OTEL_EXPORTER_OTLP_LOGS_ENDPOINT": "http://127.0.0.1:18499/otlp/v1/logs"'*'hook.curl'*) ok "subscription plan shows the telemetry lines and the hook file";; *) not_ok "subscription plan shows the telemetry lines and the hook file";; esac
-case $out in *test-hook-token*) not_ok "subscription plan does not show the hook token";; *) ok "subscription plan does not show the hook token";; esac
+case $out in *"$HT"*) not_ok "subscription plan does not show the hook token";; *) ok "subscription plan does not show the hook token";; esac
 same "$U" "$T/before-user.json" "subscription plan changes nothing"
 [ ! -e "$D" ] && ok "subscription plan writes no hook file" || not_ok "subscription plan writes no hook file"
 if "$CONNECT" claude-code-subscription apply --data-dir "$D" >/dev/null 2>&1; then not_ok "subscription apply without --yes fails"; else ok "subscription apply without --yes fails"; fi
@@ -171,7 +173,7 @@ same "$U" "$T/before-user.json" "subscription apply without --yes changes nothin
 "$CONNECT" claude-code-subscription apply --yes --data-dir "$D" >/dev/null
 v=$(python3 -I -c 'import json,sys; d=json.load(open(sys.argv[1])); e=d["env"]; print(e["CLAUDE_CODE_ENABLE_TELEMETRY"], e["OTEL_LOGS_EXPORTER"], e["OTEL_EXPORTER_OTLP_LOGS_PROTOCOL"], e["OTEL_EXPORTER_OTLP_LOGS_ENDPOINT"], e["KEEP"], d["model"])' "$U" || true)
 [ "$v" = "1 otlp http/json http://127.0.0.1:18499/otlp/v1/logs 1 opus" ] && ok "subscription apply sets the telemetry variables and keeps the rest" || not_ok "subscription apply sets the telemetry variables and keeps the rest ($v)"
-grep -q 'url = "http://127.0.0.1:18499/hooks/claude-code"' "$D/hook.curl" && grep -q 'Bearer test-hook-token-for-settings-0123' "$D/hook.curl" \
+grep -q 'url = "http://127.0.0.1:18499/hooks/claude-code"' "$D/hook.curl" && grep -q "Bearer $HT" "$D/hook.curl" \
   && ok "subscription apply writes the URL and the token into hook.curl" || not_ok "subscription apply writes the URL and the token into hook.curl"
 m=$(ls -l "$D/hook.curl" | cut -c1-10)
 [ "$m" = "-rw-------" ] && ok "hook.curl is readable by its owner only" || not_ok "hook.curl is readable by its owner only ($m)"
@@ -225,7 +227,7 @@ if "$CONNECT" claude-code-subscription apply --yes --data-dir "$D" >/dev/null 2>
 [ ! -e "$HOME/.claude" ] && ok "the refused subscription apply writes no settings" || not_ok "the refused subscription apply writes no settings"
 
 # CLAUDE_CONFIG_DIR moves the user's settings, as it moves Claude Code's.
-printf 'AGENT_KIT_HOOK_TOKEN=test-hook-token-for-settings-0123\n' > "$AGENT_KIT_STATE_DIR/kit.env"
+printf 'AGENT_KIT_HOOK_TOKEN=%s\n' "$HT" > "$AGENT_KIT_STATE_DIR/kit.env"
 CLAUDE_CONFIG_DIR="$T/config" "$CONNECT" claude-code-subscription apply --yes --data-dir "$D" >/dev/null
 [ -f "$T/config/settings.json" ] && [ ! -e "$HOME/.claude" ] && ok "subscription apply follows CLAUDE_CONFIG_DIR" || not_ok "subscription apply follows CLAUDE_CONFIG_DIR"
 CLAUDE_CONFIG_DIR="$T/config" "$CONNECT" claude-code-subscription undo --data-dir "$D" >/dev/null
@@ -302,15 +304,15 @@ printf '{}\n' > "$G"
 
 # --- Antigravity CLI, hooks: hook.curl in the kit's state directory
 A="$AGENT_KIT_STATE_DIR/antigravity"
-printf 'AGENT_KIT_PORT=18499\nAGENT_KIT_HOOK_TOKEN=test-hook-token-for-settings-0123\n' > "$AGENT_KIT_STATE_DIR/kit.env"
+printf 'AGENT_KIT_PORT=18499\nAGENT_KIT_HOOK_TOKEN=%s\n' "$HT" > "$AGENT_KIT_STATE_DIR/kit.env"
 out=$("$CONNECT" antigravity-hooks plan)
 case $out in *"$A/hook.curl"*'/hooks/antigravity'*'go on'*) ok "antigravity-hooks plan names the file, the URL and the default";; *) not_ok "antigravity-hooks plan names the file, the URL and the default";; esac
-case $out in *test-hook-token*) not_ok "antigravity-hooks plan does not show the hook token";; *) ok "antigravity-hooks plan does not show the hook token";; esac
+case $out in *"$HT"*) not_ok "antigravity-hooks plan does not show the hook token";; *) ok "antigravity-hooks plan does not show the hook token";; esac
 [ ! -e "$A" ] && ok "antigravity-hooks plan writes nothing" || not_ok "antigravity-hooks plan writes nothing"
 if "$CONNECT" antigravity-hooks apply >/dev/null 2>&1; then not_ok "antigravity-hooks apply without --yes fails"; else ok "antigravity-hooks apply without --yes fails"; fi
 [ ! -e "$A" ] && ok "antigravity-hooks apply without --yes writes nothing" || not_ok "antigravity-hooks apply without --yes writes nothing"
 "$CONNECT" antigravity-hooks apply --yes >/dev/null
-grep -q 'url = "http://127.0.0.1:18499/hooks/antigravity"' "$A/hook.curl" && grep -q 'Bearer test-hook-token-for-settings-0123' "$A/hook.curl" \
+grep -q 'url = "http://127.0.0.1:18499/hooks/antigravity"' "$A/hook.curl" && grep -q "Bearer $HT" "$A/hook.curl" \
   && ok "antigravity-hooks apply writes the URL and the token into hook.curl" || not_ok "antigravity-hooks apply writes the URL and the token into hook.curl"
 m=$(ls -l "$A/hook.curl" | cut -c1-10)
 [ "$m" = "-rw-------" ] && ok "Antigravity CLI's hook.curl is readable by its owner only" || not_ok "Antigravity CLI's hook.curl is readable by its owner only ($m)"

@@ -18,6 +18,7 @@ import base64
 import http.client
 import json
 import os
+import secrets
 import re
 import subprocess
 import sys
@@ -49,13 +50,27 @@ for var in ["XDG_CONFIG_HOME", "XDG_STATE_HOME", "XDG_DATA_HOME", "XDG_CACHE_HOM
 for var, path in KIT_ENV.items():
     if var != "AGENT_KIT_PORT":
         inside(path + os.sep + "x", var)
-CONTROL_TOKEN = "test-control-token-0123456789abcdef"
-# The token that the mock server requires, which the agent sends in its
-# header: it must reach the server unchanged and never appear in a log,
-# the summary or the saved pins.
-TOKEN = "test-mcp-token-0123456789abcdef"
+
+
+def env_token(name):
+    value = os.environ.get(name, "")
+    if len(value) < 16:
+        sys.exit(f"mcp_test: {name} is not set; test/run.sh makes it for each run")
+    return value
+
+
+# The tokens that test/run.sh makes for the run: the kit's control and hook
+# tokens, the token that the mock server requires, which the agent sends in
+# its header (it must reach the server unchanged and never appear in a log,
+# the summary or the saved pins), and the key in the query of the registered
+# URLs of servers.json.
+CONTROL_TOKEN = env_token("AGENT_KIT_CONTROL_TOKEN")
+HOOK_TOKEN = env_token("AGENT_KIT_HOOK_TOKEN")
+TOKEN = env_token("AGENT_KIT_TEST_MCP_TOKEN")
+QUERY_SECRET = env_token("AGENT_KIT_TEST_QUERY_KEY")
+# A token that the agent would send to a server that signs in with OAuth.
+OAUTH_TOKEN = secrets.token_hex(8)
 ARG_MARKER = "ARG-MARKER-41c2"
-QUERY_SECRET = "QUERY-SECRET-7d1e"
 
 failures = []
 
@@ -552,7 +567,7 @@ row = server_row(summary(), "docs")
 check([c["tool"] for c in row["changed"]] == ["search"], "the summary lists the changed tool", json.dumps(row))
 st, _, _ = control("/api/mcp/accept", {"server": "docs", "tool": "search"}, token=None)
 check(st == 401, "accept needs the control token")
-st, _, _ = control("/api/mcp/accept", {"server": "docs", "tool": "search"}, token="test-hook-token-0123456789abcdef")
+st, _, _ = control("/api/mcp/accept", {"server": "docs", "tool": "search"}, token=HOOK_TOKEN)
 check(st == 401, "accept refuses another token")
 st, _, data = control("/api/mcp/pins", token=None, method="GET")
 check(st == 401, "the pins need the control token")
@@ -646,7 +661,7 @@ st, hs, data = request(PROXY, "POST", "/mcp/signin", mcp_headers("tools/list", t
 check(st == 401 and "www-authenticate" not in hs, "the OAuth challenge of the server is not passed to the agent",
       json.dumps(hs))
 seen = last_at_mock()
-st, _, data = request(PROXY, "POST", "/mcp/signin", mcp_headers("tools/list", token="oauth-access-token-x"),
+st, _, data = request(PROXY, "POST", "/mcp/signin", mcp_headers("tools/list", token=OAUTH_TOKEN),
                       rpc(33, "tools/list"))
 check(st == 403 and "OAuth" in data.decode() and last_at_mock() == seen,
       "after its challenge, the kit relays nothing to the OAuth server")
@@ -721,7 +736,7 @@ check(len(s["mcp"]["stopped_calls"]) == 20 and s["mcp"]["stopped_calls"][0]["too
 # The log of this container, before it is created again below (the log of
 # a container goes with it).
 log = subprocess.run(LOG_COMMAND, shell=True, capture_output=True, text=True).stdout
-check(TOKEN not in log and "oauth-access-token-x" not in log and ARG_MARKER not in log and QUERY_SECRET not in log,
+check(TOKEN not in log and OAUTH_TOKEN not in log and ARG_MARKER not in log and QUERY_SECRET not in log,
       "the proxy's log has no token, no argument, no result and no query of a registered URL")
 lines = [json.loads(line) for line in log.splitlines() if line.startswith("{") and '"mcp_server":"docs"' in line]
 check(any(x["mcp_method"] == "tools/call" and x["mcp_tool"] == "echo" for x in lines),
