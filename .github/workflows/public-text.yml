@@ -1,0 +1,55 @@
+# Checks what a pull request publishes against "What public records hold"
+# in AGENTS.md: the lines that it adds, the messages of its commits, and
+# its title and description (test/check_public_text.py). The author runs
+# the same command before marking the pull request ready; the run here
+# also covers the title and the description, which live on GitHub and
+# change when they are edited.
+#
+# It runs on every pull request that is ready for review, and again when
+# its title or description is edited. A draft runs nothing (the job's if):
+# marking it ready for review starts the run.
+name: public-text
+
+on:
+  pull_request:
+    types: [opened, edited, synchronize, reopened, ready_for_review]
+
+# A newer event of the pull request cancels the run of an older one. The
+# group includes whether the event saw a draft, so that an edit made as a
+# draft, whose run skips the job, does not cancel the run that ready for
+# review starts.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number }}-${{ github.event.pull_request.draft }}
+  cancel-in-progress: true
+
+permissions: {}
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  check:
+    if: github.event.pull_request.draft == false
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      # The merge commit of the pull request, with the whole history, so
+      # that the merge base of its two parents (the base and the head) and
+      # the commits of the pull request are there.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      # The title and the description are read from the event payload of
+      # the run ($GITHUB_EVENT_PATH), not through an expression or the
+      # environment, so that no text of the pull request becomes part of
+      # the command, and a long description cannot stop the step from
+      # starting (Linux limits one string of the environment to 128 KiB).
+      # The first parent of the merge commit is the base, the second the
+      # head.
+      - name: Check the pull request
+        run: python3 -I test/check_public_text.py HEAD^1 HEAD^2 --event-file "$GITHUB_EVENT_PATH"
