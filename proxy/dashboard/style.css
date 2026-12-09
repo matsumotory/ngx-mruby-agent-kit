@@ -61,7 +61,7 @@ button { font: inherit; color: var(--fg); background: transparent; border: 1px s
 .day-more, #tel-plan-note { max-width: 60rem; }
 .day-more p + p, #tel-plan-note { margin-top: .4rem; }
 
-#tel-rule-list li { padding: .2rem 0; max-width: 60rem; }
+#tel-rule-list li, #ag-rule-list li { padding: .2rem 0; max-width: 60rem; }
 td .tools li, .nowrap { white-space: nowrap; }
 #notes p + p { margin-top: .5rem; }
 summary { cursor: pointer; }
@@ -76,6 +76,7 @@ tbody th:first-child { min-width: 14rem; }
 #mcp-stopped-rows td:nth-child(3) { min-width: 16rem; }
 /* A reason names the tool as it was called, which may be one long word. */
 #mcp-stopped-rows td:last-child, #mcp-stopped-cards p { overflow-wrap: anywhere; }
+#ag-stopped-rows td:last-child, #ag-stopped-cards p { overflow-wrap: anywhere; }
 .num { text-align: right; font-variant-numeric: tabular-nums; white-space: nowrap; }
 /* What a cost covers, under the figure: words, which wrap within the width
    that the figures give the column, without widening it. */
@@ -85,6 +86,7 @@ tbody th:first-child { min-width: 14rem; }
    figures in a list of names and values whose values start at one edge. */
 .narrow { display: none; }
 #brief-list li, #cards li, #tel-cards > li, #tel-project-cards > li, #tel-stopped-cards > li, #tel-plan-cards > li,
+#ag-cards > li, #ag-stopped-cards > li,
 #mcp-cards > li, #mcp-tool-cards > li, #mcp-stopped-cards > li {
   padding: .5rem 0; border-bottom: 1px solid var(--line); }
 dl.figures { display: grid; grid-template-columns: var(--label) minmax(0, 1fr); gap: 0 .9rem; margin: .35rem 0 0;
