@@ -429,9 +429,12 @@ check(cx is not None and cx["input_tokens"] == 1800 and cx["cache_read_tokens"] 
       and cx["responses"] == 1,
       "codex: response.completed counts the uncached input apart from the cached and cache-write tokens",
       json.dumps(cx))
-check(cx is not None and cx["requests"] == 4 and cx["api_errors"] == 2 and cx["api_ms"] == 2550,
-      "codex: api_request (HTTP) and websocket_request (the Responses WebSocket) count the requests, their time "
-      "and the failures (a status that is not 2xx, success false)", json.dumps(cx))
+check(cx is not None and cx["requests"] == 4 and cx["api_errors"] == 2,
+      "codex: api_request (HTTP) and websocket_request (the Responses WebSocket) count the requests and the "
+      "failures (a status that is not 2xx, success false)", json.dumps(cx))
+check(cx is not None and cx["api_ms"] == 1800 and cx["api_timed"] == 2,
+      "codex: the API time adds the duration of api_request and not that of websocket_request, which is the time "
+      "to send the request (WebsocketTelemetry::on_ws_request)", json.dumps(cx))
 check(cx is not None and cx["ttft_n"] == 1 and cx["ttft_ms_sum"] == 640 and cx["models"] == {"gpt-test": 1},
       "codex: the first-token time and the model of the completed response", json.dumps(cx))
 check(cx is not None and cx["cost_micros"] == 12346 and cx["cost_turns"] == 1,
@@ -467,8 +470,8 @@ st, answer = codex_hook(dict(CXBASE, hook_event_name="UserPromptSubmit", prompt=
 check(st == 200 and answer == {}, "codex hook: Codex's prompt goes on below its own day's thresholds, whatever Claude Code's day is",
       json.dumps(answer))
 post_logs(codex_export(codex_event("sse_event", CX, event__kind="response.completed", input_token_count="2000",
-                                   output_token_count="0", cached_token_count=0, cache_write_token_count=0,
-                                   reasoning_token_count=0)))
+                                   output_token_count="1", cached_token_count=0, cache_write_token_count=0,
+                                   reasoning_token_count=0, ttft_ms=500)))
 st, answer = codex_hook(dict(CXBASE, hook_event_name="UserPromptSubmit", prompt=PROMPT_MARKER))
 check(st == 200 and "reported by Codex" in (answer or {}).get("systemMessage", ""),
       "codex hook: at the warning threshold of Codex's day, the warning names Codex", json.dumps(answer))
@@ -480,6 +483,58 @@ check(any(c.get("agent") == "codex" and c["session"] == CX for c in s["stopped_c
       "codex hook: the stopped call names the agent", json.dumps(s["stopped_calls"][:1]))
 check(s["codex_day"]["warned"] == 1 and s["codex_day"]["denied"] == 1, "codex hook: Codex's day counts its warning and stop",
       json.dumps(s["codex_day"]))
+
+# --- Codex: one run of `codex exec` over the Responses WebSocket, in the
+# order and with the attributes that Codex sent (the startup warm-up, the
+# turn's request, and the request of the model list).
+def codex_bare_event(name, **fields):
+    """A record that Codex logs outside a conversation: the request of the
+    model list (codex-rs/model-provider/src/models_endpoint.rs) has the
+    event's own attributes only, with no conversation.id and no model."""
+    attrs = [attr("event.name", f"codex.{name}")] + [attr(k.replace("__", "."), v) for k, v in fields.items()]
+    return {"timeUnixNano": "1796800000000000000", "attributes": attrs}
+
+
+CX2 = "019b0000-0000-7000-8000-00000000c0d2"
+before = summary()["telemetry"]
+nosession = tel_session({"telemetry": before}, "codex-without-session")
+status, _, _ = post_logs(codex_export(
+    codex_event("conversation_starts", CX2, provider_name="OpenAI"),
+    *[codex_event("startup_phase", CX2, startup__phase="p", duration_ms=str(ms)) for ms in (54, 1, 58, 128)],
+    codex_event("websocket_connect", CX2, duration_ms="508", success="true", endpoint="/responses"),
+    codex_event("startup_phase", CX2, startup__phase="p", duration_ms="0"),
+    codex_event("websocket_request", CX2, duration_ms="0", success="true", auth__connection_reused=False),
+    codex_event("sse_event", CX2, event__kind="response.completed", input_token_count="11182", output_token_count="0",
+                cached_token_count=0, cache_write_token_count=0, reasoning_token_count=0, tool_token_count="11182"),
+    *[codex_event("startup_phase", CX2, startup__phase="p", duration_ms=str(ms)) for ms in (268, 778, 707)],
+    codex_event("user_prompt", CX2, prompt_length="12", prompt=PROMPT_MARKER),
+    codex_event("websocket_request", CX2, duration_ms="1", success="true", auth__connection_reused=True),
+    codex_event("turn_ttft", CX2, duration_ms="1737"),
+    codex_event("sse_event", CX2, event__kind="response.completed", input_token_count="21097", output_token_count="7",
+                cached_token_count=0, cache_write_token_count=0, reasoning_token_count=0, tool_token_count="21104",
+                ttft_ms=917),
+    codex_bare_event("api_request", duration_ms="1995", http__response__status_code=200, success=True, attempt="0",
+                     endpoint="/models", auth__header_attached=True, auth__header_name="authorization")))
+after = summary()["telemetry"]
+cx2 = tel_session({"telemetry": after}, CX2)
+check(status == 200 and cx2 is not None and cx2["responses"] == 1 and cx2["total_tokens"] == 21104
+      and cx2["input_tokens"] == 21097 and cx2["output_tokens"] == 7,
+      "codex run: the tokens are those of the turn's response (21104, as Codex counts them), without the "
+      "startup warm-up (generate=false, no ttft_ms, no output)", json.dumps(cx2))
+check(cx2 is not None and cx2["requests"] == 1 and cx2["warmups"] == 1 and cx2["warmup_input_tokens"] == 11182,
+      "codex run: the warm-up's request and input tokens are counted apart, not as a model request", json.dumps(cx2))
+check(cx2 is not None and cx2["api_ms"] == 0 and cx2["api_timed"] == 0 and cx2["ttft_n"] == 1 and cx2["ttft_ms_sum"] == 917,
+      "codex run: over the WebSocket, no API time is reported (websocket_request is the time to send); the first "
+      "token time is", json.dumps(cx2))
+nosession_after = tel_session({"telemetry": after}, "codex-without-session")
+check(nosession_after is not None and nosession is not None and nosession_after["requests"] == nosession["requests"]
+      and nosession_after["api_ms"] == nosession["api_ms"],
+      "codex run: the request of the model list is not a model request of any session", json.dumps(nosession_after))
+check(after["codex_day"]["requests"] == before["codex_day"]["requests"] + 1
+      and after["codex_day"]["total_tokens"] == before["codex_day"]["total_tokens"] + 21104
+      and after["codex_day"]["model_list_requests"] == before["codex_day"].get("model_list_requests", 0) + 1,
+      "codex run: Codex's day counts the one model request and its tokens, and the request of the model list apart",
+      json.dumps(after["codex_day"]))
 
 HOOK = os.path.join(ROOT, "bin", "agent-kit-hook")
 with tempfile.TemporaryDirectory() as state:
