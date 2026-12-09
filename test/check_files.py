@@ -8,13 +8,16 @@
 - No Python bytecode (__pycache__/, .pyc) is tracked: it holds the absolute
   path of the checkout where it was written.
 - No tracked file holds a value in the form of a provider's key or token
-  (AGENTS.md, "Build and test"): the tests make their credentials when they
+  (AGENTS.md, "Build and test"; the forms are CREDENTIALS of
+  test/check_public_text.py): the tests make their credentials when they
   run. A prefix alone, as the documents and the proxy's code name it
   (sk-ant-oat, sk-), is not a value. A finding names the file and the line,
   never the value.
 
 Run from the root of the checkout: python3 -I test/check_files.py
 """
+import importlib.util
+import os
 import re
 import subprocess
 import sys
@@ -33,24 +36,15 @@ link = re.compile(r"\]\(([^)\s]+)\)")
 home = re.compile(r"/(Users|home)/[A-Za-z0-9._-]+/")
 home_bytes = re.compile(rb"/(Users|home)/[A-Za-z0-9._-]+/")
 # The forms of the providers' keys and tokens, and the forms that the tests
-# make at run time (a prefix followed by random hex, with or without a dash
-# between them). Each needs a body of 8 or more letters, digits or
-# underscores after its prefix, so a prefix that a document names
-# (sk-ant-oat, sk-ant-admin01-) does not match.
-credentials = [
-    ("a Google API key", rb"AIza[0-9A-Za-z_-]{20,}"),
-    ("an Anthropic key or token", rb"(?<![A-Za-z0-9])sk-ant-(?:[a-z]+[0-9]*-?)?[A-Za-z0-9_]{8,}"),
-    ("an OpenAI key", rb"(?<![A-Za-z0-9])sk-(?:(?:proj|svcacct|admin)-)?[A-Za-z0-9_]{8,}"),
-    ("an OpenAI key", rb"[A-Za-z0-9_-]{4,}T3BlbkFJ"),
-    ("a Google OAuth token", rb"ya29\.[A-Za-z0-9_-]{8,}"),
-    ("a JWT", rb"eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\."),
-    ("a GitHub token", rb"gh[pousr]_[A-Za-z0-9]{20,}"),
-    ("a GitHub token", rb"github_pat_[A-Za-z0-9_]{20,}"),
-    ("an AWS access key", rb"AKIA[0-9A-Z]{16}"),
-    ("a Slack token", rb"xox[abpr]-[0-9A-Za-z-]{8,}"),
-    ("a private key", rb"-----BEGIN [A-Z ]*PRIVATE KEY-----"),
-]
-credentials = [(name, re.compile(form)) for name, form in credentials]
+# make at run time, are listed once, in CREDENTIALS of
+# test/check_public_text.py, which reads the text that a pull request
+# publishes with them. It is loaded by its path, since python3 -I leaves
+# the directory of this script out of the module search path.
+_spec = importlib.util.spec_from_file_location(
+    "check_public_text", os.path.join(os.path.dirname(os.path.abspath(__file__)), "check_public_text.py"))
+_check_public_text = importlib.util.module_from_spec(_spec)
+_spec.loader.exec_module(_check_public_text)
+credentials = [(name, re.compile(form.encode())) for name, form in _check_public_text.CREDENTIALS]
 
 for p in tracked:
     if "__pycache__/" in p or p.endswith((".pyc", ".pyo")):
