@@ -1,0 +1,17 @@
+{
+  "servers": {
+    "docs": {"url": "http://mcp:9100/mcp/json"},
+    "docs-sse": {"url": "http://mcp:9100/mcp/sse"},
+    "docs-chunked": {"url": "http://mcp:9100/mcp/chunked"},
+    "docs-open": {"url": "http://mcp:9100/mcp/chunked", "allow_unpinned": true},
+    "docs-switch": {"url": "http://mcp:9100/mcp"},
+    "docs-resume": {"url": "http://mcp:9100/mcp/resume"},
+    "accel": {"url": "http://mcp:9100/mcp/accel"},
+    "many": {"url": "http://mcp:9100/mcp/many"},
+    "limited": {"url": "http://mcp:9100/mcp/json?team=a&key=QUERY-SECRET-7d1e", "allow": ["echo", "search"]},
+    "signin": {"url": "http://mcp:9100/oauth/mcp"},
+    "gone": {"url": "http://mcp:9199/mcp/json?key=QUERY-SECRET-7d1e", "allow_unpinned": true},
+    "bad name": {"url": "http://mcp:9100/mcp/json"},
+    "with-user": {"url": "http://user:pass@mcp:9100/mcp/json"}
+  }
+}

@@ -1,5 +1,6 @@
 # The local ngx_mruby of the kit (the proxy of the API key track, and the
-# telemetry receiver and hook endpoint of the subscription track), on the
+# telemetry receiver, the hook endpoint and the relay of remote MCP servers
+# of the subscription track), on the
 # image that ngx_mruby publishes, with the configuration, the Ruby code and
 # the dashboard of proxy/ mounted read-only. It listens on 127.0.0.1 only.
 #
@@ -17,6 +18,10 @@ services:
       # The user's rule files (bin/agent-kit-start points it at the rules
       # directory of the kit's state directory).
       - ${AGENT_KIT_RULES_DIR:-./proxy/user-rules}:/etc/nginx/kit-user-rules:ro
+      # The MCP servers behind the kit (servers.json) and their saved pins
+      # (pins.json): bin/agent-kit-start points it at the directory mcp of
+      # the kit's state directory.
+      - ${AGENT_KIT_MCP_DIR:-./proxy/mcp-none}:/etc/nginx/kit-mcp:ro
     environment:
       AGENT_KIT_BUDGET_DAY_TOKENS: ${AGENT_KIT_BUDGET_DAY_TOKENS:-}
       AGENT_KIT_BUDGET_SESSION_TOKENS: ${AGENT_KIT_BUDGET_SESSION_TOKENS:-}

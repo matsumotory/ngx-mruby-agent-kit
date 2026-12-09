@@ -1,7 +1,9 @@
 # The tests' additions to compose.yaml (test/run.sh): the proxy talks to
 # the mock providers of test/mock_upstream.rb instead of the real APIs, and
-# the mocks are published on 127.0.0.1 so that the tests can compare what
-# the proxy passes on with what the mock sends. No real provider is called.
+# to the mock MCP server of test/mock_mcp.py, which servers.json of the
+# tests registers (test/run.sh mounts it). The mocks are published on
+# 127.0.0.1 so that the tests can compare what the proxy passes on with
+# what the mock sends. No real provider or MCP server is called.
 services:
   proxy:
     volumes:
@@ -9,6 +11,8 @@ services:
       - ./test/rules:/etc/nginx/kit-user-rules:ro
     depends_on:
       mock:
+        condition: service_healthy
+      mcp:
         condition: service_healthy
 
   mock:
@@ -22,6 +26,23 @@ services:
       - "127.0.0.1:${AGENT_KIT_TEST_MOCK_OPENAI_PORT:-18432}:9002"
     healthcheck:
       test: ["CMD", "ruby", "-rsocket", "-e", "Socket.tcp('127.0.0.1', 9001, connect_timeout: 1).close; Socket.tcp('127.0.0.1', 9002, connect_timeout: 1).close"]
+      start_period: 30s
+      start_interval: 1s
+      interval: 30s
+      timeout: 3s
+      retries: 3
+
+  mcp:
+    image: python:3.13-slim
+    init: true
+    command: ["python3", "-I", "/mock/mock_mcp.py", "--bind", "0.0.0.0", "--port", "9100",
+              "--token", "test-mcp-token-0123456789abcdef", "--sse-pause", "1"]
+    volumes:
+      - ./test/mock_mcp.py:/mock/mock_mcp.py:ro
+    ports:
+      - "127.0.0.1:${AGENT_KIT_TEST_MOCK_MCP_PORT:-18433}:9100"
+    healthcheck:
+      test: ["CMD", "python3", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:9100/__mock/health', timeout=1)"]
       start_period: 30s
       start_interval: 1s
       interval: 30s

@@ -469,18 +469,199 @@ function renderTelemetry(t) {
   return true;
 }
 
+// --- The remote MCP servers behind the kit ---
+
+// What a stop of the kit means, by its kind.
+const STOP_WORDS = {
+  not_allowed: "not in the allow-list",
+  changed: "description changed",
+  not_pinned: "not pinned",
+};
+
+// The allowed tools: their names, or words when every tool (or none) is.
+function allowedCell(tag, s) {
+  if (!s.allow) return el(tag, "every tool");
+  if (!s.allow.length) return el(tag, "none");
+  return el(tag, s.allow.join(", "), "id");
+}
+
+// A tool's name as one word of a shell command, quoted when it needs it.
+function shellWord(s) {
+  return /^[A-Za-z0-9._/:@+=,-]+$/.test(s) ? s : `'${s.split("'").join("'\\''")}'`;
+}
+
+// The state of the tool descriptions of a server, in words; red only on
+// the words that say that calls are stopped.
+function descriptionParts(s) {
+  if (s.oauth) return [part("asks for an OAuth sign-in: not relayed", true)];
+  const list = [part(`${n(s.pinned)} pinned`)];
+  if (s.changed.length) list.push(part(`${s.changed.map((c) => c.tool).join(", ")} changed: stopped until accepted`, true));
+  if (s.unread) {
+    list.push(part(`last list not read (${s.unread.why})`));
+    list.push(s.allow_unpinned ? part("calls run without a check of their descriptions (allowed for this server)")
+      : part("every call stopped until a list is read", true));
+  } else if (s.allow_unpinned) {
+    list.push(part("tools that are not pinned run"));
+  }
+  return list;
+}
+
+function mcpAttention(m) {
+  const items = [];
+  for (const e of m.load_errors || []) {
+    items.push([null, `An MCP server of servers.json was not loaded: ${e}. Fix it with agent-kit-mcp, then run agent-kit-start.`]);
+  }
+  if (m.pins_full) {
+    items.push([null, `The kit's memory for pinned tool descriptions was full at ${when(m.pins_full.at)}, so it stops ` +
+      "every call to each server whose list it could not record. Free it with agent-kit-mcp forget <server> for a " +
+      "server that you no longer use (or agent-kit-mcp remove <server>, then agent-kit-start); the next list of " +
+      "each stopped server is then recorded."]);
+  }
+  for (const s of m.servers) {
+    if (s.oauth) {
+      items.push([null, `The MCP server ${s.name} asked for an OAuth sign-in at ${when(s.oauth.at)}. The kit does not ` +
+        "relay an OAuth token, so it relays nothing to this server. Point the agent at the server directly " +
+        `(agent-kit-mcp connect claude-code ${s.name} undo, or codex), or remove it with agent-kit-mcp remove ${s.name}. ` +
+        "If the server also takes a token in a header and refused yours, renew the token, then run " +
+        `agent-kit-mcp forget ${s.name}.`]);
+    }
+    for (const c of s.changed) {
+      items.push([null, `The MCP server ${s.name} changed the description or the input schema of ${c.tool} at ` +
+        `${when(c.at)}, so the kit stops its calls. See the change with agent-kit-mcp diff ${s.name} ` +
+        `${shellWord(c.tool)}, which prints the command that accepts it if you trust it.`]);
+    }
+    if (s.unread && !s.allow_unpinned) {
+      items.push([null, `The kit could not read the last tool list of the MCP server ${s.name} (${s.unread.why}) at ` +
+        `${when(s.unread.at)}, so it cannot tell whether a description changed, and it stops every call to this ` +
+        "server until it reads a list. Reconnect the server in the agent so that it lists its tools again; or, to " +
+        `let the calls run without that check, run agent-kit-mcp set ${s.name} --allow-unpinned, then agent-kit-start.`]);
+    }
+  }
+  const hourAgo = Date.now() / 1000 - 3600;
+  const unread = new Set(m.servers.filter((s) => s.unread && !s.allow_unpinned).map((s) => s.name));
+  for (const c of m.stopped_calls || []) {
+    // A change and a list that could not be read have an item of their own.
+    if (c.at < hourAgo || c.kind === "changed" || (c.kind === "not_pinned" && unread.has(c.server))) continue;
+    const next = c.kind === "not_allowed"
+      ? `If the call was needed, add the tool to the allow-list: agent-kit-mcp set ${c.server} --allow-more ` +
+        `${shellWord(c.tool)}, then agent-kit-start.`
+      : "Reconnect the server in the agent so that it lists its tools again; or let tools that are not pinned run: " +
+        `agent-kit-mcp set ${c.server} --allow-unpinned, then agent-kit-start.`;
+    items.push([null, `The kit stopped a call of ${c.tool} on the MCP server ${c.server} at ${when(c.at)}: ` +
+      `${STOP_WORDS[c.kind] || c.kind}. ${next}`]);
+  }
+  return items;
+}
+
+// Why the kit stopped the calls of a tool: each reason with its count.
+function stopReasons(t) {
+  const list = Object.keys(STOP_WORDS).filter((k) => t[k]).map((k) => `${STOP_WORDS[k]} ×${n(t[k])}`);
+  return list.length ? list.join(", ") : "-";
+}
+
+function renderMcpServers(m) {
+  const rows = document.getElementById("mcp-rows");
+  const cards = document.getElementById("mcp-cards");
+  rows.replaceChildren();
+  cards.replaceChildren();
+  for (const s of m.servers) {
+    const t = s.today;
+    const tr = el("tr");
+    const first = el("td");
+    first.append(el("span", s.name, "id"), el("div", s.where, "muted id"));
+    tr.append(first, allowedCell("td", s), pieces("td", descriptionParts(s), ", "),
+      el("td", n(t.requests), "num"), el("td", n(t.calls), "num"),
+      el("td", n(t.stopped), t.stopped ? "num alert" : "num"), el("td", n(t.errors), "num"), el("td", when(s.last)));
+    rows.appendChild(tr);
+
+    const li = el("li");
+    li.append(el("p", s.name, "id"), el("p", s.where, "muted id"));
+    const dl = el("dl");
+    dl.append(el("dt", "Allowed tools"), allowedCell("dd", s));
+    dl.append(el("dt", "Descriptions"), pieces("dd", descriptionParts(s), ", "));
+    for (const [k, v] of [["Requests today", t.requests], ["Calls today", t.calls]]) dl.append(el("dt", k), el("dd", n(v), "num"));
+    dl.append(el("dt", "Stopped today"), el("dd", n(t.stopped), t.stopped ? "num alert" : "num"));
+    dl.append(el("dt", "Errors today"), el("dd", n(t.errors), "num"));
+    dl.append(el("dt", "Last request"), el("dd", when(s.last)));
+    li.appendChild(dl);
+    cards.appendChild(li);
+  }
+}
+
+function renderMcpTools(m) {
+  const list = m.tools.slice().sort((a, b) => a.server.localeCompare(b.server) || b.n - a.n || a.tool.localeCompare(b.tool));
+  const rows = document.getElementById("mcp-tool-rows");
+  const cards = document.getElementById("mcp-tool-cards");
+  rows.replaceChildren();
+  cards.replaceChildren();
+  for (const t of list) {
+    const tr = el("tr");
+    tr.append(el("td", t.server, "id"), el("td", t.tool, "id"), el("td", n(t.n), "num"),
+      el("td", n(t.stopped), t.stopped ? "num alert" : "num"), el("td", stopReasons(t)), el("td", n(t.errors), "num"),
+      el("td", ms(t.ms), "num"), el("td", ms(t.max), "num"), el("td", when(t.last)));
+    rows.appendChild(tr);
+    const li = el("li");
+    const head = el("p");
+    head.append(el("span", t.tool, "id"), el("span", ` · ${t.server}`, "muted"));
+    const dl = el("dl");
+    dl.append(el("dt", "Calls"), el("dd", n(t.n), "num"), el("dt", "Stopped"),
+      el("dd", n(t.stopped), t.stopped ? "num alert" : "num"));
+    if (t.stopped) dl.append(el("dt", "Why stopped"), el("dd", stopReasons(t)));
+    for (const [k, v] of [["Errors", n(t.errors)], ["Total time", ms(t.ms)], ["Longest", ms(t.max)]]) {
+      dl.append(el("dt", k), el("dd", v, "num"));
+    }
+    dl.append(el("dt", "Last call"), el("dd", when(t.last)));
+    li.append(head, dl);
+    cards.appendChild(li);
+  }
+  document.getElementById("mcp-tools").hidden = list.length === 0;
+}
+
+function renderMcpStopped(calls) {
+  const rows = document.getElementById("mcp-stopped-rows");
+  const cards = document.getElementById("mcp-stopped-cards");
+  rows.replaceChildren();
+  cards.replaceChildren();
+  for (const c of calls) {
+    const tr = el("tr");
+    tr.append(el("td", when(c.at), "nowrap"), el("td", c.server, "id nowrap"), el("td", c.tool, "id"),
+      pieces("td", [part(`stopped, ${STOP_WORDS[c.kind] || c.kind}`, true), part(c.reason)], ": "));
+    rows.appendChild(tr);
+    const li = el("li");
+    const head = el("p");
+    head.append(`${when(c.at)} · `, el("span", c.tool, "id"), " on ", el("span", c.server, "id"), ": ",
+      el("span", `stopped, ${STOP_WORDS[c.kind] || c.kind}`, "alert"));
+    li.append(head, el("p", c.reason, "muted"));
+    cards.appendChild(li);
+  }
+  document.getElementById("mcp-stopped").hidden = calls.length === 0;
+}
+
+// Returns true when a server is registered.
+function renderMcp(m) {
+  const any = !!m && m.servers.length > 0;
+  document.getElementById("mcp").hidden = !any;
+  if (!any) return false;
+  renderMcpServers(m);
+  renderMcpTools(m);
+  renderMcpStopped(m.stopped_calls || []);
+  return true;
+}
+
 function render(summary) {
   const sessions = summary.sessions.slice().sort((a, b) => b.total_tokens - a.total_tokens || b.last - a.last);
   const limit = summary.budgets.session_tokens;
   const t = summary.telemetry;
-  renderAttention(attention(summary, sessions).concat(t ? telAttention(t) : []));
+  const m = summary.mcp;
+  renderAttention(attention(summary, sessions).concat(t ? telAttention(t) : [], m ? mcpAttention(m) : []));
   renderDay(summary);
   renderTable(sessions, limit);
   renderCards(sessions, limit);
   const none = sessions.length === 0;
   const proxyUsed = !none || summary.day.requests > 0;
   const telUsed = t ? renderTelemetry(t) : false;
-  document.getElementById("empty").hidden = proxyUsed || telUsed;
+  const mcpUsed = renderMcp(m);
+  document.getElementById("empty").hidden = proxyUsed || telUsed || mcpUsed;
   ["sessions", "brief", "details"].forEach((id) => { document.getElementById(id).hidden = none; });
   ["proxy-h", "today"].forEach((id) => { document.getElementById(id).hidden = !proxyUsed; });
   const notes = [];
@@ -494,6 +675,12 @@ function render(summary) {
       "the project directory that the hooks report, and for a stopped call its rule and reason; it keeps no email, " +
       "account id, prompt or tool input.");
   }
+  if (mcpUsed) {
+    notes.push("Under \"MCP servers behind the kit\", the kit counts the requests and the tool calls per server, tool " +
+      "and day (UTC), and their time until the response ended. Errors are responses with an HTTP error and servers " +
+      "that did not answer; an error inside a response with status 200 is not counted, because the kit does not read " +
+      "the results. The kit keeps no token, argument or result.");
+  }
   document.getElementById("note").textContent = notes.join(" ");
 }
 
@@ -506,7 +693,8 @@ async function refresh() {
     render(await res.json());
     lastRead = Date.now() / 1000;
     status.className = "muted";
-    status.textContent = "Model requests through the local proxy, and what Claude Code reports to the kit. " +
+    status.textContent = "Model requests through the local proxy, what Claude Code reports to the kit, and the MCP " +
+      "servers behind it. " +
       `Updated ${when(lastRead)}; the page reads again every 5 seconds.`;
     parts.forEach((s) => s.classList.remove("stale"));
   } catch (e) {

@@ -306,7 +306,8 @@ module Kit
       },
       'sessions' => rows,
       'truncated' => seen.length > SUMMARY_SESSIONS || ids.length >= 1024,
-      'telemetry' => Telemetry.summary
+      'telemetry' => Telemetry.summary,
+      'mcp' => MCP.summary
     }
     r.content_type = 'application/json'
     r.headers_out['Cache-Control'] = 'no-store'
@@ -326,15 +327,8 @@ module Kit
     v = Nginx::Var.new
     v.kit_api = 'control'
     return plain_error(r, 405, 'use POST') unless r.method == 'POST'
-    return plain_error(r, 403, 'the control endpoints are off: no AGENT_KIT_CONTROL_TOKEN') unless @control_token
+    return unless control_allowed?(r)
 
-    given = repeated?(r.headers_in, 'Authorization') ? nil : bearer(header(r.headers_in, 'Authorization'))
-    unless given && same_string?(given, @control_token)
-      v.kit_credential = given ? 'other' : 'none'
-      return plain_error(r, 401, 'this endpoint needs the control token of the kit')
-    end
-
-    v.kit_credential = 'control_token'
     removed = 0
     [[SESSIONS, ['i:', 's:', 'd:']], [BUDGET, ['day:', 'session:']]].each do |name, prefixes|
       dict = Nginx::SharedDict[name]
@@ -348,9 +342,30 @@ module Kit
       end
     end
     removed += Telemetry.reset
+    removed += MCP.reset
     r.content_type = 'application/json'
     Nginx.rputs JSON.generate({ 'removed' => removed })
     Nginx.return Nginx::HTTP_OK
+  end
+
+  # True when the request carries the control token. Otherwise it answers
+  # the request (403 when the control endpoints are off, 401 without the
+  # token) and returns false.
+  def control_allowed?(r)
+    v = Nginx::Var.new
+    unless @control_token
+      plain_error(r, 403, 'the control endpoints are off: no AGENT_KIT_CONTROL_TOKEN')
+      return false
+    end
+
+    given = repeated?(r.headers_in, 'Authorization') ? nil : bearer(header(r.headers_in, 'Authorization'))
+    unless given && same_string?(given, @control_token)
+      v.kit_credential = given ? 'other' : 'none'
+      plain_error(r, 401, 'this endpoint needs the control token of the kit')
+      return false
+    end
+    v.kit_credential = 'control_token'
+    true
   end
 
   # Compares two strings in a time that does not depend on where they
@@ -372,6 +387,6 @@ module Kit
   def not_found(r)
     Nginx::Var.new.kit_api = 'none'
     plain_error(r, 404, 'not found: this proxy serves /v1/messages, /v1/responses, /v1/models, /otlp/v1/logs, ' \
-                         '/hooks/claude-code, /api/summary and /')
+                         '/hooks/claude-code, /mcp/<name>, /api/summary and /')
   end
 end

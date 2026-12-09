@@ -3,7 +3,10 @@
 - Every relative link of a Markdown file points at a file or directory
   that git tracks (anchors are not checked).
 - No tracked file contains the home directory of a person's machine
-  (/Users/<name>/ or /home/<name>/), which would leak a local path.
+  (/Users/<name>/ or /home/<name>/), which would leak a local path. Files
+  that are not UTF-8 text are searched as bytes.
+- No Python bytecode (__pycache__/, .pyc) is tracked: it holds the absolute
+  path of the checkout where it was written.
 
 Run from the root of the checkout: python3 -I test/check_files.py
 """
@@ -23,11 +26,20 @@ for p in tracked:
 errors = []
 link = re.compile(r"\]\(([^)\s]+)\)")
 home = re.compile(r"/(Users|home)/[A-Za-z0-9._-]+/")
+home_bytes = re.compile(rb"/(Users|home)/[A-Za-z0-9._-]+/")
 
 for p in tracked:
+    if "__pycache__/" in p or p.endswith((".pyc", ".pyo")):
+        errors.append(f"{p}: Python bytecode is not tracked (it holds the path of the checkout)")
     try:
-        text = open(p, encoding="utf-8").read()
-    except (UnicodeDecodeError, IsADirectoryError, FileNotFoundError):
+        raw = open(p, "rb").read()
+    except (IsADirectoryError, FileNotFoundError):
+        continue
+    try:
+        text = raw.decode("utf-8")
+    except UnicodeDecodeError:
+        if home_bytes.search(raw):
+            errors.append(f"{p}: contains a local home directory path")
         continue
     if p != "test/check_files.py" and home.search(text):
         errors.append(f"{p}: contains a local home directory path")

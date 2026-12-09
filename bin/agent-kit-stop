@@ -1,6 +1,13 @@
 #!/bin/sh
 # Stops and removes the containers of the local proxy that agent-kit-start
-# started. The records of the sessions are lost with them.
+# started. The records of the sessions are lost with them; the pins of the
+# MCP tools are saved in the kit's state directory.
 set -eu
 ROOT=$(cd "$(dirname "$0")/.." && pwd -P)
-docker compose --project-name ngx-mruby-agent-kit --project-directory "$ROOT" -f "$ROOT/compose.yaml" down
+compose() { docker compose --project-name ngx-mruby-agent-kit --project-directory "$ROOT" -f "$ROOT/compose.yaml" "$@"; }
+# The pins of the MCP tools are in the proxy's memory: they are saved
+# first, and agent-kit-start puts them back.
+if [ -n "$(compose ps --status running -q proxy 2>/dev/null)" ]; then
+  "$ROOT/bin/agent-kit-mcp" save-pins >/dev/null || echo "agent-kit-stop: the pins of the MCP tools were not saved" >&2
+fi
+compose down

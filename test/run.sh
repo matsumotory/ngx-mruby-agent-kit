@@ -4,8 +4,9 @@
 #
 # The proxy checks start the proxy and the mock providers with Docker
 # Compose, under the project name agent-kit-test, on 127.0.0.1 ports
-# AGENT_KIT_TEST_PORT (18421), AGENT_KIT_TEST_MOCK_ANTHROPIC_PORT (18431)
-# and AGENT_KIT_TEST_MOCK_OPENAI_PORT (18432), and remove them at the end.
+# AGENT_KIT_TEST_PORT (18421), AGENT_KIT_TEST_MOCK_ANTHROPIC_PORT (18431),
+# AGENT_KIT_TEST_MOCK_OPENAI_PORT (18432) and AGENT_KIT_TEST_MOCK_MCP_PORT
+# (18433, the mock MCP server), and remove them at the end.
 # They call no real provider. Without Docker, the run fails; set
 # AGENT_KIT_SKIP_DOCKER=1 to run the other checks only, and say so in the
 # pull request.
@@ -15,9 +16,35 @@ ROOT=$(pwd -P)
 
 echo "== tracked files"
 python3 -I test/check_files.py
+# The check itself finds Python bytecode and a home path inside a file that
+# is not text, in a scratch repository.
+CF=$(mktemp -d "${TMPDIR:-/tmp}/agent-kit-check-files.XXXXXX")
+mkdir -p "$CF/scripts/__pycache__"
+printf '\000\001/%s/someone/code/x.py\000' Users > "$CF/blob.bin"
+printf 'x' > "$CF/scripts/__pycache__/m.cpython-314.pyc"
+( cd "$CF" && git init -q && git add -f blob.bin scripts/__pycache__/m.cpython-314.pyc && python3 -I "$ROOT/test/check_files.py" ) > "$CF/out" 2>&1 && cf=0 || cf=$?
+if [ "$cf" -ne 0 ] && grep -q "blob.bin: contains a local home directory path" "$CF/out" \
+    && grep -q "__pycache__/m.cpython-314.pyc: Python bytecode" "$CF/out"; then
+  echo "ok - check_files finds bytecode and a home path in a binary file"
+else
+  cat "$CF/out"; rm -rf "$CF"; echo "not ok - check_files finds bytecode and a home path in a binary file"; exit 1
+fi
+rm -rf "$CF"
 
 echo "== settings: setup and undo of each agent"
 sh test/settings_test.sh
+
+echo "== MCP servers: setup and undo of each agent"
+sh test/mcp_settings_test.sh
+
+echo "== the MCP test refuses a state directory that is not temporary"
+if out=$(python3 -I test/mcp_test.py 1 1 true true "$ROOT" 2>&1); then
+  echo "not ok - test/mcp_test.py ran with the checkout as its state directory"; exit 1
+fi
+case $out in
+  *"not inside a temporary STATE_DIR"*) echo "ok - test/mcp_test.py stops before writing into another directory" ;;
+  *) echo "$out"; echo "not ok - test/mcp_test.py stops before writing into another directory"; exit 1 ;;
+esac
 
 echo "== plugin manifests"
 python3 -I -c '
@@ -66,8 +93,26 @@ AGENT_KIT_DAY_STOP_COST_USD=0.5
 export AGENT_KIT_PORT AGENT_KIT_TEST_MOCK_ANTHROPIC_PORT AGENT_KIT_TEST_MOCK_OPENAI_PORT \
   AGENT_KIT_BUDGET_SESSION_TOKENS AGENT_KIT_BUDGET_DAY_TOKENS AGENT_KIT_CONTROL_TOKEN \
   AGENT_KIT_HOOK_TOKEN AGENT_KIT_RULES AGENT_KIT_MCP_ALLOW AGENT_KIT_DAY_WARN_TOKENS AGENT_KIT_DAY_STOP_COST_USD
+# The kit's state directory of the MCP tests: kit.env with the port and the
+# control token for bin/agent-kit-mcp, and the directory mcp with the
+# servers of test/mcp/servers.json, which the proxy mounts.
+# It is a temporary directory, never the kit's real state directory:
+# test/mcp_test.py stops when it is not, and runs bin/agent-kit-mcp with
+# HOME, CLAUDE_CONFIG_DIR, CODEX_HOME and every XDG_* directory inside it.
+# Docker itself keeps the real HOME, where its own configuration is.
+STATE=$(mktemp -d "${TMPDIR:-/tmp}/agent-kit-mcp.XXXXXX")
+case $STATE in
+  "${TMPDIR:-/tmp}"/*) ;;
+  *) echo "test/run.sh: $STATE is not a temporary directory; stopping" >&2; exit 1 ;;
+esac
+mkdir -p "$STATE/mcp"
+cp test/mcp/servers.json "$STATE/mcp/servers.json"
+printf 'AGENT_KIT_PORT=%s\nAGENT_KIT_CONTROL_TOKEN=%s\n' "$AGENT_KIT_PORT" "$AGENT_KIT_CONTROL_TOKEN" > "$STATE/kit.env"
+AGENT_KIT_MCP_DIR="$STATE/mcp"
+AGENT_KIT_TEST_MOCK_MCP_PORT=${AGENT_KIT_TEST_MOCK_MCP_PORT:-18433}
+export AGENT_KIT_MCP_DIR AGENT_KIT_TEST_MOCK_MCP_PORT
 COMPOSE="docker compose --project-name agent-kit-test --project-directory $ROOT -f $ROOT/compose.yaml -f $ROOT/test/compose.test.yaml"
-trap '$COMPOSE down --remove-orphans >/dev/null 2>&1 || true' EXIT
+trap '$COMPOSE down --remove-orphans >/dev/null 2>&1 || true; rm -rf "$STATE"' EXIT
 $COMPOSE down --remove-orphans >/dev/null 2>&1 || true
 $COMPOSE up -d --wait
 status=0
@@ -76,6 +121,11 @@ python3 -I test/proxy_test.py "$AGENT_KIT_PORT" "$AGENT_KIT_TEST_MOCK_ANTHROPIC_
 if [ "$status" -eq 0 ]; then
   echo "== the subscription track: telemetry, hooks and rules"
   python3 -I test/companion_test.py "$AGENT_KIT_PORT" "$COMPOSE logs --no-log-prefix proxy" || status=$?
+fi
+if [ "$status" -eq 0 ]; then
+  echo "== MCP servers behind the kit"
+  python3 -I test/mcp_test.py "$AGENT_KIT_PORT" "$AGENT_KIT_TEST_MOCK_MCP_PORT" \
+    "$COMPOSE logs --no-log-prefix proxy" "$COMPOSE" "$STATE" || status=$?
 fi
 if [ "$status" -ne 0 ]; then
   echo "== the proxy's error log"

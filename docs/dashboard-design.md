@@ -1,14 +1,17 @@
 # Design of the dashboard
 
 The dashboard (`proxy/dashboard/`) is one page on `127.0.0.1` that a
-developer opens next to a coding agent. It shows two sources on the same
-page:
+developer opens next to a coding agent. It shows three sources on the
+same page:
 
 - the model requests that went through the local proxy (the API key
   track): tokens per session, budgets, refused credentials;
 - what Claude Code itself reports to the kit (the subscription track): its
   telemetry events (`api_request`, `tool_result`, `tool_decision`) and the
-  tool calls that the kit's rules stopped through its hooks.
+  tool calls that the kit's rules stopped through its hooks;
+- the remote MCP servers behind the kit: the calls that went through it
+  per server and tool, the calls that it stopped, and the state of the
+  pinned tool descriptions.
 
 This file records the sources that the design rests on, the principles
 that the page follows and those it does not, and the layout that follows
@@ -22,7 +25,10 @@ The reader is the developer who runs the agent. They open the page:
 1. to learn whether something stops or fails the agent now, and what to
    do about it (a budget used up, a provider's error, a refused
    credential, a prompt stopped at the day's threshold, a tool call
-   stopped by a rule);
+   stopped by a rule, an MCP tool whose description changed, an MCP server
+   that asks for OAuth, an MCP server whose list of tools the kit could not
+   read, a full store of pinned descriptions, an MCP tool call that the
+   kit stopped);
 2. to see what today's work used: requests, tokens, and for the
    subscription track the estimated cost at list price;
 3. to compare sessions and projects: which used the most, with which
@@ -132,7 +138,21 @@ In order, each section shown only when it has something to show:
      failures, refusals);
    - tool calls stopped by the rules: when, session, tool, rule, reason;
    - the rules in force, with where each comes from.
-5. The notes: what the figures are and what the kit does not keep.
+5. **MCP servers behind the kit**:
+   - servers: where each relays to (the scheme and host of its URL only,
+     since a path or a query may hold a key), the allowed tools, the state
+     of the pins (how many, which changed, a list that could not be read,
+     OAuth), and today's requests, calls, stopped calls and errors;
+   - tool calls of the day per server and tool: calls, stopped calls with
+     their reasons, errors, total and longest time, last call;
+   - tool calls stopped by the kit: when, server, tool, and the reason that
+     the agent got, after the words "stopped" and the kind of stop, in red
+     at both widths.
+6. The notes: what the figures are and what the kit does not keep.
 
-A section of a track that has no data is hidden; when neither track has
-data, one paragraph says how to set up each.
+A section of a track that has no data is hidden; when no source has
+data, one paragraph says how to set up each. The section of the MCP
+servers is shown when a server is registered. It uses the same kinds of
+display as the others (tables of a few columns that reflow on a narrow
+screen, the reasons in words, red only on what stops calls), so it adds
+no principle to those above.

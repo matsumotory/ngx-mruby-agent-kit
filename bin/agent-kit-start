@@ -4,7 +4,8 @@
 # kit's state directory, which this script creates on its first run with a
 # new control token and a new hook token; edit it to set a port, budgets,
 # rules or thresholds (README.md). The user's rule files are in the
-# directory rules beside it.
+# directory rules beside it, and the MCP servers behind the kit in the
+# directory mcp.
 set -eu
 ROOT=$(cd "$(dirname "$0")/.." && pwd -P)
 STATE=${AGENT_KIT_STATE_DIR:-${XDG_STATE_HOME:-$HOME/.local/state}/ngx-mruby-agent-kit}
@@ -57,11 +58,23 @@ AGENT_KIT_DAY_WARN_COST_USD=
 AGENT_KIT_DAY_STOP_COST_USD=
 END
 fi
-mkdir -p "$STATE/rules"
+mkdir -p "$STATE/rules" "$STATE/mcp"
+chmod 700 "$STATE/mcp"
 AGENT_KIT_RULES_DIR="$STATE/rules"
-export AGENT_KIT_RULES_DIR
+# The MCP servers behind the kit (servers.json, which bin/agent-kit-mcp
+# writes) and their saved pins (pins.json).
+AGENT_KIT_MCP_DIR="$STATE/mcp"
+export AGENT_KIT_RULES_DIR AGENT_KIT_MCP_DIR
+compose() { docker compose --project-name ngx-mruby-agent-kit --project-directory "$ROOT" -f "$ROOT/compose.yaml" --env-file "$ENV_FILE" "$@"; }
 
-docker compose --project-name ngx-mruby-agent-kit --project-directory "$ROOT" \
-  -f "$ROOT/compose.yaml" --env-file "$ENV_FILE" up -d --wait
+# A changed kit.env makes Compose create the container again, which loses
+# the pins of the MCP tools in its memory: they are saved first.
+if [ -n "$(compose ps --status running -q proxy 2>/dev/null)" ]; then
+  "$ROOT/bin/agent-kit-mcp" save-pins >/dev/null || echo "agent-kit-start: the pins of the MCP tools were not saved" >&2
+fi
+compose up -d --wait
+# When the container was not created again, nginx reads its configuration
+# again, so that changed rule files and a changed servers.json take effect.
+compose exec -T proxy nginx -s reload
 port=$(sed -n 's/^AGENT_KIT_PORT=//p' "$ENV_FILE" | tail -1)
 echo "ngx-mruby-agent-kit: the proxy listens on http://127.0.0.1:${port:-18420} (dashboard: http://127.0.0.1:${port:-18420}/)"
