@@ -1,6 +1,7 @@
-# The local proxy of the API key track: ngx_mruby on the image that
-# ngx_mruby publishes, with the configuration, the Ruby code and the
-# dashboard of proxy/ mounted read-only. It listens on 127.0.0.1 only.
+# The local ngx_mruby of the kit (the proxy of the API key track, and the
+# telemetry receiver and hook endpoint of the subscription track), on the
+# image that ngx_mruby publishes, with the configuration, the Ruby code and
+# the dashboard of proxy/ mounted read-only. It listens on 127.0.0.1 only.
 #
 # bin/agent-kit-start runs it with the project name ngx-mruby-agent-kit and
 # an env file of the kit's settings (README.md lists them).
@@ -13,10 +14,20 @@ services:
       - ./proxy/nginx.conf:/etc/nginx/nginx.conf:ro
       - ./proxy:/etc/nginx/kit:ro
       - ./proxy/upstreams.conf:/etc/nginx/kit-upstreams.conf:ro
+      # The user's rule files (bin/agent-kit-start points it at the rules
+      # directory of the kit's state directory).
+      - ${AGENT_KIT_RULES_DIR:-./proxy/user-rules}:/etc/nginx/kit-user-rules:ro
     environment:
       AGENT_KIT_BUDGET_DAY_TOKENS: ${AGENT_KIT_BUDGET_DAY_TOKENS:-}
       AGENT_KIT_BUDGET_SESSION_TOKENS: ${AGENT_KIT_BUDGET_SESSION_TOKENS:-}
       AGENT_KIT_CONTROL_TOKEN: ${AGENT_KIT_CONTROL_TOKEN:-}
+      AGENT_KIT_HOOK_TOKEN: ${AGENT_KIT_HOOK_TOKEN:-}
+      AGENT_KIT_RULES: ${AGENT_KIT_RULES-no-push-to-main}
+      AGENT_KIT_MCP_ALLOW: ${AGENT_KIT_MCP_ALLOW:-}
+      AGENT_KIT_DAY_WARN_TOKENS: ${AGENT_KIT_DAY_WARN_TOKENS:-}
+      AGENT_KIT_DAY_STOP_TOKENS: ${AGENT_KIT_DAY_STOP_TOKENS:-}
+      AGENT_KIT_DAY_WARN_COST_USD: ${AGENT_KIT_DAY_WARN_COST_USD:-}
+      AGENT_KIT_DAY_STOP_COST_USD: ${AGENT_KIT_DAY_STOP_COST_USD:-}
       NGINX_ENTRYPOINT_QUIET_LOGS: "1"
     healthcheck:
       test: ["CMD", "curl", "-fsS", "-o", "/dev/null", "http://127.0.0.1:8080/api/summary"]

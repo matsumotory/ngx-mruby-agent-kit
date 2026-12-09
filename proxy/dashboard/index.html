@@ -10,27 +10,29 @@
 <body>
 <main>
 <h1>ngx-mruby-agent-kit</h1>
-<p id="status" class="muted">Model requests that went through the local proxy. Loading…</p>
+<p id="status" class="muted">Model requests through the local proxy, and what Claude Code reports to the kit. Loading…</p>
 
-<p id="empty" class="lead" hidden>No request yet. Run the plugin's setup skill (in Claude Code, <code>/ngx-mruby-agent-kit:setup</code>; in Codex, the skill <code>setup</code>), start a new session of the agent, and its requests appear here.</p>
+<p id="empty" class="lead" hidden>Nothing recorded yet. To send an agent's model requests through the proxy with your own API key, run the plugin's setup skill (in Claude Code, <code>/ngx-mruby-agent-kit:setup</code>; in Codex, the skill <code>setup</code>). To see what Claude Code reports with a subscription, and to apply the kit's rules to its tool calls, run <code>/ngx-mruby-agent-kit:setup-subscription</code>. Then start a new session of the agent.</p>
 
 <section id="attention" aria-labelledby="attention-h" hidden>
 <h2 id="attention-h">Needs attention</h2>
 <ul id="attention-list"></ul>
 </section>
 
+<h2 id="proxy-h" class="track">Requests through the proxy (API key track)</h2>
+
 <section id="brief" class="narrow" aria-labelledby="brief-h">
-<h2 id="brief-h">Sessions, most tokens first</h2>
+<h3 id="brief-h">Sessions, most tokens first</h3>
 <ol id="brief-list"></ol>
 </section>
 
-<section aria-labelledby="today-h">
-<h2 id="today-h">Today</h2>
+<section id="today" aria-labelledby="today-h">
+<h3 id="today-h">Today</h3>
 <p id="day"></p>
 </section>
 
 <section id="sessions" class="wide" aria-labelledby="sessions-h">
-<h2 id="sessions-h">Sessions of the last 7 days, most tokens first</h2>
+<h3 id="sessions-h">Sessions of the last 7 days, most tokens first</h3>
 <table id="table">
 <thead>
 <tr>
@@ -51,8 +53,78 @@
 </section>
 
 <section id="details" class="narrow" aria-labelledby="details-h">
-<h2 id="details-h">Each session</h2>
+<h3 id="details-h">Each session</h3>
 <ol id="cards"></ol>
+</section>
+
+<section id="tel" aria-labelledby="tel-h" hidden>
+<h2 id="tel-h" class="track">Reported by Claude Code (telemetry and hooks)</h2>
+
+<section aria-labelledby="tel-today-h">
+<h3 id="tel-today-h">Today</h3>
+<p id="tel-day"></p>
+</section>
+
+<section id="tel-projects" aria-labelledby="tel-projects-h">
+<h3 id="tel-projects-h">Projects, highest estimated cost first</h3>
+<table class="wide">
+<thead>
+<tr>
+<th scope="col">Project</th>
+<th scope="col" class="num">Sessions</th>
+<th scope="col" class="num">Requests</th>
+<th scope="col" class="num">Tokens</th>
+<th scope="col" class="num">Est. cost (list price)</th>
+<th scope="col" class="num">Tool calls stopped</th>
+</tr>
+</thead>
+<tbody id="tel-project-rows"></tbody>
+</table>
+<ol id="tel-project-cards" class="narrow"></ol>
+</section>
+
+<section id="tel-sessions" aria-labelledby="tel-sessions-h">
+<h3 id="tel-sessions-h">Sessions of the last 7 days, highest estimated cost first</h3>
+<table class="wide">
+<thead>
+<tr>
+<th scope="col">Session</th>
+<th scope="col">Models</th>
+<th scope="col" class="num">Requests</th>
+<th scope="col" class="num">Tokens</th>
+<th scope="col" class="num">Est. cost (list price)</th>
+<th scope="col" class="num">API time</th>
+<th scope="col" class="num">First token, avg / max</th>
+<th scope="col">Tools</th>
+<th scope="col">Last event</th>
+</tr>
+</thead>
+<tbody id="tel-rows"></tbody>
+</table>
+<ol id="tel-cards" class="narrow"></ol>
+</section>
+
+<section id="tel-stopped" aria-labelledby="tel-stopped-h">
+<h3 id="tel-stopped-h">Tool calls stopped by the rules, newest first</h3>
+<table class="wide">
+<thead>
+<tr>
+<th scope="col">When</th>
+<th scope="col">Session</th>
+<th scope="col">Tool</th>
+<th scope="col">Rule</th>
+<th scope="col">Reason given to Claude</th>
+</tr>
+</thead>
+<tbody id="tel-stopped-rows"></tbody>
+</table>
+<ol id="tel-stopped-cards" class="narrow"></ol>
+</section>
+
+<section id="tel-rules" aria-labelledby="tel-rules-h">
+<h3 id="tel-rules-h">Rules for tool calls</h3>
+<ul id="tel-rule-list"></ul>
+</section>
 </section>
 
 <p id="note" class="muted"></p>

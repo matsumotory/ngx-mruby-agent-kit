@@ -6,6 +6,7 @@ services:
   proxy:
     volumes:
       - ./test/upstreams.mock.conf:/etc/nginx/kit-upstreams.conf:ro
+      - ./test/rules:/etc/nginx/kit-user-rules:ro
     depends_on:
       mock:
         condition: service_healthy

@@ -9,7 +9,7 @@
     {
       "name": "ngx-mruby-agent-kit",
       "source": "./",
-      "description": "Early prototype. A local ngx_mruby proxy for Claude Code's requests made with your own API key: tokens per session and token budgets. A subscription sign-in is never relayed."
+      "description": "Early prototype. With your own API key: a local ngx_mruby proxy for Claude Code's requests, with tokens per session and token budgets. With a subscription: Claude Code's own telemetry and hooks sent to a local ngx_mruby, with a dashboard and tool rules in Ruby. A subscription sign-in is never relayed."
     }
   ]
 }

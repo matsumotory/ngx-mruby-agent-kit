@@ -56,8 +56,16 @@ AGENT_KIT_TEST_MOCK_OPENAI_PORT=${AGENT_KIT_TEST_MOCK_OPENAI_PORT:-18432}
 AGENT_KIT_BUDGET_SESSION_TOKENS=1000
 AGENT_KIT_BUDGET_DAY_TOKENS=100000
 AGENT_KIT_CONTROL_TOKEN=test-control-token-0123456789abcdef
+# The subscription track: every built-in rule in force, one MCP server
+# allowed, and thresholds of the day that test/companion_test.py reaches.
+AGENT_KIT_HOOK_TOKEN=test-hook-token-0123456789abcdef
+AGENT_KIT_RULES=no-push-to-main,mcp-allow-list,no-write-outside-project
+AGENT_KIT_MCP_ALLOW=docs,tracker__read_issue
+AGENT_KIT_DAY_WARN_TOKENS=5000
+AGENT_KIT_DAY_STOP_COST_USD=0.5
 export AGENT_KIT_PORT AGENT_KIT_TEST_MOCK_ANTHROPIC_PORT AGENT_KIT_TEST_MOCK_OPENAI_PORT \
-  AGENT_KIT_BUDGET_SESSION_TOKENS AGENT_KIT_BUDGET_DAY_TOKENS AGENT_KIT_CONTROL_TOKEN
+  AGENT_KIT_BUDGET_SESSION_TOKENS AGENT_KIT_BUDGET_DAY_TOKENS AGENT_KIT_CONTROL_TOKEN \
+  AGENT_KIT_HOOK_TOKEN AGENT_KIT_RULES AGENT_KIT_MCP_ALLOW AGENT_KIT_DAY_WARN_TOKENS AGENT_KIT_DAY_STOP_COST_USD
 COMPOSE="docker compose --project-name agent-kit-test --project-directory $ROOT -f $ROOT/compose.yaml -f $ROOT/test/compose.test.yaml"
 trap '$COMPOSE down --remove-orphans >/dev/null 2>&1 || true' EXIT
 $COMPOSE down --remove-orphans >/dev/null 2>&1 || true
@@ -65,6 +73,10 @@ $COMPOSE up -d --wait
 status=0
 python3 -I test/proxy_test.py "$AGENT_KIT_PORT" "$AGENT_KIT_TEST_MOCK_ANTHROPIC_PORT" \
   "$AGENT_KIT_TEST_MOCK_OPENAI_PORT" "$COMPOSE logs --no-log-prefix proxy" || status=$?
+if [ "$status" -eq 0 ]; then
+  echo "== the subscription track: telemetry, hooks and rules"
+  python3 -I test/companion_test.py "$AGENT_KIT_PORT" "$COMPOSE logs --no-log-prefix proxy" || status=$?
+fi
 if [ "$status" -ne 0 ]; then
   echo "== the proxy's error log"
   $COMPOSE logs --no-log-prefix proxy 2>&1 | grep -v '^{' | tail -40

@@ -6,6 +6,9 @@
     agent_settings.py codex plan  [--port N]
     agent_settings.py codex apply --yes [--port N]
     agent_settings.py codex undo  [--force]
+    agent_settings.py claude-code-subscription plan  [--data-dir DIR] [--port N] [--block-on-failure]
+    agent_settings.py claude-code-subscription apply --yes --data-dir DIR [--port N] [--block-on-failure]
+    agent_settings.py claude-code-subscription undo  [--data-dir DIR] [--force]
 
 plan prints the files that apply would change and the exact lines it would
 add, and changes nothing. apply writes them, only with --yes: the setup
@@ -37,9 +40,21 @@ OPENAI_API_KEY and wire_api "responses", and a profile file
 agent-kit.config.toml beside it that selects the provider, so that
 `codex --profile agent-kit` uses the proxy and plain `codex` does not.
 
+Claude Code, subscription track: the telemetry variables in the env block
+of the user's settings (settings.json in CLAUDE_CONFIG_DIR, ~/.claude by
+default; Claude Code ignores them in a project's settings), which send its
+OpenTelemetry events as OTLP/HTTP JSON to the local ngx_mruby. Apply also
+writes hook.curl, the URL of the hook endpoint and the hook token of
+kit.env, into the plugin's data directory (mode 600), where the plugin's
+hook command reads it, and hook-block-on-failure beside it when the user
+chose to block tool calls and prompts while the proxy does not answer.
+The plan never shows the token. Undo removes the variables as above, and
+the two files.
+
 The state directory is $AGENT_KIT_STATE_DIR, or
 ${XDG_STATE_HOME:-~/.local/state}/ngx-mruby-agent-kit. No key or token is
-read or written by this script.
+read or written by this script, except the kit's own hook token, which
+apply copies from kit.env into the plugin's data directory.
 """
 import argparse
 import difflib
@@ -180,6 +195,19 @@ def remove_added(path, now, added):
         if added["created_env"] and not env:
             del data["env"]
         return (json.dumps(data, indent=2, ensure_ascii=False) + "\n").encode()
+    if added["kind"] == "json-env-keys":
+        try:
+            data = json.loads(now)
+        except ValueError:
+            return None
+        env = data.get("env") if isinstance(data, dict) else None
+        if not isinstance(env, dict) or any(env.get(k) != v for k, v in added["values"].items()):
+            return None
+        for k in added["values"]:
+            del env[k]
+        if added["created_env"] and not env:
+            del data["env"]
+        return (json.dumps(data, indent=2, ensure_ascii=False) + "\n").encode()
     if added["kind"] == "append":
         block = added["bytes"].encode()
         if now.count(block) != 1:
@@ -261,6 +289,98 @@ def claude_new(path, port):
     return old, (json.dumps(data, indent=2, ensure_ascii=False) + "\n").encode(), added
 
 
+# Claude Code, subscription track ------------------------------------------
+
+# Variables that apply refuses to override: its own, and the endpoint of all
+# signals, which a collector of the user's may use (the logs variable of
+# apply would take the logs away from it).
+TELEMETRY_CONFLICTS = ["OTEL_EXPORTER_OTLP_ENDPOINT", "OTEL_EXPORTER_OTLP_LOGS_HEADERS"]
+
+
+def claude_user_settings():
+    base = os.environ.get("CLAUDE_CONFIG_DIR") or os.path.join(os.path.expanduser("~"), ".claude")
+    return os.path.join(base, "settings.json")
+
+
+def telemetry_values(port):
+    return {
+        "CLAUDE_CODE_ENABLE_TELEMETRY": "1",
+        "OTEL_LOGS_EXPORTER": "otlp",
+        "OTEL_EXPORTER_OTLP_LOGS_PROTOCOL": "http/json",
+        "OTEL_EXPORTER_OTLP_LOGS_ENDPOINT": f"http://127.0.0.1:{port}/otlp/v1/logs",
+    }
+
+
+def telemetry_new(path, port):
+    old = read_bytes(path)
+    data = {}
+    if old is not None and old.strip():
+        try:
+            data = json.loads(old)
+        except ValueError:
+            sys.exit(f"{path} is not valid JSON; fix it before running setup")
+        if not isinstance(data, dict):
+            sys.exit(f"{path} does not hold a JSON object")
+    env = data.get("env")
+    created_env = env is None
+    if env is None:
+        env = {}
+    if not isinstance(env, dict):
+        sys.exit(f"env in {path} is not an object")
+    values = telemetry_values(port)
+    taken = [k for k in list(values) + TELEMETRY_CONFLICTS if k in env]
+    if taken:
+        sys.exit(f"{path} already sets {', '.join(taken)}: Claude Code already exports its telemetry somewhere. "
+                 "The setup does not change that; remove them first, or run undo if an earlier setup wrote them")
+    env.update(values)
+    data["env"] = env
+    added = {"kind": "json-env-keys", "values": values, "created_env": created_env}
+    return old, (json.dumps(data, indent=2, ensure_ascii=False) + "\n").encode(), added
+
+
+def kit_env():
+    """The settings of kit.env, which bin/agent-kit-start writes."""
+    out = {}
+    path = os.path.join(state_dir(), "kit.env")
+    try:
+        with open(path) as f:
+            for line in f:
+                if "=" in line and not line.lstrip().startswith("#"):
+                    k, v = line.rstrip("\n").split("=", 1)
+                    out[k.strip()] = v
+    except FileNotFoundError:
+        pass
+    return out
+
+
+def hook_files(data_dir):
+    return os.path.join(data_dir, "hook.curl"), os.path.join(data_dir, "hook-block-on-failure")
+
+
+def write_hook_files(data_dir, port, block):
+    token = kit_env().get("AGENT_KIT_HOOK_TOKEN", "")
+    if len(token) < 16:
+        sys.exit("kit.env has no AGENT_KIT_HOOK_TOKEN: run agent-kit-start first, which adds it")
+    os.makedirs(data_dir, mode=0o700, exist_ok=True)
+    conf, block_file = hook_files(data_dir)
+    body = ("# Written by the setup of ngx-mruby-agent-kit: the hook endpoint and the hook\n"
+            "# token for bin/agent-kit-hook. Keep it private; the undo removes it.\n"
+            f'url = "http://127.0.0.1:{port}/hooks/claude-code"\n'
+            f'header = "Authorization: Bearer {token}"\n').encode()
+    write_file(conf, body, 0o600)
+    if block:
+        write_file(block_file, b"", 0o600)
+    elif os.path.lexists(block_file):
+        os.remove(block_file)
+
+
+def remove_hook_files(data_dir):
+    for path in hook_files(data_dir):
+        if os.path.lexists(path):
+            os.remove(path)
+            print(f"{path}: removed")
+
+
 # Codex ---------------------------------------------------------------------
 
 def codex_home():
@@ -302,13 +422,52 @@ def codex_new(port):
 
 def main():
     p = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
-    p.add_argument("agent", choices=["claude-code", "codex"])
+    p.add_argument("agent", choices=["claude-code", "codex", "claude-code-subscription"])
     p.add_argument("action", choices=["plan", "apply", "undo"])
     p.add_argument("--project", default=os.getcwd(), help="the project of Claude Code (default: this directory)")
     p.add_argument("--port", type=int, default=int(os.environ.get("AGENT_KIT_PORT") or DEFAULT_PORT))
     p.add_argument("--yes", action="store_true", help="apply: the user has agreed to the plan")
     p.add_argument("--force", action="store_true", help="undo: restore the copy even if the file changed after apply")
+    p.add_argument("--data-dir", help="claude-code-subscription: the plugin's data directory (CLAUDE_PLUGIN_DATA)")
+    p.add_argument("--block-on-failure", action="store_true",
+                   help="claude-code-subscription: stop tool calls and prompts while the proxy does not answer")
     a = p.parse_args()
+
+    if a.agent == "claude-code-subscription":
+        path = claude_user_settings()
+        if a.action == "undo":
+            undo([path], a.force)
+            if a.data_dir:
+                remove_hook_files(a.data_dir)
+            return
+        if a.action == "apply" and not a.data_dir:
+            sys.exit("apply needs --data-dir, the plugin's data directory")
+        failure = "stop the tool call or the prompt" if a.block_on_failure else "let the tool call or the prompt go on"
+        if a.action == "apply" and a.yes and len(kit_env().get("AGENT_KIT_HOOK_TOKEN", "")) < 16:
+            sys.exit("kit.env has no AGENT_KIT_HOOK_TOKEN: run agent-kit-start first, which adds it")
+        if applied(path):
+            print(f"{path}: already set up; nothing to change")
+        else:
+            old, new, added = telemetry_new(path, a.port)
+            if a.action == "plan" or not a.yes:
+                show_plan(path, old, new)
+            else:
+                apply_change(path, new, added)
+                print(f"{path}: written. Claude Code reads it when its next session starts.")
+        where = a.data_dir or "the plugin's data directory"
+        if a.action == "plan" or not a.yes:
+            print(f"\nApply also writes {os.path.join(where, 'hook.curl')} (mode 600): the URL "
+                  f"http://127.0.0.1:{a.port}/hooks/claude-code and the hook token of kit.env, which is not shown "
+                  f"here. When the proxy does not answer a hook within 3 seconds, the hook will {failure}.")
+            shell = [k for k in list(telemetry_values(a.port)) + TELEMETRY_CONFLICTS if k in os.environ]
+            if shell:
+                print(f"\nNote: this shell sets {', '.join(shell)}; a Claude Code started from it may use those values.")
+            if a.action == "apply":
+                sys.exit("apply needs --yes, after the user has agreed to the plan above")
+            return
+        write_hook_files(a.data_dir, a.port, a.block_on_failure)
+        print(f"{os.path.join(a.data_dir, 'hook.curl')}: written (mode 600)")
+        return
 
     if a.agent == "claude-code":
         path = claude_path(a.project)

@@ -2,7 +2,9 @@
 # Starts the local proxy of ngx-mruby-agent-kit on 127.0.0.1 (compose.yaml)
 # and waits until it answers. The settings come from the env file of the
 # kit's state directory, which this script creates on its first run with a
-# new control token; edit it to set a port or budgets (README.md).
+# new control token and a new hook token; edit it to set a port, budgets,
+# rules or thresholds (README.md). The user's rule files are in the
+# directory rules beside it.
 set -eu
 ROOT=$(cd "$(dirname "$0")/.." && pwd -P)
 STATE=${AGENT_KIT_STATE_DIR:-${XDG_STATE_HOME:-$HOME/.local/state}/ngx-mruby-agent-kit}
@@ -29,6 +31,35 @@ AGENT_KIT_BUDGET_SESSION_TOKENS=
 AGENT_KIT_CONTROL_TOKEN=$token
 END
 fi
+
+# The settings of the subscription track, added to a kit.env of an earlier
+# version as well.
+if ! grep -q '^AGENT_KIT_HOOK_TOKEN=' "$ENV_FILE"; then
+  hook_token=$(od -An -N24 -tx1 /dev/urandom | tr -d ' \n')
+  umask 077
+  cat >> "$ENV_FILE" <<END
+
+# The subscription track (Claude Code's telemetry and hooks).
+# The token of the hook endpoint; the setup copies it into the plugin's
+# data directory. Keep it private.
+AGENT_KIT_HOOK_TOKEN=$hook_token
+# The built-in rules in force, by name, separated by commas; none for none.
+AGENT_KIT_RULES=no-push-to-main
+# For the rule mcp-allow-list: the MCP servers (server) and tools
+# (server__tool) that may run, separated by commas.
+AGENT_KIT_MCP_ALLOW=
+# Thresholds of the day (UTC), from the telemetry of every session: a
+# warning, or a stop of the prompts. Tokens, or the estimated cost at list
+# price in US dollars; empty for none.
+AGENT_KIT_DAY_WARN_TOKENS=
+AGENT_KIT_DAY_STOP_TOKENS=
+AGENT_KIT_DAY_WARN_COST_USD=
+AGENT_KIT_DAY_STOP_COST_USD=
+END
+fi
+mkdir -p "$STATE/rules"
+AGENT_KIT_RULES_DIR="$STATE/rules"
+export AGENT_KIT_RULES_DIR
 
 docker compose --project-name ngx-mruby-agent-kit --project-directory "$ROOT" \
   -f "$ROOT/compose.yaml" --env-file "$ENV_FILE" up -d --wait
