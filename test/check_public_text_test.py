@@ -62,6 +62,12 @@ class SecretTest(Case):
             j("AI", "za", R),
             j("sk", "-ant-", "api03-", R),
             j("sk", "-ant-", "oat01-", R),
+            # The body that the provider issues may hold a dash among its
+            # first characters.
+            j("sk", "-ant-", "api03-", R[:2], "-", R[2:]),
+            j("sk", "-ant-", "oat01-", R[:1], "-", R[1:3], "_", R[3:]),
+            j("sk", "-ant-", "admin01-", "-", R),
+            j("sk", "-proj-", R[:3], "-", R[3:]),
             j("sk", "-ant-", R),
             j("sk", "-proj-", R),
             j("sk", "-", R),
@@ -86,6 +92,9 @@ class SecretTest(Case):
             "token.start_with?('%s')" % j("sk", "-ant-", "oat"),
             "keys start with `%s` or `%s`" % (j("sk", "-ant-", "api"), j("sk", "-ant-", "usr-")),
             "an Admin API key starts with %s" % j("sk", "-ant-", "admin01-"),
+            "the proxy compares `%s`, `%s` and `%s`" % (
+                j("sk", "-ant-", "sid"), j("sk", "-ant-", "si-"), j("sk", "-ant-", "admin")),
+            "a project key starts with %s..." % j("sk", "-proj-"),
             "<your API key>",
             "the task-runner and the risk-assessment",
         ]:

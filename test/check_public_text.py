@@ -56,13 +56,20 @@ def _j(*parts):
 # The forms of the providers' keys and tokens, and the forms that the
 # tests make at run time (a prefix followed by random hex, with or without
 # a dash between them), as AGENTS.md ("Build and test") describes them.
-# Each needs a body of 8 or more letters, digits or underscores after its
-# prefix, so a prefix that a document names (sk-ant-oat, sk-ant-admin01-)
-# does not match. test/check_files.py reads every tracked file with them.
+# After the kind of an Anthropic or OpenAI key (sk-ant-api03-,
+# sk-ant-oat01-, sk-proj-), the body that the provider issues may hold
+# dashes anywhere, and 8 such characters are a value; a body right after
+# the prefix (the tests' form) needs 8 letters, digits or underscores. A
+# prefix alone, as a document names it (sk-ant-oat, sk-ant-usr-,
+# sk-ant-admin01-), does not match. test/check_files.py reads every
+# tracked file with these forms.
 CREDENTIALS = [
     ("a Google API key", r"AIza[0-9A-Za-z_-]{20,}"),
-    ("an Anthropic key or token", r"(?<![A-Za-z0-9])sk-ant-(?:[a-z]+[0-9]*-?)?[A-Za-z0-9_]{8,}"),
-    ("an OpenAI key", r"(?<![A-Za-z0-9])sk-(?:(?:proj|svcacct|admin)-)?[A-Za-z0-9_]{8,}"),
+    ("an Anthropic key or token",
+     r"(?<![A-Za-z0-9])sk-ant-(?:[a-z]+[0-9]*-[A-Za-z0-9_-]{8,}|(?:[a-z]+[0-9]*-?)?[A-Za-z0-9_]{8,})"),
+    ("an OpenAI key",
+     r"(?<![A-Za-z0-9])sk-(?:(?:proj|svcacct|admin)-[A-Za-z0-9_-]{8,}"
+     r"|(?:(?:proj|svcacct|admin)-)?[A-Za-z0-9_]{8,})"),
     ("an OpenAI key", _j(r"[A-Za-z0-9_-]{4,}", "T3Blbk", "FJ")),
     ("a Google OAuth token", r"ya29\.[A-Za-z0-9_-]{8,}"),
     ("a JWT", r"eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\."),
