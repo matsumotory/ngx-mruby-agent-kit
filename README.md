@@ -33,6 +33,14 @@ provider directly with an API key. Claude Code sends its telemetry and
 runs its hooks whichever way it signs in, but the track has not been run
 with a subscription sign-in.
 
+The plugin for Antigravity CLI (below) has not been run with the CLI yet:
+its tests send the requests and hook inputs that the CLI's documentation
+shows, and `agy plugin validate` (Antigravity CLI 1.5.27) accepts the
+plugin. Before the plugin was written, Antigravity CLI 1.5.26 in API key
+mode, pointed at a local pass-through, sent its model requests to it as
+the Gemini API's `streamGenerateContent` with the key in `X-Goog-Api-Key`,
+and its stream carried the usage that the kit reads.
+
 ngx-mruby-agent-kit runs [ngx_mruby](https://github.com/matsumotory/ngx_mruby)
 (nginx with Ruby handlers) on your own machine, next to your coding agent,
 so that you can see what the agent sends to its model API, how many tokens
@@ -40,9 +48,10 @@ each session uses, and stop a session or a day at a token budget; or,
 when the agent is signed in to a subscription, see what it reports about
 its own work and stop tool calls with rules written in Ruby.
 
-It is built for Claude Code and Codex CLI: it has a plugin for each, and
-its tests send the requests that these agents are documented to send. It
-is not made, endorsed or supported by Anthropic or OpenAI.
+It is built for Claude Code, Codex CLI and Antigravity CLI: it has a
+plugin for each, and its tests send the requests that these agents are
+documented to send. It is not made, endorsed or supported by Anthropic,
+OpenAI or Google.
 
 ## Two tracks
 
@@ -53,7 +62,8 @@ is not made, endorsed or supported by Anthropic or OpenAI.
   token**, also when you are signed in to a subscription in the same agent.
   The kit never relays a subscription sign-in: a request without an API
   key, or with a subscription's token, is refused with 401.
-- **Subscription track** (this prototype, Claude Code only). The model
+- **Subscription track** (this prototype, Claude Code, and the hooks of
+  Antigravity CLI). The model
   traffic goes from the agent to the provider directly, with its own
   sign-in or key, and the kit never sees or touches it. ngx_mruby sits
   beside the agent and works with what the agent itself sends to a local
@@ -73,7 +83,8 @@ Docker with the Compose plugin, `curl` and `python3`. The proxy runs on
 the image that ngx_mruby publishes,
 `ghcr.io/matsumotory/ngx_mruby:3.0.0-beta.1-nginx1.31.10`, which Docker
 pulls on the first start. An API key of the provider: an Anthropic API key
-for Claude Code, an OpenAI API key for Codex.
+for Claude Code, an OpenAI API key for Codex, a Gemini API key for
+Antigravity CLI.
 
 ## Claude Code
 
@@ -203,14 +214,19 @@ directory, are loaded in the order of their names when
 
 ```ruby
 Kit::Rules.define 'no-long-sleep', 'Stops sleep of more than a minute' do |call|
-  m = call.tool == 'Bash' ? call.command.match(/\Asleep\s+([0-9]+)/) : nil
+  m = call.shell? ? call.command.match(/\Asleep\s+([0-9]+)/) : nil
   'Sleeps of more than a minute are not allowed here.' if m && m[1].to_i > 60
 end
 ```
 
 The block gets the call (`tool`, `input`, `command`, `file_path`, `cwd`,
-`session`, `scratchpad`, `mcp_server`, `mcp?`) and returns a reason to stop
-it, or `nil`. The reason is shown on the dashboard, so it should not copy
+`session`, `scratchpad`, `mcp_server`, `mcp?`, and `agent`, `shell?` and
+`antigravity?`) and returns a reason to stop it, or `nil`. The same rules
+decide the calls of Antigravity CLI (below), whose tools have other names:
+`shell?` is true for Claude Code's `Bash` and `PowerShell` and for
+Antigravity CLI's `run_command`, and `command` reads the command of either.
+`mcp-allow-list` and `no-write-outside-project` look at Claude Code's tool
+names only. The reason is shown on the dashboard, so it should not copy
 the command or the file. A file that does not load is skipped and listed
 under "Needs attention"; a rule that raises lets the call go on. Each tool
 call waits for the rules, so a rule must not wait for anything.
@@ -251,6 +267,111 @@ removes the appended block and the profile file, and keeps what Codex
 saved in `config.toml` since (such as trusted projects); when nothing else
 changed it, `config.toml` is byte for byte what it was. A `config.toml`
 that is a symbolic link stays a link.
+
+## Antigravity CLI
+
+```sh
+agy plugin install https://github.com/matsumotory/ngx-mruby-agent-kit
+```
+
+Antigravity CLI reads the plugin from the root of this repository:
+`.antigravity-plugin/plugin.json`, the hook in `hooks.json` and the skills
+in `antigravity/skills`. The plugin has two parts, which can be used
+apart. Both need Antigravity CLI 1.5.27 or later, and neither relays a
+Google sign-in.
+
+### Tool rules and a record of tool calls (the hooks)
+
+Ask the CLI to run the plugin's `setup-hooks` skill. It starts the local
+ngx_mruby, asks whether a tool call should go on or stop when ngx_mruby
+does not answer (go on, by default), and, after you agree, writes
+`hook.curl` (mode 600: the URL of `/hooks/antigravity` and the hook token
+of `kit.env`) into the directory `antigravity` of the kit's state
+directory. It changes no setting of the CLI: the plugin's `PreToolUse`
+hook is installed with the plugin, and until `hook.curl` exists it lets
+every call go on.
+
+The hook runs `sh ./bin/agent-kit-hook antigravity` from the plugin's
+directory, with a timeout of 5 seconds. Its command posts the hook's input
+to ngx_mruby with a timeout of 3 seconds and prints the answer: the same
+Ruby rules as for Claude Code decide (by default `no-push-to-main`, which
+reads the `CommandLine` of `run_command`), and a stop is answered with
+`{"decision": "deny"}` and the rule's reason. A call that goes on is
+answered with `{"decision": "allow"}`, which defers to the next hook and to
+the CLI's own permission settings and prompts. When ngx_mruby does not
+answer, the hook answers `allow` (or `deny`, when you chose to stop calls
+at setup): the CLI does not block on an exit status, and since 1.5.25 a
+user or workspace `PreToolUse` hook that fails, times out or prints
+invalid JSON lets the call go on. Its pages do not say whether a hook of a
+plugin fails open in the same way, so the kit's hook command always exits
+0 with an answer.
+
+What a deny does depends on how the CLI runs. Since 1.5.27, a `deny` on a
+tool without static permission resources prompts for a one-time approval
+in an interactive session, which you can accept, and is enforced in a
+headless (`-p`) or autonomous run; before 1.5.27 such a call ran anyway
+([CHANGELOG](https://github.com/google-antigravity/antigravity-cli/blob/main/CHANGELOG.md),
+read on 2026-12-09). In an interactive session, a stop of the kit is
+therefore a question to you, not a block.
+
+The kit counts, per session (the hook's `conversationId`) and per day,
+the tool calls by tool name and the calls that a rule stopped, with the
+working directory that the hook reports as the session's project. The
+dashboard shows them under "Reported by Antigravity CLI", with the ten
+newest stopped calls and their reasons. It keeps no command, file, prompt
+or other tool input. The CLI documents no telemetry export, so this part
+shows no tokens or cost; the API key track below does.
+
+To undo: the `undo-hooks` skill, or
+`agent-kit-connect antigravity-hooks undo`, removes `hook.curl`; the hook
+then lets every call go on. `agy plugin disable ngx-mruby-agent-kit`
+turns it off.
+
+### Model requests with your own Gemini API key
+
+Ask the CLI to run the plugin's `setup` skill. It starts the proxy, shows
+the line it would add to the CLI's settings
+(`~/.gemini/antigravity-cli/settings.json`):
+
+```json
+{
+  "modelProvider": "gemini"
+}
+```
+
+writes it only after you agree, and prints the two variables that you set
+in the shell that starts the CLI:
+
+```sh
+export GEMINI_API_KEY=<your Gemini API key>
+export GOOGLE_GEMINI_BASE_URL=http://127.0.0.1:18420
+```
+
+A plugin cannot set the CLI's settings or its environment
+([Build plugins](https://antigravity.google/docs/build-plugins/), read on
+2026-12-09), so the setup writes the one key and leaves the variables to
+you; it never sees or writes the key. With `"modelProvider": "gemini"`,
+every session of the CLI uses the key in `GEMINI_API_KEY` instead of the
+Google sign-in for its model requests, **and Google bills that key per
+token** under the Gemini API's terms; only a session started where
+`GOOGLE_GEMINI_BASE_URL` points at the kit goes through the proxy
+([Install](https://antigravity.google/docs/install/), read on
+2026-12-09).
+
+The track carries your own Gemini API key and nothing else: never a
+credential that Antigravity issues, such as its OAuth tokens, whose use in
+third-party software item 6 of the
+[Additional Terms](https://antigravity.google/terms) forbids, and never a
+Google sign-in. The proxy forwards a request only when it carries the key
+in `X-Goog-Api-Key` (the CLI sends it there) and no other credential, and
+refuses the rest with 401 before it reaches the API (the table below).
+Keep the key out of shared files and repositories: the Google APIs Terms
+of Service ask developers to keep their credentials confidential
+([4(b)](https://developers.google.com/terms), read on 2026-12-09).
+
+To undo: the `undo` skill, or `agent-kit-connect antigravity undo`,
+removes the line, byte for byte when nothing else changed the file; then
+unset `GOOGLE_GEMINI_BASE_URL`.
 
 ## Remote MCP servers behind the kit
 
@@ -552,15 +673,28 @@ Not in this step: matching a `tool_use` of the model's stream with the
   `Accept-Encoding` is removed so that the proxy can read the usage of the
   stream (the stream reaches the agent uncompressed). The response is
   passed on as it arrives, unchanged, except that CORS headers are removed.
+- The paths under `/v1beta/` go to `generativelanguage.googleapis.com`:
+  `POST /v1beta/models/<model>:streamGenerateContent?alt=sse` and
+  `:generateContent`, which Antigravity CLI sends in API key mode, and the
+  other methods of the Gemini API, in the same way.
 - `HEAD /api/hello`, which Claude Code sends to warm its connection, goes
   to the provider without any credential.
 - From the streamed responses it reads the model and the tokens: input,
   output, and the tokens read from and written to the prompt cache. It
   counts them per session and per day (UTC). A response without a stream
-  counts as a request without tokens.
+  counts as a request without tokens. Every event of a Gemini API stream
+  carries the usage so far and `modelVersion`; the last one counts. Its
+  `promptTokenCount` includes the cached tokens, so the proxy counts
+  `cachedContentTokenCount` as tokens read from the cache and the rest,
+  with `toolUsePromptTokenCount`, as input, and counts
+  `thoughtsTokenCount` with `candidatesTokenCount` as output; the four add
+  up to `totalTokenCount` ([UsageMetadata](https://aistudio.google.com/api-reference/generate-content),
+  read on 2026-12-09). The Gemini API reports no tokens written to a cache.
 - Sessions are grouped by Claude Code's `x-claude-code-session-id` header
   and by Codex's `session-id` header; a request without one counts under
-  `anthropic-without-session` or `openai-without-session`.
+  `anthropic-without-session` or `openai-without-session`. The Gemini API
+  has no session header, and no header of Antigravity CLI's requests is
+  known to name its session, so they count under `gemini-without-session`.
 - It writes one line of JSON per request to its standard output: time,
   API, session, the kind of credential (`api_key`, `none`, `oauth`,
   `other`), path, status, model, tokens and times. No header, no body, no
@@ -570,8 +704,9 @@ Not in this step: matching a `tool_use` of the model's stream with the
   attention, with what to do next: a session stopped by its budget and
   when, the status of a provider's error and when, and requests refused
   for their credential, apart by what they carried: a subscription
-  sign-in, no API key, or a credential that is not an API key of the
-  provider. Then today's totals against the day budget, and the sessions
+  sign-in, no API key, or a credential that the proxy does not forward
+  (not an API key of the provider, or a key where the proxy does not take
+  it). Then today's totals against the day budget, and the sessions
   of the last 7 days, most tokens first, each with its total and its
   tokens by kind, what is left of its budget, the statuses of its provider
   errors and its requests (forwarded, stopped by a budget, refused for
@@ -593,6 +728,7 @@ reaches the provider:
 |---|---|---|
 | Anthropic | `x-api-key`, or `Authorization: Bearer`, or both with the same value, holding a value that starts with `sk-ant-` (keys of the Console start with `sk-ant-api` or `sk-ant-usr-`) | `anthropic-beta` with an `oauth-` value in any copy of the header (Claude Code adds one for a claude.ai sign-in); a `chatgpt-account-id` header; a sign-in token (`sk-ant-oat`, `sk-ant-sid`, `sk-ant-si-`); a Console Admin API key (`sk-ant-admin`), which cannot call Claude; no credential; two different credentials, or a credential header sent twice; any other value |
 | OpenAI | `Authorization: Bearer` with a key that starts with `sk-` (not `sk-admin-`, not `sk-ant-`) | a `chatgpt-account-id` header (Codex sends it with a ChatGPT sign-in); an `oauth-` value in `anthropic-beta`; an `x-api-key` header, which would carry another key to OpenAI; a JWT bearer token; no credential; any other value |
+| Gemini | `X-Goog-Api-Key`, sent once, with any value but another provider's key (`sk-...`), and no other credential | a bearer token in `Authorization` (an OAuth access token, which is a Google sign-in), also beside the key; the key in the query parameter `key` (also beside the header), which the proxy does not relay because a URL ends up in logs; an `x-api-key` header; the key header sent twice; the marks of the other providers' sign-ins; no credential |
 
 Sources: the [Claude Code gateway compatibility guide](https://code.claude.com/docs/en/llm-gateway-protocol)
 (the OAuth capability in `anthropic-beta`, the credential headers and
@@ -611,7 +747,9 @@ forms of the sign-in tokens are those that the Claude Code 2.1.221
 executable handles as such; the Codex source names `sk-proj-` and
 `sk-svcacct-` keys. Credentials of other kinds that the providers accept,
 such as Anthropic's workload identity tokens, are refused by this
-prototype.
+prototype. For the Gemini API, the
+[API reference](https://aistudio.google.com/api-reference/generate-content)
+does not document the form of a key, so the proxy does not check it.
 
 ### Budgets and settings
 
@@ -644,7 +782,8 @@ The API key track shows tokens, not money: there is no price table. It
 does not charge a response without a stream. It does not limit concurrent
 requests, fail over, or relay the WebSocket transport.
 
-The subscription track supports Claude Code only. It reads the rules when
+The subscription track supports Claude Code, and Antigravity CLI's tool
+calls through its hook; Codex is not supported yet. It reads the rules when
 `agent-kit-start` runs, so a changed rule file needs a restart, and no
 skill writes rules yet. A session's project comes from its hooks: a
 session whose hooks did not reach the kit shows its repository name when
@@ -658,7 +797,8 @@ proxy stops.
 The proxy listens on 127.0.0.1 only. It refuses a request whose `Host` is
 not `127.0.0.1`, `localhost` or `[::1]` (421), and a request whose
 `Origin` is another site (403), sends no CORS headers, requires the
-control token for `/api/reset` and the hook token for `/hooks/claude-code`.
+control token for `/api/reset` and the hook token for `/hooks/claude-code`
+and `/hooks/antigravity`.
 The relay of an MCP server needs no token of the kit: it passes the
 agent's own header, and the `Host` and `Origin` checks keep web pages out.
 `/api/mcp/pins`, `/api/mcp/accept` and `/api/mcp/forget` need the control
@@ -680,7 +820,10 @@ installed), the proxy against mock providers in Docker
 (`test/mock_upstream.rb`), and the subscription track
 (`test/companion_test.py`) with the telemetry events and hook inputs of
 Claude Code's documentation, the rules of `test/rules/`, and the hook
-command, the relay of MCP servers (`test/mcp_test.py`) against the mock
+command, Antigravity CLI's plugin (`test/antigravity_test.py`: the Gemini
+API against the mock of `test/mock_upstream.rb`, the hook endpoint with
+the hook input of the CLI's documentation, and the hook command;
+`agy plugin validate` when Antigravity CLI is installed), the relay of MCP servers (`test/mcp_test.py`) against the mock
 server of `test/mock_mcp.py`, and the setup and undo of MCP servers in a
 temporary home (`test/mcp_settings_test.sh`). No real provider, MCP server
 or agent is called. CI runs the same

@@ -216,8 +216,8 @@ def pre_tool(session, tool, args, cwd="/workspace/project"):
     """The PreToolUse input of the CLI's hooks page."""
     payload = {"toolCall": {"id": "toolu_01", "name": tool, "args": args}, "stepIdx": 19,
                "hookEventName": "PreToolUse", "cwd": cwd, "conversationId": session,
-               "workspacePaths": [cwd], "transcriptPath": "/home/u/.gemini/antigravity/brain/x/transcript.jsonl",
-               "artifactDirectoryPath": "/home/u/.gemini/antigravity/brain/x", "modelName": "gemini-test-flash",
+               "workspacePaths": [cwd], "transcriptPath": "~/.gemini/antigravity/brain/x/.system_generated/logs/transcript.jsonl",
+               "artifactDirectoryPath": "~/.gemini/antigravity/brain/x", "modelName": "gemini-test-flash",
                "lastUserInput": f"please {PROMPT_MARKER}"}
     st, _, data = hook(payload)
     return st, as_json(data)

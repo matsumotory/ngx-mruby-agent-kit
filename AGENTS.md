@@ -27,9 +27,11 @@ on the developer's own machine, next to a coding agent, so that the
 developer can see and control what the agent does. It is the place for:
 
 - the plugins that install the kit into an agent: for Claude Code
-  (`.claude-plugin/`) and for Codex CLI (`.codex-plugin/`), each with its
-  own setup and undo;
-- the parts that both plugins use: the nginx configuration, the Ruby
+  (`.claude-plugin/`), for Codex CLI (`.codex-plugin/`) and for
+  Antigravity CLI (`.antigravity-plugin/`, with its hook in `hooks.json` at
+  the root, where that CLI reads a plugin's hooks), each with its own setup
+  and undo;
+- the parts that the plugins share: the nginx configuration, the Ruby
   handlers, the dashboard and the compose file, kept in one place so that
   they are not copied per agent.
 
@@ -111,10 +113,12 @@ Rules of both tracks. A change that breaks one of them is not merged:
 
 The kit's names (the repository, the plugins, the commands, the skills)
 do not contain a provider's or an agent's marks: no "Claude", "Anthropic",
-"GPT" or a model name in a name. What the pages allow is to state facts
+"GPT", "Gemini", "Antigravity", "Google" or a model name in a name. What the pages allow is to state facts
 in plain text: Anthropic's legal and compliance page for Claude Code
 allows saying accurately that a product runs Claude Code, and OpenAI's
-brand page asks that a reference to a model be precise and accurate. So
+brand page asks that a reference to a model be precise and accurate, and
+Google's trademark guidelines ask that its marks not be part of another
+product's name. So
 the README and the plugin descriptions say, in plain body text and not in
 a heading or a name, which agents the kit works with, and nothing more
 than has been checked. A change that names a provider's API or client

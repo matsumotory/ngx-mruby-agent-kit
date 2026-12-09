@@ -1,14 +1,18 @@
 # Design of the dashboard
 
 The dashboard (`proxy/dashboard/`) is one page on `127.0.0.1` that a
-developer opens next to a coding agent. It shows three sources on the
+developer opens next to a coding agent. It shows four sources on the
 same page:
 
 - the model requests that went through the local proxy (the API key
-  track): tokens per session, budgets, refused credentials;
+  track), from Claude Code, Codex and Antigravity CLI: tokens per session,
+  budgets, refused credentials;
 - what Claude Code itself reports to the kit (the subscription track): its
   telemetry events (`api_request`, `tool_result`, `tool_decision`) and the
   tool calls that the kit's rules stopped through its hooks;
+- what Antigravity CLI's `PreToolUse` hook reports to the kit: the tool
+  calls per session and tool, and the calls that the rules stopped. The
+  CLI documents no telemetry export, so this source has no tokens or cost;
 - the remote MCP servers behind the kit: the calls that went through it
   per server and tool, the calls that it stopped, and the state of the
   pinned tool descriptions.
@@ -25,7 +29,7 @@ The reader is the developer who runs the agent. They open the page:
 1. to learn whether something stops or fails the agent now, and what to
    do about it (a budget used up, a provider's error, a refused
    credential, a prompt stopped at the day's threshold, a tool call
-   stopped by a rule, an MCP tool whose description changed, an MCP server
+   of Claude Code or Antigravity CLI stopped by a rule, an MCP tool whose description changed, an MCP server
    that asks for OAuth, an MCP server whose list of tools the kit could not
    read, a full store of pinned descriptions, an MCP tool call that the
    kit stopped);
@@ -138,7 +142,20 @@ In order, each section shown only when it has something to show:
      failures, refusals);
    - tool calls stopped by the rules: when, session, tool, rule, reason;
    - the rules in force, with where each comes from.
-5. **MCP servers behind the kit**:
+5. **Reported by Antigravity CLI (hooks)**:
+   - today: the tool calls, and the calls that the rules stopped (the
+     word "stopped" in red when there are any), why the section has no
+     tokens, and the names of the rules in force;
+   - sessions: the short id with the project under it, tool calls, calls
+     stopped by a rule, the tools (each with its calls and stopped calls,
+     opening from the row) and the last call; most tool calls first;
+   - tool calls stopped by the rules, the ten newest: when, session, tool,
+     rule, and the reason that the agent got.
+   It has its own tables and does not share those of Claude Code: the
+   counts come from a hook, not from telemetry, and the two agents name
+   their tools differently. The rules in force are the same for both
+   agents; Claude Code's section lists them with where each comes from.
+6. **MCP servers behind the kit**:
    - servers: where each relays to (the scheme and host of its URL only,
      since a path or a query may hold a key), the allowed tools, the state
      of the pins (how many, which changed, a list that could not be read,
@@ -148,7 +165,8 @@ In order, each section shown only when it has something to show:
    - tool calls stopped by the kit: when, server, tool, and the reason that
      the agent got, after the words "stopped" and the kind of stop, in red
      at both widths.
-6. The notes: what the figures are and what the kit does not keep.
+7. The notes: what the figures are, what the kit does not keep, and that
+   the same figures are in `/api/summary` as JSON.
 
 A section of a track that has no data is hidden; when no source has
 data, one paragraph says how to set up each. The section of the MCP
