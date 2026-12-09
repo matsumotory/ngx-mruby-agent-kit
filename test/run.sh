@@ -76,6 +76,15 @@ docker run --rm --entrypoint nginx \
   -v "$ROOT/proxy/upstreams.conf:/etc/nginx/kit-upstreams.conf:ro" \
   "$IMAGE" -t -q && echo "ok - nginx -t with proxy/upstreams.conf"
 
+echo "== the dashboard's script: reload control, records, states, focus"
+# test/dashboard_test.js runs proxy/dashboard/app.js on the elements of
+# index.html with a stand-in for the DOM and a fixture of /api/summary, in
+# the node image, without a network.
+docker run --rm --network none \
+  -v "$ROOT/proxy/dashboard:/kit/proxy/dashboard:ro" \
+  -v "$ROOT/test/dashboard_test.js:/kit/test/dashboard_test.js:ro" \
+  node:22-slim node /kit/test/dashboard_test.js /kit/proxy/dashboard
+
 echo "== the proxy against the mock providers"
 AGENT_KIT_PORT=${AGENT_KIT_TEST_PORT:-18421}
 AGENT_KIT_TEST_MOCK_ANTHROPIC_PORT=${AGENT_KIT_TEST_MOCK_ANTHROPIC_PORT:-18431}
