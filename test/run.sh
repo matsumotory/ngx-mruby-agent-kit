@@ -3,7 +3,8 @@
 # (.github/workflows/test.yml); run it before a pull request is marked ready.
 #
 # The proxy checks start the proxy and the mock providers with Docker
-# Compose, under the project name agent-kit-test, on 127.0.0.1 ports
+# Compose, under the project name agent-kit-test (AGENT_KIT_TEST_PROJECT
+# names another, for a second checkout on the same machine), on 127.0.0.1 ports
 # AGENT_KIT_TEST_PORT (18421), AGENT_KIT_TEST_MOCK_ANTHROPIC_PORT (18431),
 # AGENT_KIT_TEST_MOCK_OPENAI_PORT (18432) and AGENT_KIT_TEST_MOCK_MCP_PORT
 # (18433, the mock MCP server), and remove them at the end.
@@ -84,12 +85,16 @@ AGENT_KIT_BUDGET_SESSION_TOKENS=1000
 AGENT_KIT_BUDGET_DAY_TOKENS=100000
 AGENT_KIT_CONTROL_TOKEN=test-control-token-0123456789abcdef
 # The subscription track: every built-in rule in force, one MCP server
-# allowed, and thresholds of the day that test/companion_test.py reaches.
+# allowed, and thresholds of the day and of the plan usage that
+# test/companion_test.py reaches.
 AGENT_KIT_HOOK_TOKEN=test-hook-token-0123456789abcdef
 AGENT_KIT_RULES=no-push-to-main,mcp-allow-list,no-write-outside-project
 AGENT_KIT_MCP_ALLOW=docs,tracker__read_issue
 AGENT_KIT_DAY_WARN_TOKENS=5000
 AGENT_KIT_DAY_STOP_COST_USD=0.5
+AGENT_KIT_PLAN_WARN_PERCENT=70
+AGENT_KIT_PLAN_STOP_PERCENT=90
+export AGENT_KIT_PLAN_WARN_PERCENT AGENT_KIT_PLAN_STOP_PERCENT
 export AGENT_KIT_PORT AGENT_KIT_TEST_MOCK_ANTHROPIC_PORT AGENT_KIT_TEST_MOCK_OPENAI_PORT \
   AGENT_KIT_BUDGET_SESSION_TOKENS AGENT_KIT_BUDGET_DAY_TOKENS AGENT_KIT_CONTROL_TOKEN \
   AGENT_KIT_HOOK_TOKEN AGENT_KIT_RULES AGENT_KIT_MCP_ALLOW AGENT_KIT_DAY_WARN_TOKENS AGENT_KIT_DAY_STOP_COST_USD
@@ -111,7 +116,7 @@ printf 'AGENT_KIT_PORT=%s\nAGENT_KIT_CONTROL_TOKEN=%s\n' "$AGENT_KIT_PORT" "$AGE
 AGENT_KIT_MCP_DIR="$STATE/mcp"
 AGENT_KIT_TEST_MOCK_MCP_PORT=${AGENT_KIT_TEST_MOCK_MCP_PORT:-18433}
 export AGENT_KIT_MCP_DIR AGENT_KIT_TEST_MOCK_MCP_PORT
-COMPOSE="docker compose --project-name agent-kit-test --project-directory $ROOT -f $ROOT/compose.yaml -f $ROOT/test/compose.test.yaml"
+COMPOSE="docker compose --project-name ${AGENT_KIT_TEST_PROJECT:-agent-kit-test} --project-directory $ROOT -f $ROOT/compose.yaml -f $ROOT/test/compose.test.yaml"
 trap '$COMPOSE down --remove-orphans >/dev/null 2>&1 || true; rm -rf "$STATE"' EXIT
 $COMPOSE down --remove-orphans >/dev/null 2>&1 || true
 $COMPOSE up -d --wait
