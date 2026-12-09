@@ -21,11 +21,25 @@ import time
 
 PROXY, MOCK_A, MOCK_O = (int(x) for x in sys.argv[1:4])
 LOG_COMMAND = sys.argv[4]
+# test/run.sh names a file in AGENT_KIT_TEST_VALUES, and searches the output
+# of the run for each value that a test writes there: no value made for the
+# run may be printed, in a check's name or in its message.
+VALUES = os.environ.get("AGENT_KIT_TEST_VALUES", "")
+if not VALUES:
+    sys.exit("proxy_test: AGENT_KIT_TEST_VALUES is not set; test/run.sh names the file of the run's values")
+
+
+def record(*values):
+    with open(VALUES, "a") as f:
+        f.write("".join(v + "\n" for v in values))
+
+
 CONTROL_TOKEN = os.environ.get("AGENT_KIT_CONTROL_TOKEN", "")
 if len(CONTROL_TOKEN) < 16:
     sys.exit("proxy_test: AGENT_KIT_CONTROL_TOKEN is not set; test/run.sh makes it for each run")
 # A token that differs from the control token in its last character.
 WRONG_TOKEN = CONTROL_TOKEN[:-1] + ("1" if CONTROL_TOKEN[-1] == "0" else "0")
+record(WRONG_TOKEN)
 
 # Credentials of the tests, made for this run from random values. A value
 # carries a prefix only where classify in proxy/providers/*.rb decides its
@@ -39,6 +53,7 @@ PARTS = []
 def made(prefix=""):
     part = secrets.token_hex(6)
     PARTS.append(part)
+    record(part)
     return prefix + part
 
 

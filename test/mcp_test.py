@@ -52,6 +52,19 @@ for var, path in KIT_ENV.items():
         inside(path + os.sep + "x", var)
 
 
+# test/run.sh names a file in AGENT_KIT_TEST_VALUES, and searches the output
+# of the run for each value that a test writes there: no value made for the
+# run may be printed, in a check's name or in its message.
+VALUES = os.environ.get("AGENT_KIT_TEST_VALUES", "")
+if not VALUES:
+    sys.exit("mcp_test: AGENT_KIT_TEST_VALUES is not set; test/run.sh names the file of the run's values")
+
+
+def record(*values):
+    with open(VALUES, "a") as f:
+        f.write("".join(v + "\n" for v in values))
+
+
 def env_token(name):
     value = os.environ.get(name, "")
     if len(value) < 16:
@@ -70,6 +83,7 @@ TOKEN = env_token("AGENT_KIT_TEST_MCP_TOKEN")
 QUERY_SECRET = env_token("AGENT_KIT_TEST_QUERY_KEY")
 # A token that the agent would send to a server that signs in with OAuth.
 OAUTH_TOKEN = secrets.token_hex(8)
+record(OAUTH_TOKEN)
 ARG_MARKER = "ARG-MARKER-41c2"
 
 failures = []
@@ -105,7 +119,7 @@ def request(port, method, path, headers=None, body=None, host=None, timed=False)
     data = r.read()
     c.close()
     if port == PROXY:
-        check(not any(k.startswith("access-control-") for k in hs), f"no CORS header on {method} {path}")
+        check(not any(k.startswith("access-control-") for k in hs), f"no CORS header on {method} {path.split('?', 1)[0]}")
     return r.status, hs, data
 
 

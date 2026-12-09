@@ -15,6 +15,47 @@ set -eu
 cd "$(dirname "$0")/.."
 ROOT=$(pwd -P)
 
+# Prints how many lines of the file $2 hold one of the values listed in the
+# file $1, one per line, of any length. Empty lines of $1 are left out,
+# since they would match every line.
+leaked_lines() {
+  grep -v '^$' "$1" > "$1.search" || true
+  if [ -s "$1.search" ]; then grep -c -F -f "$1.search" "$2" || true; else echo 0; fi
+}
+
+# The run's values: test/run.sh and each test write every value that they
+# make (tokens, keys, their random parts) into the file that
+# AGENT_KIT_TEST_VALUES names, and the run passes only when its output,
+# CI's log included, holds none of them. Without that variable, the script
+# runs itself again with it, its output copied into a temporary file, and
+# searches that file at the end, printing the count of lines, never a value.
+if [ -z "${AGENT_KIT_TEST_VALUES:-}" ]; then
+  W=$(mktemp -d "${TMPDIR:-/tmp}/agent-kit-run.XXXXXX")
+  : > "$W/values"
+  { AGENT_KIT_TEST_VALUES="$W/values" sh "$ROOT/test/run.sh" "$@"; echo $? > "$W/status"; } 2>&1 | tee "$W/output"
+  status=$(cat "$W/status")
+  echo "== no value made for the run is in its output"
+  # The search finds a value of any length, at the start, in the middle and
+  # at the end of a line, and finds nothing where no value is.
+  printf '0a1b2c3d4e5f\nfedcba98765432100123\n\n' > "$W/self.values"
+  printf 'x 0a1b2c3d4e5f\nfedcba98765432100123 y\nnothing here\n' > "$W/self.output"
+  printf 'nothing here\n' > "$W/self.clean"
+  if [ "$(leaked_lines "$W/self.values" "$W/self.output")" = 2 ] && [ "$(leaked_lines "$W/self.values" "$W/self.clean")" = 0 ]; then
+    echo "ok - the search finds values of any length in the output"
+  else
+    echo "not ok - the search finds values of any length in the output"; status=1
+  fi
+  made=$(grep -c -v '^$' "$W/values" || true)
+  found=$(leaked_lines "$W/values" "$W/output")
+  if [ "$made" -gt 0 ] && [ "$found" -eq 0 ]; then
+    echo "ok - none of the $made values made for the run is in its output"
+  else
+    echo "not ok - $found line(s) of the output hold a value made for the run ($made values made)"; status=1
+  fi
+  rm -rf "$W"
+  exit "$status"
+fi
+
 echo "== tracked files"
 python3 -I test/check_files.py
 # The check itself finds Python bytecode and a home path inside a file that
@@ -39,6 +80,7 @@ rm -rf "$CF"
 # lines 12 and 13 hold prefixes only.
 CF=$(mktemp -d "${TMPDIR:-/tmp}/agent-kit-check-files.XXXXXX")
 R=$(od -An -N8 -tx1 /dev/urandom | tr -d ' \n')
+printf '%s\n' "$R" >> "$AGENT_KIT_TEST_VALUES"
 {
   printf 'a = "%s%s%s"\n' AIza "$R" "$R"
   printf 'b = "%s%s"\n' sk-ant-api03- "$R"
@@ -175,6 +217,8 @@ AGENT_KIT_CONTROL_TOKEN=$(rand)
 AGENT_KIT_HOOK_TOKEN=$(rand)
 AGENT_KIT_TEST_MCP_TOKEN=$(rand)
 AGENT_KIT_TEST_QUERY_KEY=$(rand)
+printf '%s\n' "$AGENT_KIT_CONTROL_TOKEN" "$AGENT_KIT_HOOK_TOKEN" "$AGENT_KIT_TEST_MCP_TOKEN" \
+  "$AGENT_KIT_TEST_QUERY_KEY" >> "$AGENT_KIT_TEST_VALUES"
 # The subscription track: every built-in rule in force, one MCP server
 # allowed, and thresholds of the day that test/companion_test.py reaches.
 AGENT_KIT_RULES=no-push-to-main,mcp-allow-list,no-write-outside-project

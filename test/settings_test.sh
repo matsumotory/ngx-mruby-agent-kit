@@ -36,8 +36,10 @@ inside "$("$CONNECT" claude-code-subscription plan --data-dir "$T/plugin-data" |
 inside "$("$CONNECT" codex plan | sed -n '1{s/ does not exist.*//;s/: apply.*//;p;}')" "Codex's config.toml"
 inside "$("$CONNECT" antigravity plan | sed -n '1{s/ does not exist.*//;s/: apply.*//;p;}')" "the settings of Antigravity CLI"
 inside "$("$CONNECT" antigravity-hooks plan | sed -n '1{s/^Apply writes //;s/ (mode 600).*//;p;}')" "the hook file of Antigravity CLI"
-# The hook token of kit.env, made for this run.
+# The hook token of kit.env, made for this run. test/run.sh searches the
+# output of the run for it (AGENT_KIT_TEST_VALUES).
 HT=$(od -An -N8 -tx1 /dev/urandom | tr -d ' \n')
+printf '%s\n' "$HT" >> "${AGENT_KIT_TEST_VALUES:?test/run.sh names the file of the values of the run}"
 fails=0
 ok() { echo "ok - $1"; }
 not_ok() { echo "not ok - $1"; fails=$((fails + 1)); }

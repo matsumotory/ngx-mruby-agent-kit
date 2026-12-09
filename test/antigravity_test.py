@@ -32,6 +32,19 @@ LOG_COMMAND = sys.argv[3]
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
 
+# test/run.sh names a file in AGENT_KIT_TEST_VALUES, and searches the output
+# of the run for each value that a test writes there: no value made for the
+# run may be printed, in a check's name or in its message.
+VALUES = os.environ.get("AGENT_KIT_TEST_VALUES", "")
+if not VALUES:
+    sys.exit("antigravity_test: AGENT_KIT_TEST_VALUES is not set; test/run.sh names the file of the run's values")
+
+
+def record(*values):
+    with open(VALUES, "a") as f:
+        f.write("".join(v + "\n" for v in values))
+
+
 def env_token(name):
     value = os.environ.get(name, "")
     if len(value) < 16:
@@ -54,6 +67,7 @@ PARTS = []
 def made(prefix=""):
     part = secrets.token_hex(6)
     PARTS.append(part)
+    record(part)
     return prefix + part
 
 
@@ -97,7 +111,7 @@ def request(port, method, path, headers=None, body=None):
     hs = {k.lower(): v for k, v in r.getheaders()}
     c.close()
     if port == PROXY:
-        check(not any(k.startswith("access-control-") for k in hs), f"no CORS header on {method} {path}")
+        check(not any(k.startswith("access-control-") for k in hs), f"no CORS header on {method} {path.split('?', 1)[0]}")
     return r.status, hs, data
 
 

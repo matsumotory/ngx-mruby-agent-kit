@@ -48,6 +48,8 @@ SECRET2=$(rand)
 SECRET3=$(rand)
 QK=$(rand)
 PK=$(rand)
+# test/run.sh searches the output of the run for each of them.
+printf '%s\n' "$SECRET1" "$SECRET2" "$SECRET3" "$QK" "$PK" >> "${AGENT_KIT_TEST_VALUES:?test/run.sh names the file of the values of the run}"
 no_secret() {
   if has "$1" "$SECRET1" || has "$1" "$SECRET2" || has "$1" "$SECRET3" || has "$1" "$QK"; then not_ok "$2"; else ok "$2"; fi
 }

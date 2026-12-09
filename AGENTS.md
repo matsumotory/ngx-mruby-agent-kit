@@ -199,7 +199,11 @@ writes the body of a key. A document that shows where a key goes
 describes it, as in `<your Gemini API key>`. `sh test/run.sh` fails when a
 tracked file holds a value in the form of a provider's key or token, or
 in the form that the tests make, a prefix followed by random hex
-(`test/check_files.py`).
+(`test/check_files.py`). The output of a run is public too (CI's log): a
+check's name and its message never show a value made for the run. Each
+test writes the values that it makes into the file that
+`AGENT_KIT_TEST_VALUES` names, and `sh test/run.sh` fails when its output
+holds one of them.
 
 The checks need a POSIX shell, `git` and `python3`. Checks that start the
 proxy also need Docker with the Compose plugin; they never call a real
