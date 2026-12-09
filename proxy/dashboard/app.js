@@ -474,11 +474,16 @@ function renderTelemetry(t) {
 // What a stop of the kit means, by its kind.
 const STOP_WORDS = {
   not_allowed: "not in the allow-list",
-  changed: "its description changed",
+  changed: "description changed",
   not_pinned: "not pinned",
 };
 
-function allowedText(s) { return s.allow ? (s.allow.length ? s.allow.join(", ") : "none") : "every tool"; }
+// The allowed tools: their names, or words when every tool (or none) is.
+function allowedCell(tag, s) {
+  if (!s.allow) return el(tag, "every tool");
+  if (!s.allow.length) return el(tag, "none");
+  return el(tag, s.allow.join(", "), "id");
+}
 
 // The state of the tool descriptions of a server, in words; red only on
 // what stops calls.
@@ -521,8 +526,10 @@ function mcpAttention(m) {
     }
   }
   const hourAgo = Date.now() / 1000 - 3600;
+  const unread = new Set(m.servers.filter((s) => s.unread && !s.allow_unpinned).map((s) => s.name));
   for (const c of m.stopped_calls || []) {
-    if (c.at < hourAgo || c.kind === "changed") continue;
+    // A change and a list that could not be read have an item of their own.
+    if (c.at < hourAgo || c.kind === "changed" || (c.kind === "not_pinned" && unread.has(c.server))) continue;
     const next = c.kind === "not_allowed" ? "If the call was needed, add the tool to the server's allow-list " +
       "(agent-kit-mcp add with --allow)." : "Reconnect the server in the agent so that it lists its tools again.";
     items.push([null, `The kit stopped a call of ${c.tool} on the MCP server ${c.server} at ${when(c.at)}: ` +
@@ -531,11 +538,10 @@ function mcpAttention(m) {
   return items;
 }
 
-function stoppedParts(t) {
-  if (!t.stopped) return [part("0")];
-  const list = [part(n(t.stopped), true)];
-  for (const k of Object.keys(STOP_WORDS)) if (t[k]) list.push(part(`${n(t[k])} ${STOP_WORDS[k]}`));
-  return list;
+// Why the kit stopped the calls of a tool: each reason with its count.
+function stopReasons(t) {
+  const list = Object.keys(STOP_WORDS).filter((k) => t[k]).map((k) => `${STOP_WORDS[k]} ×${n(t[k])}`);
+  return list.length ? list.join(", ") : "-";
 }
 
 function renderMcpServers(m) {
@@ -548,7 +554,7 @@ function renderMcpServers(m) {
     const tr = el("tr");
     const first = el("td");
     first.append(el("span", s.name, "id"), el("div", s.where, "muted id"));
-    tr.append(first, el("td", allowedText(s), "id"), pieces("td", descriptionParts(s), ", "),
+    tr.append(first, allowedCell("td", s), pieces("td", descriptionParts(s), ", "),
       el("td", n(t.requests), "num"), el("td", n(t.calls), "num"),
       el("td", n(t.stopped), t.stopped ? "num alert" : "num"), el("td", n(t.errors), "num"), el("td", when(s.last)));
     rows.appendChild(tr);
@@ -556,12 +562,11 @@ function renderMcpServers(m) {
     const li = el("li");
     li.append(el("p", s.name, "id"), el("p", s.where, "muted id"));
     const dl = el("dl");
-    dl.append(el("dt", "Allowed tools"), el("dd", allowedText(s), "id"));
+    dl.append(el("dt", "Allowed tools"), allowedCell("dd", s));
     dl.append(el("dt", "Descriptions"), pieces("dd", descriptionParts(s), ", "));
-    for (const [k, v] of [["Requests today", t.requests], ["Calls today", t.calls], ["Errors today", t.errors]]) {
-      dl.append(el("dt", k), el("dd", n(v), "num"));
-    }
+    for (const [k, v] of [["Requests today", t.requests], ["Calls today", t.calls]]) dl.append(el("dt", k), el("dd", n(v), "num"));
     dl.append(el("dt", "Stopped today"), el("dd", n(t.stopped), t.stopped ? "num alert" : "num"));
+    dl.append(el("dt", "Errors today"), el("dd", n(t.errors), "num"));
     dl.append(el("dt", "Last request"), el("dd", when(s.last)));
     li.appendChild(dl);
     cards.appendChild(li);
@@ -577,14 +582,16 @@ function renderMcpTools(m) {
   for (const t of list) {
     const tr = el("tr");
     tr.append(el("td", t.server, "id"), el("td", t.tool, "id"), el("td", n(t.n), "num"),
-      pieces("td", stoppedParts(t), ", "), el("td", n(t.errors), "num"), el("td", ms(t.ms), "num"),
-      el("td", ms(t.max), "num"), el("td", when(t.last)));
+      el("td", n(t.stopped), t.stopped ? "num alert" : "num"), el("td", stopReasons(t)), el("td", n(t.errors), "num"),
+      el("td", ms(t.ms), "num"), el("td", ms(t.max), "num"), el("td", when(t.last)));
     rows.appendChild(tr);
     const li = el("li");
     const head = el("p");
     head.append(el("span", t.tool, "id"), el("span", ` · ${t.server}`, "muted"));
     const dl = el("dl");
-    dl.append(el("dt", "Calls"), el("dd", n(t.n), "num"), el("dt", "Stopped"), pieces("dd", stoppedParts(t), ", "));
+    dl.append(el("dt", "Calls"), el("dd", n(t.n), "num"), el("dt", "Stopped"),
+      el("dd", n(t.stopped), t.stopped ? "num alert" : "num"));
+    if (t.stopped) dl.append(el("dt", "Why stopped"), el("dd", stopReasons(t)));
     for (const [k, v] of [["Errors", n(t.errors)], ["Total time", ms(t.ms)], ["Longest", ms(t.max)]]) {
       dl.append(el("dt", k), el("dd", v, "num"));
     }
