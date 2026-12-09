@@ -18,8 +18,8 @@ import base64
 import http.client
 import json
 import os
-import secrets
 import re
+import secrets
 import subprocess
 import sys
 import tempfile
