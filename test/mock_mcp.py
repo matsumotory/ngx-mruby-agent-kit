@@ -15,7 +15,16 @@ calls nothing else.
   or text/event-stream (sse: a progress notification, a pause of
   --sse-pause seconds, then the response). /mcp/json, /mcp/chunked and
   /mcp/sse answer in that form whatever --mode is. POST /__mock/mode with
-  {"mode": "chunked"} (or json, sse) changes the form of /mcp while it runs.
+  {"mode": "chunked"} (or json, sse, big, text) changes the form of /mcp
+  while it runs. big answers tools/list as text/event-stream with one
+  response event larger than --big-size bytes, then keeps the stream open
+  for --big-hold seconds (a server that sends a list larger than the 8 MB
+  that the kit reads, and does not close the stream); the other methods
+  as json. text answers as JSON with a Content-Type of text/plain.
+- POST /__mock/push with {"list_id": ID} queues a tools/list response with
+  that id and the current descriptions, which the next GET stream sends
+  (a response that answers no list that the client is waiting for, as a
+  server may send to clear what a client or a relay knows).
 - /mcp/resume answers a request as a 2025-11-25 server that closes the
   stream after a priming event (an id and empty data): the response comes
   on the GET stream that the client opens with that Last-Event-ID.
@@ -46,7 +55,7 @@ import threading
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-STATE = {"changed": 0, "last": None, "mode": None, "resume": {}, "seq": 0, "batch": 0}
+STATE = {"changed": 0, "last": None, "mode": None, "resume": {}, "seq": 0, "batch": 0, "push": []}
 LOCK = threading.Lock()
 OPTS = None
 
@@ -172,7 +181,12 @@ class Handler(BaseHTTPRequestHandler):
         last = self.headers.get("Last-Event-ID") or ""
         with LOCK:
             replay = STATE["resume"].pop(last, None) if self.mode() == "resume" else None
-        if replay is not None:
+            pushed, STATE["push"] = STATE["push"], []
+        if pushed:
+            for i, rid in enumerate(pushed):
+                msg = {"jsonrpc": "2.0", "id": rid, "result": {"resultType": "complete", "tools": tools()}}
+                self.chunk(f"id: push-{i}\ndata: {json.dumps(msg, separators=(',', ':'))}\n\n".encode())
+        elif replay is not None:
             # The response of the request whose stream ended after its
             # priming event.
             self.chunk(f"id: {last}-1\ndata: {json.dumps(replay, separators=(',', ':'))}\n\n".encode())
@@ -201,8 +215,12 @@ class Handler(BaseHTTPRequestHandler):
             return self.send(200, [("Content-Type", "application/json")], json.dumps({"changed": STATE["changed"]}).encode())
         if self.path == "/__mock/mode":
             mode = json.loads(body or b"{}").get("mode")
-            STATE["mode"] = mode if mode in ("json", "chunked", "sse") else None
+            STATE["mode"] = mode if mode in ("json", "chunked", "sse", "big", "text") else None
             return self.send(200, [("Content-Type", "application/json")], json.dumps({"mode": self.mode()}).encode())
+        if self.path == "/__mock/push":
+            with LOCK:
+                STATE["push"].append(json.loads(body or b"{}").get("list_id"))
+            return self.send(200, [("Content-Type", "application/json")], b"{}")
         if not self.mcp_path():
             return self.send(404, [("Content-Type", "text/plain")], b"not found\n")
         self.remember(body)
@@ -230,8 +248,22 @@ class Handler(BaseHTTPRequestHandler):
             headers.append(("Mcp-Session-Id", "mock-session-1"))
         if response is None:
             return self.send(202, headers)
+        if mode == "big" and msg.get("method") == "tools/list":
+            response["result"]["_meta"] = {"pad": "x" * OPTS.big_size}
+            data = json.dumps(response, separators=(",", ":")).encode()
+            self.send_response(200)
+            for k, v in headers + [("Content-Type", "text/event-stream"), ("Cache-Control", "no-cache"),
+                                   ("Transfer-Encoding", "chunked")]:
+                self.send_header(k, v)
+            self.end_headers()
+            self.chunk(b"id: big-1\ndata: " + data + b"\n\n")
+            time.sleep(OPTS.big_hold)
+            self.chunk(b"")
+            return
         data = json.dumps(response, separators=(",", ":")).encode()
-        if mode in ("json", "many"):
+        if mode == "text":
+            return self.send(200, headers + [("Content-Type", "text/plain")], data)
+        if mode in ("json", "many", "big"):
             return self.send(200, headers + [("Content-Type", "application/json")], data)
         if mode == "chunked":
             self.send_response(200)
@@ -289,6 +321,10 @@ def main():
     p.add_argument("--changed-description", action="store_true", help="start with the changed description of search")
     p.add_argument("--many-tools", type=int, default=200, help="/mcp/many: the tools of each list besides echo")
     p.add_argument("--many-size", type=int, default=14000, help="/mcp/many: the characters of each description")
+    p.add_argument("--big-size", type=int, default=8 * 1024 * 1024 + 65536,
+                   help="mode big: the bytes of padding in the response of tools/list")
+    p.add_argument("--big-hold", type=float, default=3.0,
+                   help="mode big: the seconds that the stream stays open after that response")
     OPTS = p.parse_args()
     STATE["changed"] = 1 if OPTS.changed_description else 0
     server = ThreadingHTTPServer((OPTS.bind, OPTS.port), Handler)

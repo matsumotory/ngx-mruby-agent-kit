@@ -428,14 +428,28 @@ changed again after you read the diff is not accepted unseen, and you run
 
 Some lists cannot be read with that image: a JSON list without a
 `Content-Length` (sent in chunks), which the body filter passes on
-unread; a compressed list; a list that does not parse; a list in an event
-larger than 8 MB; a list stream that ends before the kit read a list in
-it (also when the server sends the response on another stream that the
-kit does not read). After such a list the agent may hold descriptions that
-the kit did not compare with its pins, so the kit stops every call to
-that server, the tools that it pinned before included, with a reason that
-says so, until it reads a list of the server again (reconnect the server
-in the agent). A tool that the kit has not seen in a list since it
+unread; a compressed list; a list that does not parse; a list that is
+neither JSON nor an event stream; a list in an event larger than 8 MB,
+which the event filter passes on without running Ruby; a list stream that
+ends before the kit read a list in it (also when the server sends the
+response on another stream that the kit does not read). After such a list
+the agent may hold descriptions that the kit did not compare with its
+pins, so the kit stops every call to that server, the tools that it
+pinned before included, with a reason that says so, until it reads a list
+of the server again (reconnect the server in the agent).
+
+Only a list that answers a `tools/list` of the agent counts as read: its
+id is one that the kit relayed and whose answer the agent still waits
+for. A server could otherwise send the old list again with another id, or
+with the id of the list that the kit could not read, on a `GET` stream:
+the agent drops such a response and keeps the list it got, while the kit
+would take it as read. A list with another id records a change of a tool
+that the kit pinned before (which stops that tool), pins no new tool and
+clears no mark. While the response of a list streams in as SSE and the
+kit has not read it yet, the calls to that server are stopped as well,
+because an event larger than 8 MB reaches the agent before the kit can
+tell, and the server may keep the stream open after it; the stop ends
+when the kit reads the list, which is before the agent gets it. A tool that the kit has not seen in a list since it
 started, and a tool whose name is longer than the 128 characters of the
 specification, is stopped in the same way. `--allow-unpinned` lets these
 calls run: the tools that are not pinned, and every tool of a server

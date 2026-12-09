@@ -189,6 +189,38 @@ def accept_line(out, server, tool):
     return m.group(1) if m else None
 
 
+def push_list(rid):
+    """Queues a tools/list response with this id on the mock's next GET stream."""
+    request(MOCK, "POST", "/__mock/push", {"content-type": "application/json"}, json.dumps({"list_id": rid}).encode())
+
+
+def get_stream(server):
+    h = {"accept": "text/event-stream", "authorization": f"Bearer {TOKEN}", "mcp-protocol-version": "2025-11-25"}
+    return request(PROXY, "GET", f"/mcp/{server}", h)
+
+
+def open_list(server, rid, until):
+    """Sends tools/list and reads its response until the bytes end with
+    until (and hold more than the size given); returns the response and the
+    connection, still open, so that a test can act while the server keeps
+    the stream open."""
+    text, size = until
+    c = http.client.HTTPConnection("127.0.0.1", PROXY, timeout=60)
+    c.request("POST", f"/mcp/{server}", rpc(rid, "tools/list"), mcp_headers("tools/list"))
+    r = c.getresponse()
+    got = b""
+    while not (len(got) > size and got.endswith(text)):
+        part = r.read1(1 << 20)
+        if not part:
+            break
+        got += part
+    return r, c, got
+
+
+def message(data):
+    return ((as_json(data) or {}).get("error") or {}).get("message", "")
+
+
 def quick_calls(server, tools, rid=1000):
     """Many tools/call on one connection, without the checks of request."""
     c = http.client.HTTPConnection("127.0.0.1", PROXY, timeout=30)
@@ -356,6 +388,79 @@ list_tools("docs-switch", 65)
 st, _, data = call("docs-switch", "echo", 66)
 check((as_json(data) or {}).get("result") and server_row(summary(), "docs-switch")["unread"] is None,
       "a readable list again lets the pinned tools run")
+
+# --- a list that answers no pending tools/list clears no mark
+set_mode("chunked")
+set_changed(1)
+list_tools("docs-switch", 67)
+set_changed(0)
+# The old descriptions again, on a GET stream: with an id that no
+# tools/list had, and with the id of the list that the kit could not read
+# (the agent took that response already, and drops both).
+push_list(9999)
+push_list(67)
+st, _, data = get_stream("docs-switch")
+check(st == 200 and data.count(b'"tools"') == 2, "the GET stream carries the two lists to the agent", data[:200])
+row = server_row(summary(), "docs-switch")
+st, _, data = call("docs-switch", "search", 68)
+check(stopped(data, 68, "not_pinned") and (row["unread"] or {}).get("why") == "a JSON response without a Content-Length",
+      "a list on a GET stream that answers no pending tools/list does not clear the mark of a list the kit could "
+      "not read, and the calls stay stopped", json.dumps(row) + " " + data.decode()[:300])
+set_mode(None)
+list_tools("docs-switch", 69)
+st, _, data = call("docs-switch", "echo", 75)
+check((as_json(data) or {}).get("result"), "a list that answers the agent's tools/list clears the mark")
+# Such a list still records a change of a pinned tool, and pins nothing.
+set_changed(2)
+push_list(5555)
+get_stream("docs-switch")
+set_changed(0)
+row = server_row(summary(), "docs-switch")
+st, _, data = call("docs-switch", "search", 76)
+check(stopped(data, 76, "changed") and row["pinned"] == 3, "a list that answers no tools/list records the change of "
+      "a pinned tool, which stops it", data.decode()[:300])
+st, _, data = call("docs-switch", "echo", 77)
+check((as_json(data) or {}).get("result"), "the other tools of that server run")
+kit(["forget", "docs-switch"])
+
+# --- while a list streams in, the calls wait for the kit to read it
+list_tools("docs-switch", 110)
+set_mode("sse")
+r, c, got = open_list("docs-switch", 111, (b"\n\n", 0))
+st, _, data = call("docs-switch", "echo", 112)
+check(b"notifications/message" in got and stopped(data, 112, "not_pinned") and "still streaming" in message(data),
+      "a call while the response of a list streams in, before the kit read it, is stopped with the reason",
+      data.decode()[:300])
+rest = r.read()
+c.close()
+st, _, data = call("docs-switch", "echo", 113)
+check(b'"tools"' in rest and (as_json(data) or {}).get("result") is None and b"echo:" in data,
+      "after the kit read the list, the calls run")
+
+# --- a list event larger than the kit reads, on a stream that stays open
+set_mode("big")
+r, c, got = open_list("docs-switch", 114, (b"\n\n", 8 * 1024 * 1024))
+st, _, data = call("docs-switch", "echo", 115)
+check(b'"tools"' in got and stopped(data, 115, "not_pinned") and "still streaming" in message(data),
+      "while the stream of a list larger than 8 MB stays open after it, the calls are stopped", data.decode()[:300])
+r.read()
+c.close()
+row = server_row(summary(), "docs-switch")
+st, _, data = call("docs-switch", "echo", 116)
+check(stopped(data, 116, "not_pinned") and "larger than the 8 MB" in message(data)
+      and "larger than" in ((row["unread"] or {}).get("why") or ""),
+      "after that stream, the calls stay stopped, saying that the list was larger than the kit reads",
+      json.dumps(row["unread"]) + " " + data.decode()[:300])
+# A text/plain list is not read either.
+set_mode("text")
+list_tools("docs-switch", 117)
+st, _, data = call("docs-switch", "echo", 118)
+check(stopped(data, 118, "not_pinned") and "neither JSON nor an event stream" in message(data),
+      "a list that is neither JSON nor an event stream stops the calls", data.decode()[:300])
+set_mode(None)
+list_tools("docs-switch", 119)
+st, _, data = call("docs-switch", "echo", 120)
+check((as_json(data) or {}).get("result"), "a readable list after them lets the tools run")
 
 # --- a changed description stops the tool until the user accepts it
 set_changed(1)
