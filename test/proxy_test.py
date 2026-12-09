@@ -23,10 +23,12 @@ CONTROL_TOKEN = "test-control-token-0123456789abcdef"
 # Credentials of the tests. They are not real keys; none of them may appear
 # in the proxy's log.
 ANTHROPIC_KEY = "sk-ant-api03-TESTKEY-not-real-1234567890"
+# The form of the keys that the Console issues now.
+ANTHROPIC_USR_KEY = "sk-ant-usr-TESTKEY-not-real-1234567890"
 OPENAI_KEY = "sk-proj-TESTKEY-not-real-1234567890"
 OAUTH_TOKEN = "sk-ant-oat01-TESTOAUTH-not-real-1234567890"
 CHATGPT_JWT = "eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiJ0ZXN0In0.TESTSIGNATUREnotreal"
-SECRETS = [ANTHROPIC_KEY, OPENAI_KEY, OAUTH_TOKEN, CHATGPT_JWT, CONTROL_TOKEN, "TESTKEY", "TESTOAUTH"]
+SECRETS = [ANTHROPIC_KEY, ANTHROPIC_USR_KEY, OPENAI_KEY, OAUTH_TOKEN, CHATGPT_JWT, CONTROL_TOKEN, "TESTKEY", "TESTOAUTH", "TESTSESSION", "TESTADMIN"]
 
 # A word of the prompt and the text of the mock's answers, which must never
 # reach the proxy's log.
@@ -165,6 +167,10 @@ refusals = [
      {"authorization": f"Bearer {OAUTH_TOKEN}", "anthropic-beta": "oauth-2025-04-20,prompt-caching-2024-07-31",
       "x-claude-code-session-id": "s-oauth"}, "oauth"),
     ("OAuth token without the beta value", "/v1/messages", {"authorization": f"Bearer {OAUTH_TOKEN}"}, "oauth"),
+    ("OAuth token in x-api-key", "/v1/messages", {"x-api-key": OAUTH_TOKEN}, "oauth"),
+    ("a claude.ai session key", "/v1/messages", {"x-api-key": "sk-ant-sid01-TESTSESSION-not-real"}, "oauth"),
+    ("a session access token", "/v1/messages", {"authorization": "Bearer sk-ant-si-TESTSESSION-not-real"}, "oauth"),
+    ("a Console Admin API key", "/v1/messages", {"x-api-key": "sk-ant-admin01-TESTADMIN-not-real"}, "other"),
     ("an API key with the OAuth capability", "/v1/messages",
      {"x-api-key": ANTHROPIC_KEY, "anthropic-beta": "oauth-2025-04-20"}, "oauth"),
     ("two different credentials", "/v1/messages",
@@ -210,6 +216,12 @@ for path, key in [("/v1/messages", ANTHROPIC_KEY), ("/v1/responses", OPENAI_KEY)
     check(status == 400 and "x-mock-provider" not in hs, f"Authorization sent twice on {path} is refused", str(status))
 
 # --- the other forms of an Anthropic API key pass
+for key, where in [(ANTHROPIC_USR_KEY, "x-api-key"), (ANTHROPIC_USR_KEY, "authorization"), (ANTHROPIC_KEY, "x-api-key")]:
+    h = {"x-api-key": key} if where == "x-api-key" else {"authorization": f"Bearer {key}"}
+    status, hs, _ = request(PROXY, "POST", "/v1/messages", h, MESSAGES_BODY)
+    got = hs.get("x-mock-x-api-key") if where == "x-api-key" else hs.get("x-mock-authorization")
+    want = key if where == "x-api-key" else f"Bearer {key}"
+    check(status == 200 and got == want, f"an Anthropic key {key[:11]}... in {where} is forwarded unchanged", str(status))
 status, hs, _ = request(PROXY, "POST", "/v1/messages", {"authorization": f"Bearer {ANTHROPIC_KEY}"}, MESSAGES_BODY)
 check(status == 200 and hs.get("x-mock-authorization") == f"Bearer {ANTHROPIC_KEY}" and hs.get("x-mock-x-api-key") == "-",
       "an Anthropic key in Authorization: Bearer only is forwarded unchanged", str(status))

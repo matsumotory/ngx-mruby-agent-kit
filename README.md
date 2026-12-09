@@ -144,7 +144,7 @@ reaches the provider:
 
 | Provider | Forwarded | Refused |
 |---|---|---|
-| Anthropic | `x-api-key`, or `Authorization: Bearer`, or both with the same value, holding a key that starts with `sk-ant-api` | `anthropic-beta` with an `oauth-` value in any copy of the header (Claude Code adds one for a claude.ai sign-in); a `chatgpt-account-id` header; a token that starts with `sk-ant-oat`; no credential; two different credentials, or a credential header sent twice; any other value |
+| Anthropic | `x-api-key`, or `Authorization: Bearer`, or both with the same value, holding a value that starts with `sk-ant-` (keys of the Console start with `sk-ant-api` or `sk-ant-usr-`) | `anthropic-beta` with an `oauth-` value in any copy of the header (Claude Code adds one for a claude.ai sign-in); a `chatgpt-account-id` header; a sign-in token (`sk-ant-oat`, `sk-ant-sid`, `sk-ant-si-`); a Console Admin API key (`sk-ant-admin`), which cannot call Claude; no credential; two different credentials, or a credential header sent twice; any other value |
 | OpenAI | `Authorization: Bearer` with a key that starts with `sk-` (not `sk-admin-`, not `sk-ant-`) | a `chatgpt-account-id` header (Codex sends it with a ChatGPT sign-in); an `oauth-` value in `anthropic-beta`; an `x-api-key` header, which would carry another key to OpenAI; a JWT bearer token; no credential; any other value |
 
 Sources: the [Claude Code gateway compatibility guide](https://code.claude.com/docs/en/llm-gateway-protocol)
@@ -155,12 +155,16 @@ Sources: the [Claude Code gateway compatibility guide](https://code.claude.com/d
 [Codex](https://github.com/openai/codex) at tag `rust-v0.174.0`
 (`codex-rs/codex-api/src/requests/headers.rs` sends `session-id` and
 `thread-id`; `codex-rs/model-provider/src/auth.rs` sends
-`chatgpt-account-id` with a ChatGPT sign-in). The prefixes are the forms
-that the clients themselves use (the executable of Claude Code 2.1.221
-checks for `sk-ant-` followed by `api`, and the Codex source names
-`sk-proj-` and `sk-svcacct-` keys); the providers' pages do not document
-them. Credentials of other kinds that the providers accept, such as Anthropic's workload identity tokens, are
-refused by this prototype.
+`chatgpt-account-id` with a ChatGPT sign-in). The providers' pages do not
+document the prefixes of Developer API keys (Anthropic shows them as
+`sk-ant-...`; its [Admin API keys](https://platform.claude.com/docs/en/manage-claude/admin-api-keys)
+page documents `sk-ant-admin01-` for a Console Admin API key), so the
+refusal rests on the marks of a sign-in, and a prefix only helps. The
+forms of the sign-in tokens are those that the Claude Code 2.1.221
+executable handles as such; the Codex source names `sk-proj-` and
+`sk-svcacct-` keys. Credentials of other kinds that the providers accept,
+such as Anthropic's workload identity tokens, are refused by this
+prototype.
 
 ### Budgets and settings
 

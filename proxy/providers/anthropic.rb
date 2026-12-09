@@ -10,6 +10,8 @@ module Kit
     # Claude Code names its session in this header, the same for every
     # request of the session (Claude Code gateway compatibility guide).
     SESSION_HEADER = 'x-claude-code-session-id'
+    # The forms of the sign-in tokens (see classify).
+    SIGN_IN_PREFIXES = %w[sk-ant-oat sk-ant-sid sk-ant-si-].freeze
     ERROR_TYPES = { 400 => 'invalid_request_error', 401 => 'authentication_error', 403 => 'permission_error',
                     404 => 'not_found_error', 429 => 'rate_limit_error' }.freeze
 
@@ -19,21 +21,35 @@ module Kit
       uri == '/v1/messages/count_tokens' ? 'messages.count_tokens' : (uri == '/v1/models' ? 'models' : 'messages')
     end
 
-    # The kind of credential that the request carries:
+    # The kind of credential that the request carries. The check rests on
+    # the marks of a sign-in, which the agents send and their documentation
+    # names; the prefix of the credential only helps.
     #
     # - :oauth when anthropic-beta has an OAuth capability (a value that
     #   starts with "oauth-", in any copy of the header), which Claude Code
-    #   adds when it authenticates with a claude.ai sign-in; when the
-    #   request has chatgpt-account-id, the mark of a ChatGPT sign-in; or
-    #   when the credential is an OAuth access token (sk-ant-oat...);
+    #   adds when it authenticates with a claude.ai sign-in (Claude Code
+    #   gateway compatibility guide); when the request has
+    #   chatgpt-account-id, the mark of a ChatGPT sign-in; or when the
+    #   credential has the form of a sign-in token: sk-ant-oat (an OAuth
+    #   access token), sk-ant-sid (a claude.ai session key) or sk-ant-si-
+    #   (a session access token), the forms that the Claude Code 2.1.221
+    #   executable handles as such;
     # - :none without x-api-key and without a Bearer token;
     # - :api_key when the one credential (x-api-key, or a Bearer token, or
     #   both with the same value, as Claude Code's apiKeyHelper sends it)
-    #   has the form of an Anthropic API key, sk-ant-api..., the form that
-    #   Claude Code itself checks for;
+    #   starts with sk-ant- and is none of the forms above or below. The
+    #   Console issues keys that start with sk-ant-api and keys that start
+    #   with sk-ant-usr-; Anthropic's pages show a Developer API key only as
+    #   "sk-ant-...", so the prefix after sk-ant- is not checked;
     # - :other for anything else: two different credentials, an
     #   Authorization header that is not a Bearer token, a credential header
-    #   that came twice, an Admin API key, a key of another provider.
+    #   that came twice, a key of another provider, and a Console Admin API
+    #   key (sk-ant-admin..., the prefix that the Admin API keys page
+    #   documents), which "can't call Claude" (that page) and manages the
+    #   whole organization: forwarding it could only fail, and refusing it
+    #   keeps it from leaving the machine. An Enterprise Admin API key starts
+    #   with sk-ant-api01- (same page) and cannot be told apart; the provider
+    #   refuses it.
     def classify(headers)
       return :oauth if Kit.oauth_beta?(headers) || Kit.chatgpt_account?(headers)
       return :other if Kit.repeated?(headers, 'x-api-key') || Kit.repeated?(headers, 'Authorization')
@@ -50,8 +66,9 @@ module Kit
       return :other if given.length == 2 && given[0] != given[1]
 
       credential = given[0]
-      return :oauth if credential.start_with?('sk-ant-oat')
-      return :api_key if credential.start_with?('sk-ant-api')
+      return :oauth if SIGN_IN_PREFIXES.any? { |p| credential.start_with?(p) }
+      return :other if credential.start_with?('sk-ant-admin')
+      return :api_key if credential.start_with?('sk-ant-')
 
       :other
     end

@@ -66,7 +66,14 @@ Rules of the API key track:
 - The proxy of the model requests forwards a request only when it carries
   an API key of the provider. A request without an API key, or with a
   subscription's OAuth token, is refused with 401 and does not reach the
-  provider.
+  provider. The check rests on the marks of a sign-in that the agents
+  send and their documentation names (an `oauth-` value in
+  `anthropic-beta`, `chatgpt-account-id`); the prefix of a key or token
+  only helps. The providers do not document the prefixes of their
+  Developer API keys, and the forms change (Anthropic's Console issues
+  keys starting with `sk-ant-api` and with `sk-ant-usr-`), so a prefix
+  rule accepts every key form of a provider and refuses only the forms of
+  sign-in tokens and of keys that cannot call a model.
 - Tell the user, during setup, what the setup changes and what it costs:
   with an API key set, the agent bills that key per token, also when a
   subscription is signed in.
