@@ -1,0 +1,16 @@
+{
+  "ngx-mruby-agent-kit-rules": {
+    "PreToolUse": [
+      {
+        "matcher": ".*",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "sh ./bin/agent-kit-hook antigravity",
+            "timeout": 5
+          }
+        ]
+      }
+    ]
+  }
+}

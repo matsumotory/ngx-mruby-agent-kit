@@ -1,8 +1,8 @@
 # The rules for tool calls, written in Ruby (nginx.conf runs this file
-# once, after kit.rb). Claude Code and Codex ask the kit before each tool
-# call (a PreToolUse hook, hooks.rb); each rule in force looks at the call
-# and either stops it, with a reason that the model reads, or lets it go
-# on.
+# once, after kit.rb). Claude Code, Codex and Antigravity CLI ask the kit
+# before each tool call (a PreToolUse hook, hooks.rb); each rule in force
+# looks at the call and either stops it, with a reason that the agent
+# reads, or lets it go on.
 #
 # A rule only stops a call. It never allows one: the agent's own
 # permission settings and prompts stay in force, and the rules add to them.
@@ -26,14 +26,21 @@ module Kit
     # The built-in rules in force when AGENT_KIT_RULES is not set.
     DEFAULT_BUILTIN = %w[no-push-to-main].freeze
 
+    # The tool of Antigravity CLI that runs a shell command, and the field
+    # of its arguments that holds the command (the CLI's hooks page shows
+    # run_command with CommandLine).
+    ANTIGRAVITY_SHELL = 'run_command'
+    ANTIGRAVITY_COMMAND = 'CommandLine'
+
     # One tool call, as the PreToolUse hook gives it. The input is read in
-    # memory only; the kit never stores or logs it.
+    # memory only; the kit never stores or logs it. agent is "claude-code",
+    # "codex" or "antigravity". Codex names its shell tool Bash, with the
+    # command in tool_input.command, as Claude Code does
+    # (codex-rs/hooks/src/events/pre_tool_use.rs of openai/codex); Antigravity
+    # CLI names its tools differently.
     class Call
       attr_reader :tool, :input, :cwd, :session, :scratchpad, :mcp_server, :agent
 
-      # agent is "claude-code" or "codex". Codex names its shell tool Bash,
-      # with the command in tool_input.command, as Claude Code does
-      # (codex-rs/hooks/src/events/pre_tool_use.rs of openai/codex).
       def initialize(tool, input, cwd, session, scratchpad, mcp_server, agent = 'claude-code')
         @tool = tool.to_s
         @input = input.is_a?(Hash) ? input : {}
@@ -44,9 +51,19 @@ module Kit
         @agent = agent.to_s
       end
 
-      # The command of a Bash (or PowerShell) call, or "".
+      def antigravity?
+        @agent == 'antigravity'
+      end
+
+      # True for a call that runs a shell command: Bash or PowerShell of
+      # Claude Code (Bash of Codex), run_command of Antigravity CLI.
+      def shell?
+        antigravity? ? @tool == ANTIGRAVITY_SHELL : %w[Bash PowerShell].include?(@tool)
+      end
+
+      # The command of a shell call (see shell?), or "".
       def command
-        @input['command'].to_s
+        antigravity? ? @input[ANTIGRAVITY_COMMAND].to_s : @input['command'].to_s
       end
 
       # The file that a Write, Edit, Read or NotebookEdit call names, or "".
@@ -54,8 +71,11 @@ module Kit
         (@input['file_path'] || @input['notebook_path']).to_s
       end
 
+      # True for an MCP tool of Claude Code (mcp__<server>__<tool>). The kit
+      # does not know how Antigravity CLI names an MCP tool in its hook
+      # input, so it is false there.
       def mcp?
-        @tool.start_with?('mcp__')
+        !antigravity? && @tool.start_with?('mcp__')
       end
     end
 

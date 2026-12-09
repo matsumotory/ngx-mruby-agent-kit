@@ -112,13 +112,19 @@ module Kit
     v = Nginx::Var.new
     h = r.headers_in
     v.kit_api = provider.api_name(r.uri)
-    sid = h[provider::SESSION_HEADER]
+    sid = provider::SESSION_HEADER ? h[provider::SESSION_HEADER] : nil
     sid = "#{provider::NAME}-without-session" unless sid.is_a?(String) && sid =~ SESSION_ID
     v.kit_session = sid
     r.store[:session] = sid
     r.store[:provider] = provider::NAME
+    # The model that the path names (the Gemini API's); the stream may name
+    # it more exactly.
+    if provider.respond_to?(:model_from)
+      model = provider.model_from(r.uri)
+      r.store[:model] = model if model
+    end
 
-    kind = provider.classify(h)
+    kind = provider.classify(h, r.args.to_s)
     v.kit_credential = kind.to_s
     r.store[:credential] = kind.to_s
     return reject(r, provider, 400, 'the WebSocket transport is not supported by this proxy') unless header(h, 'Upgrade').empty?
@@ -307,6 +313,7 @@ module Kit
       'sessions' => rows,
       'truncated' => seen.length > SUMMARY_SESSIONS || ids.length >= 1024,
       'telemetry' => Telemetry.summary,
+      'antigravity' => Hooks.antigravity_summary,
       'mcp' => MCP.summary
     }
     r.content_type = 'application/json'
@@ -386,7 +393,9 @@ module Kit
 
   def not_found(r)
     Nginx::Var.new.kit_api = 'none'
-    plain_error(r, 404, 'not found: this proxy serves /v1/messages, /v1/responses, /v1/models, /otlp/v1/logs, ' \
-                         '/hooks/claude-code, /hooks/codex, /mcp/<name>, /api/summary and /')
+    plain_error(r, 404, 'not found: this proxy serves /v1/messages, /v1/responses, /v1/models, ' \
+                         '/v1beta/models/<model>:streamGenerateContent, /v1beta/models/<model>:generateContent, ' \
+                         '/otlp/v1/logs, /hooks/claude-code, /hooks/codex, /hooks/antigravity, /mcp/<name>, ' \
+                         '/api/summary and /')
   end
 end

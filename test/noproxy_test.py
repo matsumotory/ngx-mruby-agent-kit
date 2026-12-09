@@ -1,6 +1,7 @@
 """Checks that the commands that post to the local ngx_mruby never go
 through a proxy of the environment: the status line command of the plan
-usage option, bin/agent-kit-hook for Claude Code and for Codex, and the
+usage option, bin/agent-kit-hook for Claude Code, Codex and Antigravity
+CLI, and the
 control calls of scripts/mcp_settings.py. Each carries a token of the kit,
 and the hooks carry the agent's tool input and prompt.
 
@@ -65,11 +66,12 @@ with tempfile.TemporaryDirectory() as t:
                AGENT_KIT_STATE_DIR=f"{t}/state", XDG_CONFIG_HOME=f"{t}/xdg/config", XDG_STATE_HOME=f"{t}/xdg/state",
                XDG_DATA_HOME=f"{t}/xdg/data", XDG_CACHE_HOME=f"{t}/xdg/cache", AGENT_KIT_PORT=str(KIT),
                http_proxy=PROXY, HTTP_PROXY=PROXY, ALL_PROXY=PROXY, all_proxy=PROXY)
-    for d in ("home", "state/codex", "plugin-data"):
+    for d in ("home", "state/codex", "state/antigravity", "plugin-data"):
         os.makedirs(f"{t}/{d}")
     with open(f"{t}/state/kit.env", "w") as f:
         f.write(f"AGENT_KIT_PORT={KIT}\nAGENT_KIT_CONTROL_TOKEN={TOKEN}\nAGENT_KIT_HOOK_TOKEN={TOKEN}\n")
-    for agent, d in (("claude-code", f"{t}/plugin-data"), ("codex", f"{t}/state/codex")):
+    for agent, d in (("claude-code", f"{t}/plugin-data"), ("codex", f"{t}/state/codex"),
+                     ("antigravity", f"{t}/state/antigravity")):
         with open(f"{d}/hook.curl", "w") as f:
             f.write(f'url = "http://127.0.0.1:{KIT}/hooks/{agent}"\nheader = "Authorization: Bearer {TOKEN}"\n')
     with open(f"{t}/plugin-data/statusline", "wb") as f:
@@ -79,7 +81,7 @@ with tempfile.TemporaryDirectory() as t:
     hook_input = json.dumps({"hook_event_name": "PreToolUse", "tool_name": "Bash",
                              "tool_input": {"command": "echo hook-input-marker"}}).encode()
     hook = os.path.join(ROOT, "bin", "agent-kit-hook")
-    for agent in ("claude-code", "codex"):
+    for agent in ("claude-code", "codex", "antigravity"):
         e = dict(env, CLAUDE_PLUGIN_DATA=f"{t}/plugin-data")
         p = subprocess.run([hook, agent], input=hook_input, capture_output=True, env=e, timeout=20)
         check(p.returncode == 0 and any(s[1] == f"/hooks/{agent}" for s in kit_seen),

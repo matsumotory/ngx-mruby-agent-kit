@@ -457,11 +457,12 @@ module Kit
       t
     end
 
-    # Removes every record of this track (POST /api/reset).
+    # Removes every record of this track, Antigravity CLI's included (POST
+    # /api/reset).
     def reset
       removed = 0
       dict = Nginx::SharedDict[DICT]
-      %w[ti: t: td: dn: x:].each do |prefix|
+      %w[ti: t: td: dn: x: ai: a: ad: adn:].each do |prefix|
         loop do
           keys = dict.keys(prefix, 1024)
           break if keys.empty?

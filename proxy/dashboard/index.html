@@ -10,8 +10,9 @@
 <body>
 <main>
 <h1>ngx-mruby-agent-kit</h1>
-<p id="status" class="muted">Model requests through the local proxy, what Claude Code and Codex report to the kit, and the MCP servers behind it. Loading…</p>
-<p class="controls"><button type="button" id="reload" aria-controls="status">Stop the automatic reload</button></p>
+<p id="status"><span id="live" role="status">Reading the values…</span> <span id="time"></span></p>
+<p class="controls"><button id="reload" type="button">Stop automatic reload</button> <button id="read-now" type="button" hidden>Read now</button></p>
+<p class="muted about">Model requests through the local proxy, what Claude Code and Codex report to the kit, and the MCP servers behind it.</p>
 
 <p id="empty" class="lead" hidden>Nothing recorded yet. To send an agent's model requests through the proxy with your own API key, run the plugin's setup skill (in Claude Code, <code>/ngx-mruby-agent-kit:setup</code>; in Codex, the skill <code>setup</code>). To see what Claude Code or Codex reports about its own work, and to apply the kit's rules to its tool calls, run <code>/ngx-mruby-agent-kit:setup-subscription</code> in Claude Code, or the skill <code>setup-subscription</code> in Codex. To put a remote MCP server that takes a token in a header behind the kit, run the plugin's <code>setup-mcp</code> skill. Then start a new session of the agent.</p>
 
@@ -22,19 +23,20 @@
 
 <h2 id="proxy-h" class="track">Requests through the proxy (API key track)</h2>
 
+<section id="today" aria-labelledby="today-h">
+<h3 id="today-h">Today</h3>
+<ul id="day" class="day-figures"></ul>
+<p id="day-more" class="day-more"></p>
+</section>
+
 <section id="brief" class="narrow" aria-labelledby="brief-h">
 <h3 id="brief-h">Sessions, most tokens first</h3>
 <ol id="brief-list"></ol>
 </section>
 
-<section id="today" aria-labelledby="today-h">
-<h3 id="today-h">Today</h3>
-<p id="day"></p>
-</section>
-
 <section id="sessions" class="wide" aria-labelledby="sessions-h">
 <h3 id="sessions-h">Sessions of the last 7 days, most tokens first</h3>
-<table id="table">
+<table id="table" aria-labelledby="sessions-h">
 <thead>
 <tr>
 <th scope="col">Session</th>
@@ -62,18 +64,19 @@
 <h2 id="tel-h" class="track">Reported by the agents (telemetry and hooks)</h2>
 
 <section aria-labelledby="tel-today-h">
-<h3 id="tel-today-h">Today, by agent</h3>
-<div id="tel-day"></div>
+<h3 id="tel-today-h">Today</h3>
+<ul id="tel-day" class="day-figures"></ul>
+<div id="tel-day-more" class="day-more"></div>
 </section>
 
 <section id="tel-plan" aria-labelledby="tel-plan-h" hidden>
 <h3 id="tel-plan-h">Plan usage of Claude Code</h3>
-<table class="wide">
+<table class="wide" aria-labelledby="tel-plan-h">
 <thead>
 <tr>
 <th scope="col">Window</th>
 <th scope="col" class="num">Used</th>
-<th scope="col">Thresholds of the prompts</th>
+<th scope="col">Against the thresholds of the prompts</th>
 <th scope="col">Resets at</th>
 </tr>
 </thead>
@@ -85,7 +88,7 @@
 
 <section id="tel-projects" aria-labelledby="tel-projects-h">
 <h3 id="tel-projects-h">Projects, highest estimated cost first</h3>
-<table class="wide">
+<table class="wide" aria-labelledby="tel-projects-h">
 <thead>
 <tr>
 <th scope="col">Project</th>
@@ -103,7 +106,7 @@
 
 <section id="tel-sessions" aria-labelledby="tel-sessions-h">
 <h3 id="tel-sessions-h">Sessions of the last 7 days, highest estimated cost first</h3>
-<table class="wide">
+<table class="wide" aria-labelledby="tel-sessions-h">
 <thead>
 <tr>
 <th scope="col">Session</th>
@@ -111,8 +114,8 @@
 <th scope="col" class="num">Requests</th>
 <th scope="col" class="num">Tokens</th>
 <th scope="col" class="num">Est. cost (not a bill)</th>
-<th scope="col" class="num">API time</th>
-<th scope="col" class="num">First token, avg / max</th>
+<th scope="col" class="num">API time (ms)</th>
+<th scope="col" class="num">First token (ms), avg / max</th>
 <th scope="col">Tools</th>
 <th scope="col">Last event</th>
 </tr>
@@ -123,8 +126,9 @@
 </section>
 
 <section id="tel-stopped" aria-labelledby="tel-stopped-h">
-<h3 id="tel-stopped-h">Tool calls stopped by the rules, the 10 newest first</h3>
-<table class="wide">
+<h3 id="tel-stopped-h">Tool calls stopped by the rules, newest first</h3>
+<p id="tel-stopped-more" class="muted" hidden></p>
+<table class="wide" aria-labelledby="tel-stopped-h">
 <thead>
 <tr>
 <th scope="col">When</th>
@@ -150,7 +154,7 @@
 
 <section aria-labelledby="mcp-servers-h">
 <h3 id="mcp-servers-h">Servers</h3>
-<table class="wide">
+<table class="wide" aria-labelledby="mcp-servers-h">
 <thead>
 <tr>
 <th scope="col">Server</th>
@@ -170,7 +174,7 @@
 
 <section id="mcp-tools" aria-labelledby="mcp-tools-h">
 <h3 id="mcp-tools-h">Tool calls today, by server, most calls first</h3>
-<table class="wide">
+<table class="wide" aria-labelledby="mcp-tools-h">
 <thead>
 <tr>
 <th scope="col">Server</th>
@@ -179,8 +183,8 @@
 <th scope="col" class="num">Stopped</th>
 <th scope="col">Why stopped</th>
 <th scope="col" class="num">Errors</th>
-<th scope="col" class="num">Total time</th>
-<th scope="col" class="num">Longest</th>
+<th scope="col" class="num">Total time (ms)</th>
+<th scope="col" class="num">Longest (ms)</th>
 <th scope="col">Last call</th>
 </tr>
 </thead>
@@ -191,7 +195,8 @@
 
 <section id="mcp-stopped" aria-labelledby="mcp-stopped-h">
 <h3 id="mcp-stopped-h">Tool calls stopped by the kit, newest first</h3>
-<table class="wide">
+<p id="mcp-stopped-more" class="muted" hidden></p>
+<table class="wide" aria-labelledby="mcp-stopped-h">
 <thead>
 <tr>
 <th scope="col">When</th>
@@ -206,7 +211,11 @@
 </section>
 </section>
 
+<section id="notes" aria-labelledby="notes-h">
+<h2 id="notes-h">About the figures</h2>
 <p id="note" class="muted"></p>
+<p class="muted">The same values are in JSON at <a href="/api/summary"><code>/api/summary</code></a>, with the 20 newest records of each list of stopped tool calls, of which the page lists 10.</p>
+</section>
 </main>
 </body>
 </html>
