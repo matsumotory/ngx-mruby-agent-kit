@@ -44,7 +44,9 @@ Primary sources:
 
 | Source | What was taken from it |
 |---|---|
-| W3C, [Web Content Accessibility Guidelines (WCAG) 2.2](https://www.w3.org/TR/WCAG22/), success criteria 1.3.1 Info and Relationships, 1.4.1 Use of Color, 1.4.3 Contrast (Minimum), 1.4.10 Reflow, 1.4.11 Non-text Contrast, 2.4.7 Focus Visible | Color is never the only mark of what needs action; tables carry their structure in markup; text contrast of 4.5:1; one-dimensional scrolling at 320 CSS pixels |
+| W3C, [Web Content Accessibility Guidelines (WCAG) 2.2](https://www.w3.org/TR/WCAG22/), success criteria 1.3.1 Info and Relationships, 1.4.1 Use of Color, 1.4.3 Contrast (Minimum), 1.4.10 Reflow, 1.4.11 Non-text Contrast, 2.4.7 Focus Visible | Color is never the only mark of what needs action; tables carry their structure in markup; text contrast of 4.5:1; one-dimensional scrolling at 320 CSS pixels; a bar that shows a share has a 3:1 edge |
+| WCAG 2.2, success criterion [2.2.2 Pause, Stop, Hide](https://www.w3.org/TR/WCAG22/#pause-stop-hide) (Level A) | Information that updates by itself, starts automatically and is shown next to other content needs a way to pause, stop or hide it, or to set how often it updates. The five-second condition belongs to moving, blinking and scrolling content, not to auto-updating information, so a page that reads its values every 5 seconds needs the control |
+| WCAG 2.2, success criteria [4.1.3 Status Messages](https://www.w3.org/TR/WCAG22/#status-messages) and [2.4.2 Page Titled](https://www.w3.org/TR/WCAG22/#page-titled) | A status message reaches a screen reader through its role, without taking the focus; the title of the page says what the page is |
 | GOV.UK Design System, [Table](https://design-system.service.gov.uk/components/table/) | Tables are for comparing rows; numbers right-aligned when compared in columns; captions and headers with `scope`; less data per table, split into several tables when large; no table for layout |
 | U.S. Web Design System, [Data visualizations](https://designsystem.digital.gov/components/data-visualizations/) | A chart comes with a data table and a plain sentence that states its message; nothing may need hovering to be understood; units in column headers |
 | Stephen Few, "Practical Rules for Using Color in Charts", Perceptual Edge, *Visual Business Intelligence Newsletter*, February 2008 ([PDF](https://www.perceptualedge.com/articles/visual_business_intelligence/rules_for_using_color.pdf)) | Rule 3: color only for a particular goal; rule 4: a different color only for a difference of meaning; rule 5: soft colors for most information, a strong color for what needs attention; rule 7: non-data parts just visible enough; rule 8: no red with green |
@@ -59,6 +61,22 @@ an agent's usage or traffic):
 | [ccusage](https://github.com/ryoppippi/ccusage) (README) | 2026-12-09 | A command-line report of Claude Code's local logs, by day first, then by week, month, session and 5-hour block; a project grouping on request; the models of a row listed in the row; cache read and cache write tokens apart; prices from a published price file | Day first, then session and project; models listed in the row of a session |
 | [anthropics/claude-code-monitoring-guide](https://github.com/anthropics/claude-code-monitoring-guide) (README) | 2026-12-09 | Groups the telemetry by cost, tokens, productivity and team. The README does not describe the order of its panels; the Grafana files were not read | Cost and tokens per session and per model as the first groups |
 
+Research on what a reader notices on a screen. These papers were taken
+from published summaries of them, and their bibliographic data were
+checked against Crossref on 2026-12-09; their full text was not read, so
+the page uses only their main findings:
+
+| Paper | Finding used |
+|---|---|
+| Simons, D. J., & Rensink, R. A. (2005). Change blindness: past, present, and future. *Trends in Cognitive Sciences*, 9(1). [doi:10.1016/j.tics.2004.11.006](https://doi.org/10.1016/j.tics.2004.11.006); Rensink, R. A., O'Regan, J. K., & Clark, J. J. (1997). To see or not to see. *Psychological Science*, 8(5). [doi:10.1111/j.1467-9280.1997.tb00427.x](https://doi.org/10.1111/j.1467-9280.1997.tb00427.x) | A change that happens together with a redraw of the screen, or slowly, is often missed even when it is large; noticing it takes attention. A value rewritten in place does not tell the reader that it changed |
+| Bartram, L., Ware, C., & Calvert, T. (2003). Moticons: detection, distraction and task. *International Journal of Human-Computer Studies*, 58(5). [doi:10.1016/S1071-5819(03)00021-1](https://doi.org/10.1016/S1071-5819(03)00021-1) | Motion is noticed at the edge of the field of view far better than color, and it distracts from the reader's main task |
+| Bailey, B. P., & Konstan, J. A. (2006). On the need for attention-aware systems. *Computers in Human Behavior*, 22(4). [doi:10.1016/j.chb.2005.12.009](https://doi.org/10.1016/j.chb.2005.12.009) | Interrupting a task makes it take longer and adds errors. The page sits next to the reader's work with an agent |
+| Treisman, A., & Gelade, G. (1980). A feature-integration theory of attention. *Cognitive Psychology*, 12(1). [doi:10.1016/0010-0285(80)90005-5](https://doi.org/10.1016/0010-0285(80)90005-5); Haroz, S., & Whitney, D. (2012). How capacity limits of attention influence information visualization effectiveness. *IEEE TVCG*, 18(12). [doi:10.1109/TVCG.2012.233](https://doi.org/10.1109/TVCG.2012.233) | One item that differs by a single feature is found fast; the more items carry the feature, the weaker that guidance. Fewer red words make each one quicker to find |
+| Luck, S. J., & Vogel, E. K. (1997). The capacity of visual working memory for features and conjunctions. *Nature*, 390. [doi:10.1038/36846](https://doi.org/10.1038/36846) | About four items are held at once; the figures to see at a glance stay at four or fewer |
+| Cleveland, W. S., & McGill, R. (1984). Graphical perception. *JASA*, 79(387). [doi:10.1080/01621459.1984.10478080](https://doi.org/10.1080/01621459.1984.10478080) | Position and length along a common scale are read more accurately than angle and area: a share of a limit is a bar from 0, not a gauge or a ring |
+| Vessey, I. (1991). Cognitive fit. *Decision Sciences*, 22(2). [doi:10.1111/j.1540-5915.1991.tb00344.x](https://doi.org/10.1111/j.1540-5915.1991.tb00344.x) | Tables suit looking up exact values; charts suit trends |
+| Granka, L. A., Joachims, T., & Gay, G. (2004). Eye-tracking analysis of user behavior in WWW search. *SIGIR 2004*. [doi:10.1145/1008992.1009079](https://doi.org/10.1145/1008992.1009079) | The first items of a list are looked at most: the newest records come first |
+
 Not read: the Grafana dashboards of the monitoring guide, and books whose
 text was not at hand. Nothing here rests on them.
 
@@ -66,13 +84,28 @@ text was not at hand. Nothing here rests on them.
 
 1. **What needs action comes first, in words, with what to do.** The
    section "Needs attention" stays first and lists, for both tracks, each
-   thing that stops or fails the agent with its next step (Few, rule 5;
-   the reading task above). A stopped tool call is listed there only when
-   it is recent (the last hour); older ones stay in their own list.
-2. **Red only for the words that need action, never as the only mark.**
-   The words themselves say "stopped" or "refused"; red is added to them
-   (WCAG 1.4.1; Few, rules 3 to 5). No other color carries meaning. No red
-   next to green (Few, rule 8): there is no green.
+   thing that stops or fails the agent (Few, rule 5; the reading task
+   above). Each item starts with a state word, then says what happened and,
+   on its own line, what to do. "Error:" means that something is stopped
+   or broken and stays so until the reader acts (a budget used up, a
+   refused credential, a changed MCP tool description, telemetry that was
+   not read, a key that the provider refused). "Warning:" means that it may
+   clear by itself (a provider's 429 or 5xx, which the agent may retry), or
+   that the kit did what it was set to do and the reader checks it (a tool
+   call that a rule or the allow-list stopped). Errors come first; within a
+   state, first the items without a time, which hold now (a file that was
+   not loaded, a refused credential), then the others newest first. A
+   stopped tool call is listed only when it is recent (the last hour);
+   older ones stay in their own list.
+2. **Red only on the word "Error:", never as the only mark.** The word is
+   the mark; red is added to it in "Needs attention" and in the line under
+   the title, and nowhere else (WCAG 1.4.1; Few, rules 3 to 5). "Warning:"
+   is bold in the text color: the two states are told apart by their
+   words, and a second state color would be one more colored thing to
+   search (Treisman and Gelade; Haroz and Whitney). The figures, the
+   tables and the records carry no color: what in them needs action is in
+   "Needs attention" already, in words. No red next to green (Few, rule 8):
+   there is no green.
 3. **Tables to compare sessions and projects; numbers right-aligned in
    tabular figures, units in the headers.** (GOV.UK Table; USWDS.) Each
    table has headers with `scope` (WCAG 1.3.1). A table of the subscription
@@ -97,12 +130,77 @@ text was not at hand. Nothing here rests on them.
 8. **Text, not hover.** Every figure is in the text of the page; nothing
    appears only on hover (USWDS). The full id of a session opens from its
    short form with `<details>`, which a keyboard reaches.
+9. **The time of the values under the title, and a control that stops the
+   automatic reload.** The line under the title says when the values were
+   read and that they are read again every 5 seconds. When no new values
+   came for twice that interval (10 seconds), it adds "old: no new values
+   since then"; a reading that hangs is given up after 15 seconds and the
+   line then says that the proxy does not answer. Under the line, a button
+   stops the automatic reload and resumes it (WCAG 2.2.2). While it is
+   stopped, the line says so and a second button, "Read now", reads the
+   values once. Both are buttons, so a keyboard reaches and presses them,
+   and their state is in their words. The choice is kept in the browser's
+   local storage for this page, so a reload of the page keeps it; the page
+   reads the values once when it opens, also while the reload is stopped.
+10. **Changes said in words, not motion.** A changed value is rewritten in
+    place, with no flash, no movement and no change of color (Simons and
+    Rensink; Bartram, Ware and Calvert; Bailey and Konstan). What the
+    reader must notice is said: the count of the items that need attention
+    opens the line under the title and the page's title, which a reader on
+    another tab sees, and sits in a region with `role="status"` (WCAG
+    4.1.3), whose words change only when the count, the state of the
+    reload or the proxy's answer changes, so that a screen reader does not
+    speak every 5 seconds. When the proxy does not answer, the figures keep
+    their color and the line says from when they are.
+11. **At most four figures to see at a glance, each with what it is
+    compared to.** "Today" of each track shows its figures as a short list
+    of up to four, each with a line that says what it is compared to: the
+    tokens with the day budget or the thresholds for the prompts, the
+    requests with how many were forwarded and refused, the provider errors
+    with the forwarded requests, the tool runs with the calls that the rules
+    stopped (Luck and Vogel). A figure that has a limit has a bar from 0 to
+    the limit under it; the bar repeats a value that the text gives, so it
+    is hidden from screen readers (Cleveland and McGill; WCAG 1.4.11 for
+    its edge).
+12. **Records newest first, ten at most.** The tool calls that the rules
+    or the kit stopped are listed newest first, and the page shows the ten
+    newest; when there are more, a line says how many and that
+    `/api/summary` has them all (Granka, Joachims and Gay).
+13. **An empty cell says why in words.** A cell with no value says "none",
+    "not reported" or "not recorded" instead of a dash, which a screen
+    reader may skip and a program may read as zero. The first cell of each
+    row is a row header (`th scope="row"`, WCAG 1.3.1).
+14. **The same values as JSON.** The notes end with a link to
+    `/api/summary`, which has every value of the page and the records that
+    the page leaves out, for a program or an agent that reads them.
+15. **On a narrow screen, the values of every list start at one edge.**
+    The lists of names and values that replace the tables below 1280px
+    give their names one width (11.5rem, 9.5rem below 560px, where the
+    longest name, "First token, avg / max", still fits on one line), so the
+    values of the server list, the tool lists and the session lists start
+    at the same place. A count and its unit ("claude-test ×20", "529 ×1")
+    do not break apart.
 
 The page also keeps the principles at the top of `style.css`, which the
-sources above do not contradict: two text sizes (the page title, and the
-rest), system fonts, no frame around a part, the reading order from the
-order of the sections and the space between them, and red only for the
-words that need action.
+sources above do not contradict: two text sizes (the page title with the
+figures of "Today", and the rest), system fonts, no frame around a part,
+the reading order from the order of the sections and the space between
+them, and red only on the word "Error:".
+
+### What these principles changed on the page
+
+| Principle | Before | Now |
+|---|---|---|
+| 9 (WCAG 2.2.2) | The page read its values every 5 seconds with no way to stop it | A button stops and resumes the reload, "Read now" reads once, and the choice survives a reload of the page |
+| 9 | The time of the values followed a sentence about the page | The time opens the line under the title, and the line says "old" after 10 seconds without new values |
+| 10 | Nothing said how many items need attention; the figures turned grey when the proxy did not answer | The count opens the line under the title, the page's title and a status region; the figures keep their color, and the line says from when they are |
+| 1, 2 | An item of "Needs attention" was one sentence without a state word; red marked words in the day's line, the tables, the counts of stopped calls and the records | Each item starts with "Error:" (red) or "Warning:" (bold), with what to do on its own line; errors first, then the newest; no other red |
+| 11 | "Today" was one or two sentences full of figures | Up to four figures per track, each with what it is compared to, and a bar from 0 to a limit |
+| 12 | The stopped tool calls of the telemetry were listed as the API gave them, up to 20 | The ten newest of each list, with a line that names how many there are and where the rest are |
+| 13 | Empty cells held "-"; the first cell of a row was a data cell | Empty cells say "none", "not reported" or "not recorded"; the first cell is a row header |
+| 14 | The page did not say where its values are as JSON | The notes link to `/api/summary` |
+| 15 | On a narrow screen, each list sized its names to its own longest name, so the values started at a different place in each list | One width for the names of every list; the values start at one edge |
+| 1 (reading order) | On a narrow screen, the one-line list of sessions came before today's figures | Today's figures come first, then the sessions |
 
 ## Principles not adopted
 
@@ -119,24 +217,41 @@ words that need action.
 - **A third text size for section headings.** The headings of the two
   tracks are set in the body size and bold, as the existing sections are;
   the space before them and their order make them headings.
+- **Tables of six columns at most.** The tables appear from 1280px only,
+  where the columns of a session fit on one line, and the reader compares
+  sessions row by row; splitting a session over two tables would make the
+  reader match the rows of two tables. Below 1280px the lists of names and
+  values take their place.
+- **On a narrow screen, each name above its value.** It would also put the
+  values on one edge, but it doubles the height of each block; with one
+  width for the names, a session's figures stay within about one screen at
+  402px.
+- **A link to the start page from the title.** The dashboard is the only
+  page that the kit serves, so there is no other page to go back to.
 
 ## Layout
 
 In order, each section shown only when it has something to show:
 
-1. Title, and one line of status: what the page shows and when it was read.
+1. Title; the line under it: how many items need attention, when the
+   values were read and how often they are read again (or that the
+   automatic reload is stopped); the buttons that stop and resume the
+   reload and read once; what the page shows.
 2. Needs attention (both tracks).
-3. **Requests through the proxy (API key track)**: today, then the
-   sessions, as before.
+3. **Requests through the proxy (API key track)**: today (tokens against
+   the day budget, requests, provider errors), then the sessions; on a
+   narrow screen, one line per session, then the figures of each.
 4. **Reported by Claude Code (telemetry and hooks)**:
-   - today: requests, tokens, estimated cost, and the day's thresholds of
-     the prompts with what is left;
+   - today: tokens and estimated cost against the day's thresholds for the
+     prompts, the prompts with their model requests and API errors, and the
+     tool runs with the calls that the rules stopped;
    - projects: sessions, requests, tokens and estimated cost per project;
    - sessions: project, models, requests, tokens, estimated cost, API
      time, first-token time (average and longest), tools run, tool calls
      stopped, last event; each row opens to its tools (count, total time,
      failures, refusals);
-   - tool calls stopped by the rules: when, session, tool, rule, reason;
+   - tool calls stopped by the rules, the ten newest: when, session, tool,
+     rule, reason;
    - the rules in force, with where each comes from.
 5. **MCP servers behind the kit**:
    - servers: where each relays to (the scheme and host of its URL only,
@@ -145,14 +260,14 @@ In order, each section shown only when it has something to show:
      OAuth), and today's requests, calls, stopped calls and errors;
    - tool calls of the day per server and tool: calls, stopped calls with
      their reasons, errors, total and longest time, last call;
-   - tool calls stopped by the kit: when, server, tool, and the reason that
-     the agent got, after the words "stopped" and the kind of stop, in red
-     at both widths.
-6. The notes: what the figures are and what the kit does not keep.
+   - tool calls stopped by the kit, the ten newest: when, server, tool,
+     and the reason that the agent got, after the words "stopped" and the
+     kind of stop.
+6. About the figures: what the figures are, what the kit does not keep,
+   and the link to the same values as JSON.
 
 A section of a track that has no data is hidden; when no source has
 data, one paragraph says how to set up each. The section of the MCP
 servers is shown when a server is registered. It uses the same kinds of
-display as the others (tables of a few columns that reflow on a narrow
-screen, the reasons in words, red only on what stops calls), so it adds
-no principle to those above.
+display as the others (tables that reflow on a narrow screen, the reasons
+in words), so it adds no principle to those above.

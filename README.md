@@ -566,22 +566,29 @@ Not in this step: matching a `tool_use` of the model's stream with the
   `other`), path, status, model, tokens and times. No header, no body, no
   credential. `docker compose --project-name ngx-mruby-agent-kit logs`
   shows them.
-- `http://127.0.0.1:18420/` is a dashboard. It lists first what needs
-  attention, with what to do next: a session stopped by its budget and
+- `http://127.0.0.1:18420/` is a dashboard. Under its title, it says how
+  many items need attention (also in the page's title), when the values
+  were read, and that it reads them again every 5 seconds; a button stops
+  and resumes that reload, and while it is stopped, "Read now" reads the
+  values once. The browser remembers the choice for the page. The page
+  lists first what needs attention, each item marked "Error:" or
+  "Warning:", with what to do next: a session stopped by its budget and
   when, the status of a provider's error and when, and requests refused
   for their credential, apart by what they carried: a subscription
   sign-in, no API key, or a credential that is not an API key of the
-  provider. Then today's totals against the day budget, and the sessions
-  of the last 7 days, most tokens first, each with its total and its
-  tokens by kind, what is left of its budget, the statuses of its provider
-  errors and its requests (forwarded, stopped by a budget, refused for
-  each of those credentials). A session is shown by the first 8
-  characters of its id, which open to the full id. On a narrow screen, one
-  summary line per session follows "Needs attention". When the proxy does
-  not answer, the page says so, names the commands that check and start
-  it, and keeps trying. `GET /api/summary` gives the same as JSON, where
-  the credential refusals are `refused_sign_in`, `refused_no_key` and
-  `refused_other_credential`, and `bin/agent-kit-status` prints it.
+  provider. Then today's tokens against the day budget, requests and
+  provider errors, and the sessions of the last 7 days, most tokens first,
+  each with its total and its tokens by kind, what is left of its budget,
+  the statuses of its provider errors and its requests (forwarded,
+  stopped by a budget, refused for each of those credentials). A session
+  is shown by the first 8 characters of its id, which open to the full
+  id. On a narrow screen, one summary line per session follows today's
+  figures. When the proxy does not answer, the page says so, names the
+  commands that check and start it, and keeps trying. `GET /api/summary`
+  gives the same as JSON, where the credential refusals are
+  `refused_sign_in`, `refused_no_key` and `refused_other_credential`, and
+  `bin/agent-kit-status` prints it. `docs/dashboard-design.md` gives the
+  reasons of the page's layout.
 
 ### How an API key is told apart from a sign-in
 
