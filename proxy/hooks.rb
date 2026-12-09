@@ -120,9 +120,11 @@ module Kit
       dict.incr("#{key}denied", 1, Kit::SESSION_TTL)
       dict.incr("#{key}tool:#{tool}:denied", 1, Kit::SESSION_TTL)
       dict.incr("td:#{Kit.today}:denied", 1, Kit::DAY_TTL)
-      # The recent stopped calls, newest first by their key.
+      # The recent stopped calls: the key orders them by time, and by a
+      # counter within the same second.
+      seq = dict.incr('x:dn_seq', 1, Kit::SESSION_TTL)
       entry = { 'at' => now, 'session' => sid, 'tool' => tool, 'rule' => rule, 'reason' => reason }
-      dict.set(format('dn:%012d:%s', now, Nginx::Var.new.request_id.to_s), JSON.generate(entry), Kit::SESSION_TTL)
+      dict.set(format('dn:%012d:%012d', now, seq), JSON.generate(entry), Kit::SESSION_TTL)
     rescue Nginx::SharedDict::FullError => e
       Nginx.errlogger Nginx::LOG_ERR, "agent kit: the telemetry dictionary is full: #{e.message}"
     end
