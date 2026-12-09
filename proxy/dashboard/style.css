@@ -28,7 +28,7 @@ code, .id { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-si
 .id { overflow-wrap: anywhere; }
 ul, ol { margin: 0; padding: 0; list-style: none; }
 #empty { margin-top: 1.25rem; }
-#attention-list li { padding: .35rem 0; max-width: 60rem; }
+#attention-list li { padding: .35rem 0; max-width: 60rem; overflow-wrap: anywhere; }
 #attention-list li + li { border-top: 1px solid var(--line); }
 #day, #tel-day, #note, #empty, #status { max-width: 60rem; }
 #tel-rule-list li { padding: .2rem 0; max-width: 60rem; }
@@ -41,6 +41,11 @@ table { border-collapse: collapse; width: 100%; }
 th, td { text-align: left; vertical-align: top; padding: .45rem .9rem .45rem 0; border-bottom: 1px solid var(--line); }
 th { font-weight: 600; color: var(--muted); }
 td:first-child { min-width: 14rem; }
+/* The tool of a stopped call keeps a usual name on one line, and breaks a
+   long one instead of widening the page. */
+#mcp-stopped-rows td:nth-child(3) { min-width: 16rem; }
+/* A reason names the tool as it was called, which may be one long word. */
+#mcp-stopped-rows td:last-child, #mcp-stopped-cards p { overflow-wrap: anywhere; }
 .num { text-align: right; font-variant-numeric: tabular-nums; white-space: nowrap; }
 
 /* Narrow screens: the table gives way to one summary line per session,

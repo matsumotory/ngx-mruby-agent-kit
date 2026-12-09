@@ -624,7 +624,7 @@ function renderMcpStopped(calls) {
   cards.replaceChildren();
   for (const c of calls) {
     const tr = el("tr");
-    tr.append(el("td", when(c.at), "nowrap"), el("td", c.server, "id nowrap"), el("td", c.tool, "id nowrap"),
+    tr.append(el("td", when(c.at), "nowrap"), el("td", c.server, "id nowrap"), el("td", c.tool, "id"),
       pieces("td", [part(`stopped, ${STOP_WORDS[c.kind] || c.kind}`, true), part(c.reason)], ": "));
     rows.appendChild(tr);
     const li = el("li");
