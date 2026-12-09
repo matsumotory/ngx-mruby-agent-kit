@@ -1,7 +1,9 @@
 # A rule of the user's rules directory, for test/companion_test.py: it is
-# in force without being named in AGENT_KIT_RULES.
+# in force without being named in AGENT_KIT_RULES. It reads the command of
+# a shell call of either agent (Claude Code's Bash, Antigravity CLI's
+# run_command).
 Kit::Rules.define 'test-no-long-sleep', 'Stops sleep of more than 60 seconds' do |call|
-  m = call.tool == 'Bash' ? call.command.match(/\Asleep\s+([0-9]+)/) : nil
+  m = call.shell? ? call.command.match(/\Asleep\s+([0-9]+)/) : nil
   'sleep of more than a minute is stopped by a test rule' if m && m[1].to_i > 60
 end
 

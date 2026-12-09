@@ -1,14 +1,24 @@
-# The hook endpoint of the subscription track (nginx.conf runs this file
-# once, after kit.rb and rules.rb). Claude Code's hooks of the plugin
-# (claude-code/hooks/hooks.json) run bin/agent-kit-hook, which posts the
-# hook's JSON input here with the hook token and prints the answer.
+# The hook endpoints of the subscription track (nginx.conf runs this file
+# once, after kit.rb and rules.rb). The plugins' hooks run
+# bin/agent-kit-hook, which posts the hook's JSON input here with the hook
+# token and prints the answer.
 #
+# Claude Code (POST /hooks/claude-code, claude-code/hooks/hooks.json):
 # - PreToolUse: the rules in force (rules.rb) may stop the call; the answer
 #   is then a "deny" with the rule's reason. Otherwise the answer is {}, and
 #   the agent's own permission settings decide.
 # - UserPromptSubmit: when the day's work, counted from the telemetry,
 #   reaches a threshold that the user set in kit.env, the answer warns the
 #   user, or stops the prompt.
+#
+# Antigravity CLI (POST /hooks/antigravity, hooks.json at the root of the
+# repository, which is the plugin's root for Antigravity CLI):
+# - PreToolUse: the same rules decide. A stop is answered with
+#   {"decision": "deny", "reason": ...}; a call that goes on with
+#   {"decision": "allow"}, which defers to the next hook and to the CLI's
+#   own permission settings and prompts (the CLI's hooks page). The kit
+#   records each call by tool, since Antigravity CLI exports no telemetry
+#   that would count them.
 #
 # The input of a tool call and the text of a prompt are read in memory
 # only, by the rules; nothing of them is stored, logged or shown. The kit
@@ -51,7 +61,7 @@ module Kit
         'stop_cost_micros' => @stop_micros }
     end
 
-    # POST /hooks/claude-code.
+    # POST /hooks/claude-code and POST /hooks/antigravity.
     def handle(r)
       v = Nginx::Var.new
       v.kit_api = 'hook'
@@ -67,6 +77,8 @@ module Kit
       unless Kit.header(h, 'Content-Type').downcase.start_with?('application/json')
         return answer(r, 415, { 'error' => 'the hook input is JSON' })
       end
+
+      return antigravity(r, v) if r.uri == '/hooks/antigravity'
 
       event, sid, cwd = begin
         [r.body_json('hook_event_name'), r.body_json('session_id'), r.body_json('cwd')]
@@ -104,7 +116,7 @@ module Kit
       rescue Nginx::JSONError, ArgumentError, RuntimeError
         return {}
       end
-      call = Rules::Call.new(tool, input, cwd, sid, scratchpad, server)
+      call = Rules::Call.new(tool, input, cwd, sid, scratchpad, server, 'claude-code')
       hit = Rules.evaluate(call)
       return {} unless hit
 
@@ -114,30 +126,125 @@ module Kit
                                   'permissionDecisionReason' => reason } }
     end
 
-    def record_denial(dict, sid, tool, rule, reason)
+    # Counts a stopped call under the session and the day, and keeps it in
+    # the list of recent stopped calls. The keys of Claude Code start with t,
+    # td and dn; those of Antigravity CLI with a, ad and adn.
+    def record_denial(dict, sid, tool, rule, reason, prefix = 't')
       now = Time.now.to_i
-      key = "t:#{sid}:"
+      key = "#{prefix}:#{sid}:"
       dict.incr("#{key}denied", 1, Kit::SESSION_TTL)
       dict.incr("#{key}tool:#{tool}:denied", 1, Kit::SESSION_TTL)
-      dict.incr("td:#{Kit.today}:denied", 1, Kit::DAY_TTL)
+      dict.incr("#{prefix}d:#{Kit.today}:denied", 1, Kit::DAY_TTL)
       # The recent stopped calls: the key orders them by time, and by a
       # counter within the same second.
       seq = dict.incr('x:dn_seq', 1, Kit::SESSION_TTL)
       entry = { 'at' => now, 'session' => sid, 'tool' => tool, 'rule' => rule, 'reason' => reason }
-      dict.set(format('dn:%012d:%012d', now, seq), JSON.generate(entry), Kit::SESSION_TTL)
+      list = prefix == 't' ? 'dn' : "#{prefix}dn"
+      dict.set(format('%s:%012d:%012d', list, now, seq), JSON.generate(entry), Kit::SESSION_TTL)
     rescue Nginx::SharedDict::FullError => e
       Nginx.errlogger Nginx::LOG_ERR, "agent kit: the telemetry dictionary is full: #{e.message}"
     end
 
-    def recent_denials(dict)
-      keys = dict.keys('dn:', 1024).sort.reverse
-      (keys[0, RECENT_DENIALS] || []).map do |k|
+    def recent_denials(dict, list = 'dn', limit = RECENT_DENIALS)
+      keys = dict.keys("#{list}:", 1024).sort.reverse
+      (keys[0, limit] || []).map do |k|
         begin
           JSON.parse(dict.get(k).to_s)
         rescue StandardError
           nil
         end
       end.compact
+    end
+
+    # --- Antigravity CLI ---
+
+    # The keys of Antigravity CLI's records in the telemetry dictionary.
+    AG = 'a'
+    # The list of recent stopped calls of Antigravity CLI on the dashboard:
+    # the ten newest.
+    AG_RECENT = 10
+
+    # The input of Antigravity CLI's hooks is JSON in camelCase: the session
+    # is conversationId, the tool call toolCall (id, name, args), and
+    # hookEventName names the event (the CLI's hooks page). Only PreToolUse
+    # is wired (hooks.json).
+    def antigravity(r, v)
+      event, sid, cwd = begin
+        [r.body_json('hookEventName'), r.body_json('conversationId'), r.body_json('cwd')]
+      rescue Nginx::JSONError, ArgumentError, RuntimeError
+        return answer(r, 400, { 'error' => 'the body is not the JSON input of a hook' })
+      end
+      sid = sid.is_a?(String) && sid =~ Kit::SESSION_ID ? sid : 'antigravity-without-session'
+      v.kit_session = sid
+      return answer(r, 200, {}) unless event == 'PreToolUse'
+
+      tool, input = begin
+        [r.body_json('toolCall', 'name'), r.body_json('toolCall', 'args')]
+      rescue Nginx::JSONError, ArgumentError, RuntimeError
+        [nil, nil]
+      end
+      name = Telemetry.name(tool)
+      dict = Nginx::SharedDict[Telemetry::DICT]
+      ag_record_call(dict, sid, cwd, name)
+      hit = Rules.evaluate(Rules::Call.new(tool, input, cwd, sid, nil, nil, 'antigravity'))
+      return answer(r, 200, { 'decision' => 'allow' }) unless hit
+
+      rule, reason = hit
+      record_denial(dict, sid, name, rule.name, reason, AG)
+      answer(r, 200, { 'decision' => 'deny', 'reason' => reason })
+    end
+
+    def ag_record_call(dict, sid, cwd, tool)
+      now = Time.now.to_i
+      key = "#{AG}:#{sid}:"
+      ttl = Kit::SESSION_TTL
+      dict.set("#{AG}i:#{sid}", now, ttl)
+      dict.set("#{key}first", now, ttl) unless dict.get("#{key}first")
+      dict.set("#{key}last", now, ttl)
+      dict.set("#{key}project", cwd[0, 512], ttl) if cwd.is_a?(String) && cwd.start_with?('/')
+      dict.incr("#{key}calls", 1, ttl)
+      dict.incr("#{key}tool:#{tool}:n", 1, ttl)
+      dict.incr("#{AG}d:#{Kit.today}:calls", 1, Kit::DAY_TTL)
+    rescue Nginx::SharedDict::FullError => e
+      Nginx.errlogger Nginx::LOG_ERR, "agent kit: the telemetry dictionary is full: #{e.message}"
+    end
+
+    # The part of /api/summary for Antigravity CLI: the day's calls, the
+    # sessions (most recent first, at most Telemetry::SUMMARY_SESSIONS), and
+    # the ten newest stopped calls.
+    def antigravity_summary
+      dict = Nginx::SharedDict[Telemetry::DICT]
+      ids = dict.keys("#{AG}i:", 1024)
+      seen = ids.map { |k| [k[3..-1], dict.get(k).to_i] }
+      seen.sort! { |a, b| b[1] <=> a[1] }
+      rows = (seen[0, Telemetry::SUMMARY_SESSIONS] || []).map { |sid, _| ag_row(dict, sid) }
+      day = Kit.today
+      {
+        'day' => { 'date' => day, 'calls' => dict.get("#{AG}d:#{day}:calls").to_i,
+                   'denied' => dict.get("#{AG}d:#{day}:denied").to_i },
+        'sessions' => rows,
+        'truncated' => seen.length > Telemetry::SUMMARY_SESSIONS || ids.length >= 1024,
+        'stopped_calls' => recent_denials(dict, "#{AG}dn", AG_RECENT)
+      }
+    end
+
+    def ag_row(dict, sid)
+      key = "#{AG}:#{sid}:"
+      row = { 'id' => sid }
+      %w[first last project].each { |f| row[f] = dict.get("#{key}#{f}") }
+      %w[calls denied].each { |f| row[f] = dict.get("#{key}#{f}").to_i }
+      tools = {}
+      dict.keys("#{key}tool:", 512).each do |k|
+        rest = k[(key.length + 5)..-1]
+        cut = rest.rindex(':')
+        next unless cut
+
+        t = (tools[rest[0, cut]] ||= { 'name' => rest[0, cut], 'n' => 0, 'denied' => 0 })
+        f = rest[(cut + 1)..-1]
+        t[f] = dict.get(k).to_i if t.key?(f)
+      end
+      row['tools_by_name'] = tools.values.sort { |a, b| b['n'] <=> a['n'] }
+      row
     end
 
     # The day's work against the thresholds: a stop blocks the prompt, a

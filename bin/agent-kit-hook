@@ -1,28 +1,52 @@
 #!/bin/sh
-# The command of the kit's Claude Code hooks (claude-code/hooks/hooks.json):
-# it posts the hook's JSON input, which arrives on its standard input, to
-# the hook endpoint of the local ngx_mruby, and prints the answer for
-# Claude Code.
+# The command of the kit's hooks: it posts the hook's JSON input, which
+# arrives on its standard input, to the hook endpoint of the local
+# ngx_mruby, and prints the answer for the agent.
 #
-# The URL and the hook token come from hook.curl in the plugin's data
-# directory (CLAUDE_PLUGIN_DATA), which the setup of the subscription
-# track writes; without it, the hook does nothing. The token goes to curl
-# in that file, never on a command line.
+#   agent-kit-hook claude-code   Claude Code's hooks (claude-code/hooks/hooks.json)
+#   agent-kit-hook antigravity   Antigravity CLI's PreToolUse hook (hooks.json)
+#
+# The URL and the hook token come from hook.curl, which the setup of the
+# hooks writes: for Claude Code in the plugin's data directory
+# (CLAUDE_PLUGIN_DATA), for Antigravity CLI in the directory antigravity of
+# the kit's state directory, which its setup can name from any shell.
+# Without the file, the hook lets the call go on. The token goes to curl in
+# that file, never on a command line.
 #
 # When the proxy does not answer within 3 seconds, or answers with an
-# error, the hook prints nothing and exits 0, so that the tool call or the
-# prompt goes on (fail open). When the setup was asked to block instead,
-# it writes hook-block-on-failure beside hook.curl, and the hook then exits
-# 2, which stops the tool call or the prompt.
-data=${CLAUDE_PLUGIN_DATA:-}
-[ -n "$data" ] && [ -f "$data/hook.curl" ] || exit 0
+# error, the call goes on (fail open): for Claude Code, the hook prints
+# nothing and exits 0; for Antigravity CLI, it prints {"decision":"allow"},
+# which defers to the CLI's own permission settings. When the setup was
+# asked to block instead, it writes hook-block-on-failure beside hook.curl,
+# and the hook then stops the call: Claude Code by exit status 2, Antigravity
+# CLI by {"decision":"deny"} with exit status 0, since that CLI does not
+# block on an exit status (its hooks page, and its CHANGELOG for 1.5.25).
+agent=${1:-claude-code}
+if [ "$agent" = antigravity ]; then
+  state=${AGENT_KIT_STATE_DIR:-${XDG_STATE_HOME:-$HOME/.local/state}/ngx-mruby-agent-kit}
+  data=$state/antigravity
+  allow='{"decision":"allow"}'
+else
+  data=${CLAUDE_PLUGIN_DATA:-}
+  allow=
+fi
+if [ -z "$data" ] || [ ! -f "$data/hook.curl" ]; then
+  [ -n "$allow" ] && printf '%s\n' "$allow"
+  exit 0
+fi
 if out=$(curl -sS --fail --connect-timeout 1 --max-time 3 -K "$data/hook.curl" \
     -H 'Content-Type: application/json' --data-binary @- 2>/dev/null); then
   printf '%s\n' "$out"
   exit 0
 fi
+message="ngx-mruby-agent-kit: the local proxy did not answer the hook, and the hook is set to block when that happens. Start it with agent-kit-start, or run the setup again to let calls go on."
 if [ -f "$data/hook-block-on-failure" ]; then
-  echo "ngx-mruby-agent-kit: the local proxy did not answer the hook, and the hook is set to block when that happens. Start it with agent-kit-start, or run the setup again to let calls go on." >&2
+  if [ "$agent" = antigravity ]; then
+    printf '{"decision":"deny","reason":"%s"}\n' "$message"
+    exit 0
+  fi
+  echo "$message" >&2
   exit 2
 fi
+[ -n "$allow" ] && printf '%s\n' "$allow"
 exit 0

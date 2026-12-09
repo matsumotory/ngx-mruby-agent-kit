@@ -50,7 +50,7 @@ module Kit
     #   keeps it from leaving the machine. An Enterprise Admin API key starts
     #   with sk-ant-api01- (same page) and cannot be told apart; the provider
     #   refuses it.
-    def classify(headers)
+    def classify(headers, _args = nil)
       return :oauth if Kit.oauth_beta?(headers) || Kit.chatgpt_account?(headers)
       return :other if Kit.repeated?(headers, 'x-api-key') || Kit.repeated?(headers, 'Authorization')
 

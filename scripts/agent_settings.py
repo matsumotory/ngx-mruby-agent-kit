@@ -9,6 +9,12 @@
     agent_settings.py claude-code-subscription plan  [--data-dir DIR] [--port N] [--block-on-failure]
     agent_settings.py claude-code-subscription apply --yes --data-dir DIR [--port N] [--block-on-failure]
     agent_settings.py claude-code-subscription undo  [--data-dir DIR] [--force]
+    agent_settings.py antigravity plan  [--port N]
+    agent_settings.py antigravity apply --yes [--port N]
+    agent_settings.py antigravity undo  [--force]
+    agent_settings.py antigravity-hooks plan  [--port N] [--block-on-failure]
+    agent_settings.py antigravity-hooks apply --yes [--port N] [--block-on-failure]
+    agent_settings.py antigravity-hooks undo
 
 plan prints the files that apply would change and the exact lines it would
 add, and changes nothing. apply writes them, only with --yes: the setup
@@ -50,6 +56,21 @@ hook command reads it, and hook-block-on-failure beside it when the user
 chose to block tool calls and prompts while the proxy does not answer.
 The plan never shows the token. Undo removes the variables as above, and
 the two files.
+
+Antigravity CLI, API key track: "modelProvider": "gemini" in the CLI's
+settings (~/.gemini/antigravity-cli/settings.json), which makes the CLI
+use the Gemini API key in GEMINI_API_KEY. A plugin cannot set it. The plan
+also prints the two variables that the user sets in the shell that starts
+the CLI, GEMINI_API_KEY and GOOGLE_GEMINI_BASE_URL (pointing at the kit):
+the setup writes no shell file and never sees the key. Undo removes the
+key that apply added, byte for byte when nothing else changed the file.
+
+Antigravity CLI, hooks: apply writes hook.curl, the URL of the hook
+endpoint and the hook token of kit.env, into the directory antigravity of
+the state directory (mode 600), where bin/agent-kit-hook reads it, and
+hook-block-on-failure beside it when the user chose to block tool calls
+while the proxy does not answer. The plugin's hook itself (hooks.json) is
+installed with the plugin. Undo removes the two files.
 
 The state directory is $AGENT_KIT_STATE_DIR, or
 ${XDG_STATE_HOME:-~/.local/state}/ngx-mruby-agent-kit. No key or token is
@@ -208,6 +229,15 @@ def remove_added(path, now, added):
         if added["created_env"] and not env:
             del data["env"]
         return (json.dumps(data, indent=2, ensure_ascii=False) + "\n").encode()
+    if added["kind"] == "json-key":
+        try:
+            data = json.loads(now.decode("utf-8-sig"))
+        except ValueError:
+            return None
+        if not isinstance(data, dict) or data.get(added["key"]) != added["value"]:
+            return None
+        del data[added["key"]]
+        return (json.dumps(data, indent=2, ensure_ascii=False) + "\n").encode()
     if added["kind"] == "append":
         block = added["bytes"].encode()
         if now.count(block) != 1:
@@ -357,7 +387,7 @@ def hook_files(data_dir):
     return os.path.join(data_dir, "hook.curl"), os.path.join(data_dir, "hook-block-on-failure")
 
 
-def write_hook_files(data_dir, port, block):
+def write_hook_files(data_dir, port, block, endpoint="claude-code"):
     token = kit_env().get("AGENT_KIT_HOOK_TOKEN", "")
     if len(token) < 16:
         sys.exit("kit.env has no AGENT_KIT_HOOK_TOKEN: run agent-kit-start first, which adds it")
@@ -365,7 +395,7 @@ def write_hook_files(data_dir, port, block):
     conf, block_file = hook_files(data_dir)
     body = ("# Written by the setup of ngx-mruby-agent-kit: the hook endpoint and the hook\n"
             "# token for bin/agent-kit-hook. Keep it private; the undo removes it.\n"
-            f'url = "http://127.0.0.1:{port}/hooks/claude-code"\n'
+            f'url = "http://127.0.0.1:{port}/hooks/{endpoint}"\n'
             f'header = "Authorization: Bearer {token}"\n').encode()
     write_file(conf, body, 0o600)
     if block:
@@ -379,6 +409,50 @@ def remove_hook_files(data_dir):
         if os.path.lexists(path):
             os.remove(path)
             print(f"{path}: removed")
+
+
+# Antigravity CLI ------------------------------------------------------------
+
+def antigravity_settings():
+    return os.path.join(os.path.expanduser("~"), ".gemini", "antigravity-cli", "settings.json")
+
+
+def antigravity_hook_dir():
+    return os.path.join(state_dir(), "antigravity")
+
+
+def antigravity_new(path):
+    """(old, new, added) for modelProvider, or None when the file already
+    has "modelProvider": "gemini" (set before, not by apply)."""
+    old = read_bytes(path)
+    data = {}
+    if old is not None and old.strip():
+        try:
+            data = json.loads(old.decode("utf-8-sig"))
+        except ValueError:
+            sys.exit(f"{path} is not valid JSON; fix it before running setup")
+        if not isinstance(data, dict):
+            sys.exit(f"{path} does not hold a JSON object")
+    if "modelProvider" in data:
+        if data["modelProvider"] == "gemini":
+            return None
+        sys.exit(f"{path} sets modelProvider to {json.dumps(data['modelProvider'])}; the setup changes no other value. "
+                 "Antigravity CLI accepts only \"gemini\" there")
+    data["modelProvider"] = "gemini"
+    added = {"kind": "json-key", "key": "modelProvider", "value": "gemini"}
+    return old, (json.dumps(data, indent=2, ensure_ascii=False) + "\n").encode(), added
+
+
+def antigravity_shell(port):
+    return (
+        "\nThe setup writes no key and no shell file. In the shell that starts the CLI (or your shell's profile),\n"
+        "set these two yourself; the kit never sees the key outside its requests:\n\n"
+        "  export GEMINI_API_KEY=<your Gemini API key>\n"
+        f"  export GOOGLE_GEMINI_BASE_URL=http://127.0.0.1:{port}\n\n"
+        "With \"modelProvider\": \"gemini\", every session of the CLI uses the key in GEMINI_API_KEY, billed per\n"
+        "token, instead of the Google sign-in; a session without GOOGLE_GEMINI_BASE_URL sends its requests to the\n"
+        "Gemini API directly, and a session without GEMINI_API_KEY has no key.\n"
+    )
 
 
 # Codex ---------------------------------------------------------------------
@@ -422,7 +496,8 @@ def codex_new(port):
 
 def main():
     p = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
-    p.add_argument("agent", choices=["claude-code", "codex", "claude-code-subscription"])
+    p.add_argument("agent", choices=["claude-code", "codex", "claude-code-subscription", "antigravity",
+                                     "antigravity-hooks"])
     p.add_argument("action", choices=["plan", "apply", "undo"])
     p.add_argument("--project", default=os.getcwd(), help="the project of Claude Code (default: this directory)")
     p.add_argument("--port", type=int, default=int(os.environ.get("AGENT_KIT_PORT") or DEFAULT_PORT))
@@ -430,8 +505,56 @@ def main():
     p.add_argument("--force", action="store_true", help="undo: restore the copy even if the file changed after apply")
     p.add_argument("--data-dir", help="claude-code-subscription: the plugin's data directory (CLAUDE_PLUGIN_DATA)")
     p.add_argument("--block-on-failure", action="store_true",
-                   help="claude-code-subscription: stop tool calls and prompts while the proxy does not answer")
+                   help="claude-code-subscription, antigravity-hooks: stop tool calls (and Claude Code's prompts) "
+                        "while the proxy does not answer")
     a = p.parse_args()
+
+    if a.agent == "antigravity":
+        path = antigravity_settings()
+        if a.action == "undo":
+            undo([path], a.force)
+            print("Unset GOOGLE_GEMINI_BASE_URL in the shell (and GEMINI_API_KEY, if you set it only for the kit).")
+            return
+        if applied(path):
+            print(f"{path}: already set up; nothing to change")
+            print(antigravity_shell(a.port), end="")
+            return
+        change = antigravity_new(path)
+        if change is None:
+            print(f"{path} already has \"modelProvider\": \"gemini\"; the setup writes nothing there.")
+            print(antigravity_shell(a.port), end="")
+            return
+        old, new, added = change
+        if a.action == "plan" or not a.yes:
+            show_plan(path, old, new)
+            print(antigravity_shell(a.port), end="")
+            if a.action == "apply":
+                sys.exit("apply needs --yes, after the user has agreed to the plan above")
+            return
+        apply_change(path, new, added)
+        print(f"{path}: written. Antigravity CLI reads it when it starts.")
+        print(antigravity_shell(a.port), end="")
+        return
+
+    if a.agent == "antigravity-hooks":
+        where = antigravity_hook_dir()
+        if a.action == "undo":
+            remove_hook_files(where)
+            print("The plugin's hook now lets every tool call go on; uninstall the plugin to remove it.")
+            return
+        failure = "stop the tool call" if a.block_on_failure else "let the tool call go on"
+        if a.action == "plan" or not a.yes:
+            print(f"Apply writes {os.path.join(where, 'hook.curl')} (mode 600): the URL "
+                  f"http://127.0.0.1:{a.port}/hooks/antigravity and the hook token of kit.env, which is not shown "
+                  f"here. It changes no settings of Antigravity CLI: the plugin's PreToolUse hook (hooks.json) is "
+                  f"installed with the plugin. When the proxy does not answer the hook within 3 seconds, the hook "
+                  f"will {failure}.")
+            if a.action == "apply":
+                sys.exit("apply needs --yes, after the user has agreed to the plan above")
+            return
+        write_hook_files(where, a.port, a.block_on_failure, "antigravity")
+        print(f"{os.path.join(where, 'hook.curl')}: written (mode 600)")
+        return
 
     if a.agent == "claude-code-subscription":
         path = claude_user_settings()

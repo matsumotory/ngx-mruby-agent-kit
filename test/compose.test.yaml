@@ -24,8 +24,9 @@ services:
     ports:
       - "127.0.0.1:${AGENT_KIT_TEST_MOCK_ANTHROPIC_PORT:-18431}:9001"
       - "127.0.0.1:${AGENT_KIT_TEST_MOCK_OPENAI_PORT:-18432}:9002"
+      - "127.0.0.1:${AGENT_KIT_TEST_MOCK_GEMINI_PORT:-18434}:9003"
     healthcheck:
-      test: ["CMD", "ruby", "-rsocket", "-e", "Socket.tcp('127.0.0.1', 9001, connect_timeout: 1).close; Socket.tcp('127.0.0.1', 9002, connect_timeout: 1).close"]
+      test: ["CMD", "ruby", "-rsocket", "-e", "Socket.tcp('127.0.0.1', 9001, connect_timeout: 1).close; Socket.tcp('127.0.0.1', 9002, connect_timeout: 1).close; Socket.tcp('127.0.0.1', 9003, connect_timeout: 1).close"]
       start_period: 30s
       start_interval: 1s
       interval: 30s

@@ -1,8 +1,11 @@
 #!/bin/sh
-# Points Claude Code or Codex at the local proxy, and undoes it byte for
-# byte. See scripts/agent_settings.py:
+# Points Claude Code, Codex or Antigravity CLI at the local proxy, and
+# undoes it byte for byte. See scripts/agent_settings.py:
 #   agent-kit-connect claude-code plan|apply --yes|undo [--project DIR]
 #   agent-kit-connect codex plan|apply --yes|undo
+#   agent-kit-connect claude-code-subscription plan|apply --yes|undo --data-dir DIR
+#   agent-kit-connect antigravity plan|apply --yes|undo
+#   agent-kit-connect antigravity-hooks plan|apply --yes|undo
 set -eu
 ROOT=$(cd "$(dirname "$0")/.." && pwd -P)
 command -v python3 >/dev/null 2>&1 || { echo "agent-kit-connect: python3 is required" >&2; exit 1; }
