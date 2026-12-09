@@ -100,6 +100,13 @@ else
   echo "skip - agy plugin validate: Antigravity CLI is not installed"
 fi
 
+echo "== the dashboard, without a browser"
+if command -v node >/dev/null 2>&1; then
+  node test/dashboard_test.mjs
+else
+  echo "skip - test/dashboard_test.mjs: node is not installed"
+fi
+
 if [ "${AGENT_KIT_SKIP_DOCKER:-}" = "1" ]; then
   echo "skip - the proxy checks (AGENT_KIT_SKIP_DOCKER=1)"
   echo "test/run.sh: the checks above passed; the proxy checks did not run"

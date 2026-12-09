@@ -143,18 +143,27 @@ In order, each section shown only when it has something to show:
    - tool calls stopped by the rules: when, session, tool, rule, reason;
    - the rules in force, with where each comes from.
 5. **Reported by Antigravity CLI (hooks)**:
-   - today: the tool calls, and the calls that the rules stopped (the
-     word "stopped" in red when there are any), why the section has no
-     tokens, and the names of the rules in force;
+   - today: one line, the tool calls and the calls that the rules
+     stopped (those words in red when there are any). Why the section has
+     no tokens is in the notes at the end;
    - sessions: the short id with the project under it, tool calls, calls
-     stopped by a rule, the tools (each with its calls and stopped calls,
-     opening from the row) and the last call; most tool calls first;
+     stopped by a rule (in red when there are any, at both widths, as the
+     tools of a session of Claude Code), the tools (each with its calls
+     and stopped calls, opening from the row) and the last call; most tool
+     calls first. On a narrow screen the two counts stand in columns of a
+     fixed width, so that they line up from card to card, and the tools
+     and the last call follow, each name above its value;
    - tool calls stopped by the rules, the ten newest: when, session, tool,
-     rule, and the reason that the agent got.
+     rule, and the reason that the agent got, without red at either
+     width, as Claude Code's list (a stop of the last hour is in "Needs
+     attention");
+   - the rules in force, each with its summary. Not every rule checks both
+     agents: `mcp-allow-list` and `no-write-outside-project` read Claude
+     Code's tool names only, and a rule of the rules directory decides for
+     itself; the summary of a built-in rule names the agents it checks.
    It has its own tables and does not share those of Claude Code: the
    counts come from a hook, not from telemetry, and the two agents name
-   their tools differently. The rules in force are the same for both
-   agents; Claude Code's section lists them with where each comes from.
+   their tools differently.
 6. **MCP servers behind the kit**:
    - servers: where each relays to (the scheme and host of its URL only,
      since a path or a query may hold a key), the allowed tools, the state

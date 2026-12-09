@@ -774,7 +774,7 @@ does not document the form of a key, so the proxy does not check it.
 |---|---|
 | `AGENT_KIT_PORT` | the port on 127.0.0.1, 18420 by default |
 | `AGENT_KIT_BUDGET_DAY_TOKENS` | tokens of all sessions in a day (UTC); then 429 with `retry-after` until midnight UTC |
-| `AGENT_KIT_BUDGET_SESSION_TOKENS` | tokens of one session; then 429 with `retry-after: 86400` |
+| `AGENT_KIT_BUDGET_SESSION_TOKENS` | tokens of one session; then 429 with `retry-after: 86400`. The requests of a provider that name no session count together as one session (`gemini-without-session` holds every request of Antigravity CLI, from all its sessions), so a new session of the agent does not start a new count; `bin/agent-kit-status --reset` clears it |
 | `AGENT_KIT_CONTROL_TOKEN` | the token of the control endpoint `POST /api/reset`, generated on the first run |
 | `AGENT_KIT_HOOK_TOKEN` | the token of the hook endpoint, generated on the first run; the subscription setup copies it into the plugin's data directory |
 | `AGENT_KIT_RULES` | the built-in rules in force, separated by commas (`no-push-to-main` by default; `none` for none) |

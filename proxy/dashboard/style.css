@@ -31,7 +31,7 @@ ul, ol { margin: 0; padding: 0; list-style: none; }
 #attention-list li { padding: .35rem 0; max-width: 60rem; overflow-wrap: anywhere; }
 #attention-list li + li { border-top: 1px solid var(--line); }
 #day, #tel-day, #ag-day, #note, #empty, #status { max-width: 60rem; }
-#tel-rule-list li { padding: .2rem 0; max-width: 60rem; }
+#tel-rule-list li, #ag-rule-list li { padding: .2rem 0; max-width: 60rem; }
 td .tools li, .nowrap { white-space: nowrap; }
 #note { margin-top: 1.5rem; }
 .stale, .stale .alert { color: var(--muted); }
@@ -57,7 +57,13 @@ td:first-child { min-width: 14rem; }
 #ag-cards > li, #ag-stopped-cards > li,
 #mcp-cards > li, #mcp-tool-cards > li, #mcp-stopped-cards > li {
   padding: .5rem 0; border-bottom: 1px solid var(--line); }
-#cards dl, #tel-cards dl, #tel-project-cards dl, #ag-cards dl, #mcp-cards dl, #mcp-tool-cards dl { display: grid; grid-template-columns: max-content minmax(7rem, max-content); gap: 0 .9rem; margin: .35rem 0 0; }
+#cards dl, #tel-cards dl, #tel-project-cards dl, #ag-cards dl.figures, #mcp-cards dl, #mcp-tool-cards dl { display: grid; grid-template-columns: max-content minmax(7rem, max-content); gap: 0 .9rem; margin: .35rem 0 0; }
+/* The counts of Antigravity CLI's sessions: columns of a fixed width, so
+   that the same count stands at the same place in every card. The tools
+   and the last call follow, each name above its value. */
+#ag-cards dl.figures { grid-template-columns: 10rem 7rem; }
+#ag-cards dl.stacked { margin: .35rem 0 0; }
+#ag-cards dl.stacked dd + dt { margin-top: .35rem; }
 #cards dt, #tel-cards dt, #tel-project-cards dt, #ag-cards dt, #mcp-cards dt, #mcp-tool-cards dt { color: var(--muted); }
 #cards dd, #tel-cards dd, #tel-project-cards dd, #ag-cards dd, #mcp-cards dd, #mcp-tool-cards dd { margin: 0; }
 
