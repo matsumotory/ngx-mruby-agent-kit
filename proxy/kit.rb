@@ -395,6 +395,7 @@ module Kit
     Nginx::Var.new.kit_api = 'none'
     plain_error(r, 404, 'not found: this proxy serves /v1/messages, /v1/responses, /v1/models, ' \
                          '/v1beta/models/<model>:streamGenerateContent, /v1beta/models/<model>:generateContent, ' \
-                         '/otlp/v1/logs, /hooks/claude-code, /hooks/antigravity, /mcp/<name>, /api/summary and /')
+                         '/otlp/v1/logs, /hooks/claude-code, /hooks/codex, /hooks/antigravity, /mcp/<name>, ' \
+                         '/api/summary and /')
   end
 end

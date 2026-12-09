@@ -20,7 +20,10 @@ KIT/bin/agent-kit-connect codex undo
 - It checks both files first. When the appended block or the profile file
   was itself edited, it refuses and changes neither file. Show the user its
   message, and run it again with `--force` only if the user asks to
-  discard every change made since the setup.
+  discard every change made since the setup. When the subscription track
+  is set up too, `--force` undoes both setups, back to the copy of
+  `config.toml` kept before the first of them, and removes the hook file
+  of the subscription track; tell the user so before running it.
 
 Then ask whether to stop the proxy as well (`KIT/bin/agent-kit-stop`).
 Stopping it removes the records of the sessions.

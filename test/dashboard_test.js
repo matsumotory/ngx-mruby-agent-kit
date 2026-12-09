@@ -166,7 +166,7 @@ function summary(now, over) {
       rules: [{ name: "no-push-to-main", summary: "stops a git push to main", source: "builtin", in_force: true }],
       sessions: [
         { id: "0b9a8c7d-1111-2222-3333-444455556666", project: "/w/app", models: { "claude-test": 20 }, requests: 24,
-          total_tokens: 41000, cost_micros: 333000, api_ms: 84000, ttft_n: 24, ttft_ms_sum: 24000, ttft_max: 2400,
+          total_tokens: 41000, cost_micros: 333000, api_ms: 84000, api_timed: 24, ttft_n: 24, ttft_ms_sum: 24000, ttft_max: 2400,
           tools: 30, tool_ms: 12500, denied: 2, last: now - 30,
           tools_by_name: [{ name: "Bash", n: 20, ms: 9000, denied: 2 }, { name: "Read", n: 10, ms: 900 }] },
       ],
@@ -384,7 +384,7 @@ const fixture = (p) => p.clock && summary(Math.floor(p.clock.now / 1000));
         row(UUID, "anthropic", { stopped_by: "session", stopped_at: now - 60, refused_budget: 1 }));
       s.telemetry.rules = [
         { name: "no-push-to-main", summary: "Stops git push that names main or master as the branch to write " +
-          "(Claude Code and Antigravity CLI)", source: "builtin", in_force: true },
+          "(Claude Code, Codex and Antigravity CLI)", source: "builtin", in_force: true },
         { name: "no-write-outside-project", summary: "Stops Write, Edit and NotebookEdit of a file outside the " +
           "working directory and the scratchpad (Claude Code)", source: "builtin", in_force: true },
         { name: "mcp-allow-list", summary: "Stops an MCP tool whose server or tool is not in AGENT_KIT_MCP_ALLOW " +
@@ -427,7 +427,7 @@ const fixture = (p) => p.clock && summary(Math.floor(p.clock.now / 1000));
 
     const rules = p.el("ag-rule-list").textContent;
     check(rules.includes("mcp-allow-list: Stops an MCP tool") && rules.includes("(Claude Code) (built in)")
-      && rules.includes("(Claude Code and Antigravity CLI) (built in)") && !rules.includes("test-off"),
+      && rules.includes("(Claude Code, Codex and Antigravity CLI) (built in)") && !rules.includes("test-off"),
     "the rules in force are listed with the agents that each checks", JSON.stringify(rules));
     check(!p.doc.body.textContent.includes("both agents"), "the page does not say that every rule applies to both agents");
 
@@ -450,6 +450,102 @@ const fixture = (p) => p.clock && summary(Math.floor(p.clock.now / 1000));
       "the line over the list says what /api/summary has", p.el("ag-stopped-more").textContent);
     check(p.el("ag-stopped-cards").textContent.includes("no-push-to-main stopped run_command in session ec33ebf9"),
       "a card of a stopped call reads as Claude Code's", JSON.stringify(p.el("ag-stopped-cards").children[0].textContent));
+  }
+
+  // --- Codex beside Claude Code, and the plan usage of Claude Code
+  {
+    const codexFixture = (now) => summary(now, (s) => {
+      const t = s.telemetry;
+      t.thresholds = { warn_tokens: 500000, stop_tokens: 1000000, warn_cost_micros: 0, stop_cost_micros: 5000000,
+        plan_warn_percent: 80, plan_stop_percent: 95 };
+      t.day = { ...t.day, total_tokens: 812345, cost_micros: 1234000, threshold_cost_micros: 1234000 };
+      t.codex_day = { date: "d", prompts: 5, requests: 9, responses: 9, total_tokens: 401230, cost_micros: 0,
+        threshold_cost_micros: 0, cost_turns: 0, tools: 12, denied: 6, prompts_stopped: 0, api_errors: 0, warned: 0 };
+      const codexSession = (id, project, more) => ({ id, agent: "codex", project, models: { "gpt-test": 3 }, requests: 3,
+        total_tokens: 300000, cost_micros: 0, cost_turns: 0, api_ms: 0, api_timed: 0, ttft_n: 0, ttft_ms_sum: 0, ttft_max: 0, tools: 2,
+        tool_ms: 50, denied: 0, last: now - 40, tools_by_name: [], ...more });
+      t.sessions.push(codexSession("019b0000-0000-7000-8000-00000000c0de", "/w/other", {}),
+        codexSession("019b0000-0000-7000-8000-00000000c0df", "/w/app", { cost_micros: 12346, cost_turns: 2,
+          api_ms: 1800, api_timed: 2 }));
+      // 12 stops of one rule and tool, alternating between a Claude Code
+      // session and a Codex session, all in the last hour.
+      t.stopped_calls = Array.from({ length: 12 }, (_, i) => ({
+        at: now - 60 * (i + 1), agent: i % 2 ? "codex" : "claude-code", tool: "Bash", rule: "no-push-to-main",
+        session: i % 2 ? "019b0000-0000-7000-8000-00000000c0de" : "0b9a8c7d-1111-2222-3333-444455556666", reason: `r ${i}`,
+      }));
+      t.plan_usage = [
+        { window: "five_hour", used_percentage: 82.5, resets_at: now + 7200, reported_at: now - 30 },
+        { window: "seven_day", used_percentage: 41, resets_at: now + 3 * 86400, reported_at: now - 30 },
+      ];
+      return s;
+    });
+    const p = load({ answer: () => codexFixture(Math.floor(p.clock.now / 1000)) });
+    await advance(p.clock, 0);
+    // A cost cell: the figure, and what it covers under it.
+    const costOf = (cell) => [cell.ownText, ...cell.children.filter((c) => typeof c !== "string").map((c) => c.textContent)];
+    const projects = Object.fromEntries(p.el("tel-project-rows").children.map((tr) => [tr.children[0].textContent, tr.children[4]]));
+    check(JSON.stringify(costOf(projects["/w/other"])) === '["not reported"]',
+      "a project of Codex sessions without a priced turn shows not reported, not $0", JSON.stringify(costOf(projects["/w/other"])));
+    check(JSON.stringify(costOf(projects["/w/app"])) === '["$0.345","with 2 priced turns of Codex"]',
+      "a project's cost says how many Codex turns it covers", JSON.stringify(costOf(projects["/w/app"])));
+    check(!p.el("tel-project-cards").textContent.includes("$0.000"), "the narrow list of projects does not show $0 either");
+    const sessionCosts = p.el("tel-rows").children.map((tr) => JSON.stringify(costOf(tr.children[4])));
+    check(sessionCosts.includes('["$0.012","for 2 priced turns"]') && sessionCosts.includes('["not reported"]'),
+      "a Codex session's cost says how many priced turns it covers, or not reported", sessionCosts.join(" "));
+    check(p.el("tel-rows").children.some((tr) => tr.children[0].textContent.includes("Codex")), "a session names its agent");
+    const codexRow = p.el("tel-rows").children.find((tr) => tr.children[0].textContent.includes("c0de"));
+    check(codexRow && codexRow.children[5].textContent === "not reported",
+      "a Codex session without a timed request shows its API time as not reported, not 0", codexRow && codexRow.children[5].textContent);
+    const mixed = p.el("tel-rows").children.find((tr) => tr.children[0].textContent.includes("c0df"));
+    check(mixed && JSON.stringify(costOf(mixed.children[5])) === '["1,800","for 2 of 3 requests"]',
+      "the API time of a session that timed some of its requests says how many it covers",
+      mixed && JSON.stringify(costOf(mixed.children[5])));
+    const mixedCard = p.el("tel-cards").children.find((li) => li.textContent.includes("c0df"));
+    check(mixedCard && mixedCard.textContent.includes("1,800for 2 of 3 requests"),
+      "and so does the narrow list", mixedCard && mixedCard.textContent);
+    const claudeRow = p.el("tel-rows").children.find((tr) => !tr.children[0].textContent.includes("Codex"));
+    check(claudeRow && JSON.stringify(costOf(claudeRow.children[5])) === '["84,000"]',
+      "a session whose requests are all timed shows the time alone", claudeRow && JSON.stringify(costOf(claudeRow.children[5])));
+
+    const five = p.el("tel-plan-rows").children.find((tr) => tr.children[0].textContent === "five-hour window");
+    check(five && five.children[1].textContent === "82.5%" && five.children[2].textContent ===
+      "12.5% below the stop at 95%; at or above the warning at 80%",
+    "a window says where its share stands against the thresholds", five && five.children[2].textContent);
+    check(!p.el("tel-plan").hidden && !p.el("tel-plan").textContent.includes("given") &&
+      !p.el("tel-plan-cards").textContent.includes("given"), "the plan usage does not say that a warning was given");
+
+    const texts = p.el("attention-list").children.map((li) => li.textContent);
+    const stops = texts.filter((t) => t.includes("no-push-to-main"));
+    check(stops.length === 2 && stops.some((t) => t.includes("(Codex)") && t.includes("6 calls of the tool Bash")) &&
+      stops.some((t) => t.includes("(Claude Code)") && t.includes("6 calls of the tool Bash")),
+    "12 recent stops of one rule in two sessions are two items, each naming its agent", JSON.stringify(stops));
+
+    const figs = p.el("tel-day").children.map((f) => f.textContent);
+    check(figs.length === 4, "two figures per agent that reported today", figs.length);
+    check(figs[0].includes("812,345tokens of Claude Code187,655 left before the stop at 1,000,000; at or past the warning at 500,000"),
+      "Claude Code's tokens are shown with how far they are from each threshold", figs[0]);
+    check(figs[1].includes("$1.234estimated at list price of Claude Code$3.766 left before the stop at $5.000"),
+      "Claude Code's cost too", figs[1]);
+    check(figs[2].includes("401,230tokens of Codex598,770 left before the stop at 1,000,000; 98,770 below the warning at 500,000"),
+      "Codex's tokens are compared with the thresholds apart", figs[2]);
+    check(figs[3].startsWith("not reportedestimated cost of Codex") && figs[3].includes("do not apply yet"),
+      "Codex's cost without a priced turn is not reported, and its cost thresholds do not apply", figs[3]);
+    const more = p.el("tel-day-more").textContent;
+    check(more.includes("Claude Code: 12 prompts") && more.includes("Codex: 5 prompts"), "the other counts of each agent's day",
+      more);
+  }
+  {
+    // A window at or above the stop threshold is an error of Needs attention.
+    const p = load({ answer: () => summary(Math.floor(p.clock.now / 1000), (s) => {
+      s.telemetry.thresholds = { ...s.telemetry.thresholds, plan_warn_percent: 80, plan_stop_percent: 95 };
+      s.telemetry.plan_usage = [{ window: "five_hour", used_percentage: 97, resets_at: s.generated_at + 600,
+        reported_at: s.generated_at - 5 }];
+      return s;
+    }) });
+    await advance(p.clock, 0);
+    const texts = p.el("attention-list").children.map((li) => li.textContent);
+    check(texts.some((t) => t.startsWith("Error: The five-hour window of Claude Code's plan is 97% used")),
+      "a window at the stop threshold is an error with what to do", JSON.stringify(texts.filter((t) => t.includes("plan"))));
   }
 
   // --- A reading keeps what the reader opened and where the focus was

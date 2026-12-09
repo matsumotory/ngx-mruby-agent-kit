@@ -15,8 +15,8 @@ docker compose --project-name ngx-mruby-agent-kit --project-directory "$ROOT" -f
 if [ "${1:-}" = "--reset" ]; then
   token=$(sed -n 's/^AGENT_KIT_CONTROL_TOKEN=//p' "$ENV_FILE" | tail -1)
   # The token goes to curl on its standard input, not on the command line.
-  printf 'header = "Authorization: Bearer %s"\n' "$token" | curl -fsS -X POST -K - "http://127.0.0.1:$port/api/reset"
+  printf 'header = "Authorization: Bearer %s"\n' "$token" | curl -fsS --noproxy '*' -X POST -K - "http://127.0.0.1:$port/api/reset"
   echo
   exit 0
 fi
-curl -fsS "http://127.0.0.1:$port/api/summary" | python3 -I -m json.tool
+curl -fsS --noproxy '*' "http://127.0.0.1:$port/api/summary" | python3 -I -m json.tool

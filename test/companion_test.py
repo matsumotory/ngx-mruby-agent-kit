@@ -1,21 +1,29 @@
-"""Tests of the subscription track: the OTLP receiver, the hook endpoint,
-the rules and the thresholds of the day (test/run.sh starts the proxy).
+"""Tests of the subscription track: the OTLP receiver, the hook endpoints,
+the rules, the thresholds of the day and of the plan usage (test/run.sh
+starts the proxy).
 
     python3 -I test/companion_test.py PROXY_PORT LOG_COMMAND
 
 The proxy runs with the settings that test/run.sh exports: the control
-and hook tokens that it makes for the run, every built-in rule in force, AGENT_KIT_MCP_ALLOW=docs,tracker__read_issue,
-a warning at 5000 tokens of the day and a stop at an estimated 0.5 USD, and
-the user rules of test/rules/. The events and hook inputs follow the
-examples and field lists of Claude Code's documentation (monitoring-usage
-and hooks, read on 2026-12-09). No agent and no provider is involved.
+and hook tokens that it makes for the run, every built-in rule in force,
+AGENT_KIT_MCP_ALLOW=docs,tracker__read_issue, a warning at 5000 tokens of
+the day and a stop at an estimated 0.5 USD, a warning at 70% and a stop at
+90% of the plan usage, and the user rules of test/rules/. The events and
+hook inputs of Claude Code follow the examples and field lists of its
+documentation (monitoring-usage, hooks and statusline, read on
+2026-12-09); those of Codex follow the source of openai/codex at commit
+3130843 (codex-rs/otel/src/events/shared.rs, session_telemetry.rs and
+tool_result.rs, and the hook schemas in codex-rs/hooks/schema/generated/).
+No agent and no provider is involved.
 """
 import http.client
 import json
 import os
+import shutil
 import subprocess
 import sys
 import tempfile
+import time
 
 PROXY = int(sys.argv[1])
 LOG_COMMAND = sys.argv[2]
@@ -68,6 +76,7 @@ EMAIL = "person@example.test"
 PROMPT_MARKER = "PROMPT-MARKER-c41d"
 INPUT_MARKER = "TOOL-INPUT-MARKER-9e2b"
 ACCOUNT = "ACCOUNT-UUID-MARKER-55aa"
+OUTPUT_MARKER = "TOOL-OUTPUT-MARKER-7c3f"
 
 failures = []
 
@@ -366,7 +375,232 @@ day = summary()["telemetry"]["day"]
 check(day["warned"] == 2 and day["prompts_stopped"] == 1, "prompts: the day counts the warnings and the stops",
       json.dumps(day))
 check(summary()["telemetry"]["thresholds"] == {"warn_tokens": 5000, "stop_tokens": None, "warn_cost_micros": None,
-                                                "stop_cost_micros": 500000}, "prompts: the summary gives the thresholds")
+                                                "stop_cost_micros": 500000, "plan_warn_percent": 70,
+                                                "plan_stop_percent": 90}, "prompts: the summary gives the thresholds")
+
+
+# --- Codex: its telemetry, its hooks and its thresholds
+def codex_event(name, conversation, **fields):
+    """One log record of Codex: the fields of log_event! in
+    codex-rs/otel/src/events/shared.rs (user.email and user.account_id
+    among them), then the event's own. Display fields are strings."""
+    attrs = [attr("event.name", f"codex.{name}"), attr("event.timestamp", "2026-12-09T00:00:00.000Z"),
+             attr("conversation.id", conversation), attr("app.version", "0.180.0"), attr("auth_mode", "chatgpt"),
+             attr("originator", "codex_cli_rs"), attr("user.account_id", ACCOUNT), attr("user.email", EMAIL),
+             attr("terminal.type", "test"), attr("model", "gpt-test"), attr("slug", "gpt-test")]
+    attrs += [attr(k.replace("__", "."), v) for k, v in fields.items()]
+    return {"timeUnixNano": "1796800000000000000", "attributes": attrs}
+
+
+def codex_export(*records):
+    return json.dumps({"resourceLogs": [{
+        "resource": {"attributes": [attr("service.name", "codex_cli_rs")]},
+        "scopeLogs": [{"scope": {"name": "codex_otel"}, "logRecords": list(records)}]}]}).encode()
+
+
+CX = "019b0000-0000-7000-8000-00000000c0de"
+status, _, data = post_logs(codex_export(
+    codex_event("conversation_starts", CX, provider_name="openai"),
+    codex_event("user_prompt", CX, prompt_length="12", prompt=PROMPT_MARKER),
+    codex_event("api_request", CX, duration_ms="1500", http__response__status_code=200, attempt=1, endpoint="/responses"),
+    codex_event("api_request", CX, duration_ms="300", http__response__status_code=429, attempt=1),
+    codex_event("websocket_request", CX, duration_ms="700", success="true", auth__connection_reused=True),
+    codex_event("websocket_request", CX, duration_ms="50", success="false", error__message="connection reset"),
+    codex_event("sse_event", CX, event__kind="response.created", duration_ms="10"),
+    codex_event("sse_event", CX, event__kind="response.completed", input_token_count="3000",
+                output_token_count="500", cached_token_count=1000, cache_write_token_count=200,
+                reasoning_token_count=120, tool_token_count="3500", ttft_ms=640),
+    codex_event("sse_event", CX, event__kind="response.completed", error__message="stream closed"),
+    codex_event("tool_result", CX, tool_result_seq=1, tool_name="exec_command", tool_namespace="functions",
+                call_id="call_1", duration_ms="90", success="true", output_truncated=False,
+                arguments=json.dumps({"cmd": INPUT_MARKER}), output=OUTPUT_MARKER),
+    codex_event("tool_result", CX, tool_name="apply_patch", duration_ms="15", success="false",
+                arguments=INPUT_MARKER, output=OUTPUT_MARKER),
+    codex_event("turn_cost", CX, turn__id="turn-1", usage__estimated_usd="0.0123456", turn__interrupted=False),
+    codex_event("turn_cost", CX, turn__id="turn-2", usage__estimated_usd="not-a-number"),
+    codex_event("sse_event", "", event__kind="response.completed", input_token_count="7", output_token_count="3",
+                cached_token_count=0, cache_write_token_count=0, reasoning_token_count=0)))
+check(status == 200, "codex: an export of Codex's logs is answered with 200")
+s = summary()["telemetry"]
+cx = tel_session({"telemetry": s}, CX)
+check(cx is not None and cx["agent"] == "codex", "codex: the conversation is a session of the agent codex", json.dumps(cx))
+check(cx is not None and cx["input_tokens"] == 1800 and cx["cache_read_tokens"] == 1000 and cx["cache_write_tokens"] == 200
+      and cx["output_tokens"] == 500 and cx["reasoning_tokens"] == 120 and cx["total_tokens"] == 3500
+      and cx["responses"] == 1,
+      "codex: response.completed counts the uncached input apart from the cached and cache-write tokens",
+      json.dumps(cx))
+check(cx is not None and cx["requests"] == 4 and cx["api_errors"] == 2,
+      "codex: api_request (HTTP) and websocket_request (the Responses WebSocket) count the requests and the "
+      "failures (a status that is not 2xx, success false)", json.dumps(cx))
+check(cx is not None and cx["api_ms"] == 1800 and cx["api_timed"] == 2,
+      "codex: the API time adds the duration of api_request and not that of websocket_request, which is the time "
+      "to send the request (WebsocketTelemetry::on_ws_request)", json.dumps(cx))
+check(cx is not None and cx["ttft_n"] == 1 and cx["ttft_ms_sum"] == 640 and cx["models"] == {"gpt-test": 1},
+      "codex: the first-token time and the model of the completed response", json.dumps(cx))
+check(cx is not None and cx["cost_micros"] == 12346 and cx["cost_turns"] == 1,
+      "codex: turn_cost adds the estimated cost of a turn, rounded to millionths, and skips a value that is not a number",
+      json.dumps(cx))
+ctools = {t["name"]: t for t in (cx or {}).get("tools_by_name", [])}
+check(ctools.get("exec_command", {}).get("n") == 1 and ctools["exec_command"]["ms"] == 90
+      and ctools.get("apply_patch", {}).get("fail") == 1 and cx["prompts"] == 1,
+      "codex: tool_result counts the tools, their time and their failures, and user_prompt the prompt",
+      json.dumps(ctools))
+check(tel_session({"telemetry": s}, "codex-without-session") is not None,
+      "codex: a record without conversation.id counts under codex-without-session")
+cday = s["codex_day"]
+check(cday["requests"] == 4 and cday["api_errors"] == 2 and cday["total_tokens"] == 3510 and cday["cost_micros"] == 12346 and cday["prompts"] == 1,
+      "codex: Codex's day counts apart from Claude Code's", json.dumps(cday))
+
+def codex_hook(payload, token=HOOK_TOKEN):
+    headers = {"content-type": "application/json", "authorization": f"Bearer {token}"}
+    st, _, data = request("POST", "/hooks/codex", headers, json.dumps(payload).encode())
+    return st, as_json(data)
+
+CXBASE = {"session_id": CX, "transcript_path": None, "cwd": "/work/cx", "model": "gpt-test",
+          "permission_mode": "default", "turn_id": "turn-3"}
+st, answer = codex_hook(dict(CXBASE, hook_event_name="PreToolUse", tool_name="Bash", tool_use_id="call_9",
+                             tool_input={"command": "git push origin HEAD:main"}))
+check(st == 200 and denied(answer), "codex hook: the rules stop a push to main of Codex's Bash", json.dumps(answer))
+st, answer = codex_hook(dict(CXBASE, hook_event_name="PreToolUse", tool_name="Bash", tool_use_id="call_10",
+                             tool_input={"command": "ls"}))
+check(st == 200 and answer == {}, "codex hook: a call that goes on gets {}", json.dumps(answer))
+st, _ = codex_hook(dict(CXBASE, hook_event_name="PreToolUse"), token=WRONG_TOKEN)
+check(st == 401, "codex hook: a wrong token is refused with 401")
+st, answer = codex_hook(dict(CXBASE, hook_event_name="UserPromptSubmit", prompt=PROMPT_MARKER))
+check(st == 200 and answer == {}, "codex hook: Codex's prompt goes on below its own day's thresholds, whatever Claude Code's day is",
+      json.dumps(answer))
+post_logs(codex_export(codex_event("sse_event", CX, event__kind="response.completed", input_token_count="2000",
+                                   output_token_count="1", cached_token_count=0, cache_write_token_count=0,
+                                   reasoning_token_count=0, ttft_ms=500)))
+st, answer = codex_hook(dict(CXBASE, hook_event_name="UserPromptSubmit", prompt=PROMPT_MARKER))
+check(st == 200 and "reported by Codex" in (answer or {}).get("systemMessage", ""),
+      "codex hook: at the warning threshold of Codex's day, the warning names Codex", json.dumps(answer))
+s = summary()["telemetry"]
+cx = tel_session({"telemetry": s}, CX)
+check(cx is not None and cx["project"] == "/work/cx" and cx["denied"] == 1 and cx["agent"] == "codex",
+      "codex hook: the session has its project and its stopped call", json.dumps(cx))
+check(any(c.get("agent") == "codex" and c["session"] == CX for c in s["stopped_calls"]),
+      "codex hook: the stopped call names the agent", json.dumps(s["stopped_calls"][:1]))
+check(s["codex_day"]["warned"] == 1 and s["codex_day"]["denied"] == 1, "codex hook: Codex's day counts its warning and stop",
+      json.dumps(s["codex_day"]))
+
+# --- Codex: one run of `codex exec` over the Responses WebSocket, in the
+# order and with the attributes that Codex sent (the startup warm-up, the
+# turn's request, and the request of the model list).
+def codex_bare_event(name, **fields):
+    """A record that Codex logs outside a conversation: the request of the
+    model list (codex-rs/model-provider/src/models_endpoint.rs) has the
+    event's own attributes only, with no conversation.id and no model."""
+    attrs = [attr("event.name", f"codex.{name}")] + [attr(k.replace("__", "."), v) for k, v in fields.items()]
+    return {"timeUnixNano": "1796800000000000000", "attributes": attrs}
+
+
+CX2 = "019b0000-0000-7000-8000-00000000c0d2"
+before = summary()["telemetry"]
+nosession = tel_session({"telemetry": before}, "codex-without-session")
+status, _, _ = post_logs(codex_export(
+    codex_event("conversation_starts", CX2, provider_name="OpenAI"),
+    *[codex_event("startup_phase", CX2, startup__phase="p", duration_ms=str(ms)) for ms in (54, 1, 58, 128)],
+    codex_event("websocket_connect", CX2, duration_ms="508", success="true", endpoint="/responses"),
+    codex_event("startup_phase", CX2, startup__phase="p", duration_ms="0"),
+    codex_event("websocket_request", CX2, duration_ms="0", success="true", auth__connection_reused=False),
+    codex_event("sse_event", CX2, event__kind="response.completed", input_token_count="11182", output_token_count="0",
+                cached_token_count=0, cache_write_token_count=0, reasoning_token_count=0, tool_token_count="11182"),
+    *[codex_event("startup_phase", CX2, startup__phase="p", duration_ms=str(ms)) for ms in (268, 778, 707)],
+    codex_event("user_prompt", CX2, prompt_length="12", prompt=PROMPT_MARKER),
+    codex_event("websocket_request", CX2, duration_ms="1", success="true", auth__connection_reused=True),
+    codex_event("turn_ttft", CX2, duration_ms="1737"),
+    codex_event("sse_event", CX2, event__kind="response.completed", input_token_count="21097", output_token_count="7",
+                cached_token_count=0, cache_write_token_count=0, reasoning_token_count=0, tool_token_count="21104",
+                ttft_ms=917),
+    codex_bare_event("api_request", duration_ms="1995", http__response__status_code=200, success=True, attempt="0",
+                     endpoint="/models", auth__header_attached=True, auth__header_name="authorization")))
+after = summary()["telemetry"]
+cx2 = tel_session({"telemetry": after}, CX2)
+check(status == 200 and cx2 is not None and cx2["responses"] == 1 and cx2["total_tokens"] == 21104
+      and cx2["input_tokens"] == 21097 and cx2["output_tokens"] == 7,
+      "codex run: the tokens are those of the turn's response (21104, as Codex counts them), without the "
+      "startup warm-up (generate=false, no ttft_ms, no output)", json.dumps(cx2))
+check(cx2 is not None and cx2["requests"] == 1 and cx2["warmups"] == 1 and cx2["warmup_input_tokens"] == 11182,
+      "codex run: the warm-up's request and input tokens are counted apart, not as a model request", json.dumps(cx2))
+check(cx2 is not None and cx2["api_ms"] == 0 and cx2["api_timed"] == 0 and cx2["ttft_n"] == 1 and cx2["ttft_ms_sum"] == 917,
+      "codex run: over the WebSocket, no API time is reported (websocket_request is the time to send); the first "
+      "token time is", json.dumps(cx2))
+nosession_after = tel_session({"telemetry": after}, "codex-without-session")
+check(nosession_after is not None and nosession is not None and nosession_after["requests"] == nosession["requests"]
+      and nosession_after["api_ms"] == nosession["api_ms"],
+      "codex run: the request of the model list is not a model request of any session", json.dumps(nosession_after))
+check(after["codex_day"]["requests"] == before["codex_day"]["requests"] + 1
+      and after["codex_day"]["total_tokens"] == before["codex_day"]["total_tokens"] + 21104
+      and after["codex_day"]["model_list_requests"] == before["codex_day"].get("model_list_requests", 0) + 1,
+      "codex run: Codex's day counts the one model request and its tokens, and the request of the model list apart",
+      json.dumps(after["codex_day"]))
+
+# --- Codex: a response without ttft_ms and without output is a warm-up
+# only in a session that sent a request over the WebSocket, and a warm-up
+# takes its request off the day only when it took it off the session.
+def completed(conversation, **more):
+    return codex_event("sse_event", conversation, event__kind="response.completed", input_token_count="400",
+                       output_token_count="0", cached_token_count=0, cache_write_token_count=0,
+                       reasoning_token_count=0, **more)
+
+
+CX3, CX4, CX5, CX6 = (f"019b0000-0000-7000-8000-00000000c0e{i}" for i in range(4))
+before = summary()["telemetry"]
+post_logs(codex_export(
+    # An HTTP session of a provider whose stream has no output item: a
+    # response, not a warm-up.
+    codex_event("api_request", CX3, duration_ms="800", http__response__status_code=200, endpoint="/responses"),
+    completed(CX3),
+    # A session without a request: a response, and no count goes down.
+    completed(CX4),
+    # A response with a first token and no output token: a response.
+    codex_event("websocket_request", CX5, duration_ms="0", success="true"),
+    completed(CX5, ttft_ms=300),
+    # A warm-up, then a second one whose request was not counted: the
+    # second takes nothing off the session or the day.
+    codex_event("websocket_request", CX6, duration_ms="0", success="true"),
+    completed(CX6),
+    completed(CX6)))
+after = summary()["telemetry"]
+rows = {c: tel_session({"telemetry": after}, c) or {} for c in (CX3, CX4, CX5, CX6)}
+check(rows[CX3].get("requests") == 1 and rows[CX3].get("responses") == 1 and rows[CX3].get("warmups") == 0
+      and rows[CX3].get("input_tokens") == 400,
+      "codex: over HTTP, a response without ttft_ms and without output is a response, not a warm-up", json.dumps(rows[CX3]))
+check(rows[CX4].get("requests") == 0 and rows[CX4].get("responses") == 1 and rows[CX4].get("warmups") == 0,
+      "codex: in a session that sent no request, such a response is a response", json.dumps(rows[CX4]))
+check(rows[CX5].get("requests") == 1 and rows[CX5].get("responses") == 1 and rows[CX5].get("warmups") == 0,
+      "codex: a response with a first-token time and no output token is a response", json.dumps(rows[CX5]))
+check(rows[CX6].get("requests") == 0 and rows[CX6].get("warmups") == 2 and rows[CX6].get("responses") == 0,
+      "codex: two warm-ups after one WebSocket request take one request off the session", json.dumps(rows[CX6]))
+check(after["codex_day"]["requests"] == before["codex_day"]["requests"] + 2,
+      "codex: the day counts the requests of the HTTP session and of the response with a first token, and loses "
+      "only the one request that a warm-up took off its session",
+      f'{before["codex_day"]["requests"]} -> {after["codex_day"]["requests"]}')
+
+HOOK = os.path.join(ROOT, "bin", "agent-kit-hook")
+with tempfile.TemporaryDirectory() as state:
+    def run_codex_hook(payload):
+        env = dict(os.environ)
+        env["AGENT_KIT_STATE_DIR"] = state
+        env["CLAUDE_PLUGIN_DATA"] = os.path.join(state, "not-this-one")
+        p = subprocess.run([HOOK, "codex"], input=json.dumps(payload).encode(), capture_output=True, env=env, timeout=20)
+        return p.returncode, p.stdout.decode(), p.stderr.decode()
+
+    push = dict(CXBASE, hook_event_name="PreToolUse", tool_name="Bash", tool_input={"command": "git push origin main"})
+    code, out, _ = run_codex_hook(push)
+    check(code == 0 and out == "", "codex hook command: without the state directory's hook.curl it does nothing")
+    os.makedirs(os.path.join(state, "codex"))
+    with open(os.path.join(state, "codex", "hook.curl"), "w") as f:
+        f.write(f'url = "http://127.0.0.1:{PROXY}/hooks/codex"\nheader = "Authorization: Bearer {HOOK_TOKEN}"\n')
+    code, out, err = run_codex_hook(push)
+    check(code == 0 and denied(as_json(out)), "codex hook command: prints the deny of /hooks/codex", f"{code} {out!r} {err!r}")
+    with open(os.path.join(state, "codex", "hook.curl"), "w") as f:
+        f.write('url = "http://127.0.0.1:9/hooks/codex"\nheader = "Authorization: Bearer x"\n')
+    open(os.path.join(state, "codex", "hook-block-on-failure"), "w").close()
+    code, out, err = run_codex_hook(push)
+    check(code == 2 and "did not answer" in err, "codex hook command: with hook-block-on-failure, it exits 2 with the reason",
+          f"{code} {err!r}")
 
 # --- bin/agent-kit-hook, as Claude Code runs it
 HOOK = os.path.join(ROOT, "bin", "agent-kit-hook")
@@ -404,9 +638,12 @@ with tempfile.TemporaryDirectory() as data_dir:
 # --- the dashboard names the estimate as such
 st, _, page = request("GET", "/")
 st2, _, script = request("GET", "/dashboard/app.js")
-check(st == 200 and b"Reported by Claude Code" in page and b"Est. cost (list price)" in page,
-      "dashboard: the section of this track, with the estimated cost named in its headers")
-check(st2 == 200 and b"it is not a bill" in script, "dashboard: the note says that the estimated cost is not a bill")
+check(st == 200 and b"Reported by the agents" in page and b"Est. cost (not a bill)" in page
+      and b"Plan usage of Claude Code" in page and b"Stop automatic reload" in page,
+      "dashboard: the section of this track, with the estimated cost named in its headers, the plan usage and the "
+      "control that stops the automatic reload")
+check(st2 == 200 and b"is not a bill" in script and b"list price" in script and b"usage.estimated_usd" in script,
+      "dashboard: the note says that the estimated cost is not a bill, and where each agent's comes from")
 check(b"refused at a prompt or by a setting" not in script and b"refused by another hook" in script
       and b"stopped by a rule of the kit" in script, "dashboard: each rejection is named by its source")
 
@@ -415,7 +652,8 @@ s = summary()
 text = json.dumps(s)
 log = subprocess.run(LOG_COMMAND, shell=True, capture_output=True, timeout=60).stdout.decode(errors="replace")
 for marker, what in [(EMAIL, "user.email"), (ACCOUNT, "the account ids"), (PROMPT_MARKER, "the prompt"),
-                     (INPUT_MARKER, "the tool input"), (HOOK_TOKEN, "the hook token")]:
+                     (INPUT_MARKER, "the tool input and arguments"), (OUTPUT_MARKER, "the tool output"),
+                     (HOOK_TOKEN, "the hook token")]:
     check(marker not in text, f"privacy: the summary has no {what}")
     check(marker not in log, f"privacy: the proxy's log has no {what}")
 
@@ -426,6 +664,87 @@ check(reset[0] == 200 and s["sessions"] == [] and s["stopped_calls"] == [] and s
       "reset: clears the records of the subscription track", json.dumps(s["day"]))
 st, answer = prompt("s-prompt-1")
 check(answer == {}, "reset: the day's thresholds start again")
+
+# --- the plan usage of Claude Code: a warning at 70%, a stop at 90%
+def plan_post(limits, token=HOOK_TOKEN, session="s-plan"):
+    headers = {"content-type": "application/json", "authorization": f"Bearer {token}"}
+    st, _, data = request("POST", "/hooks/claude-code/plan-usage", headers,
+                          json.dumps({"session_id": session, "rate_limits": limits}).encode())
+    return st, as_json(data)
+
+now = int(time.time())
+st, _ = plan_post({"five_hour": {"used_percentage": 50, "resets_at": now + 3600}}, token=WRONG_TOKEN)
+check(st == 401, "plan usage: a wrong token is refused with 401")
+st, answer = plan_post({"five_hour": {"used_percentage": 23.5, "resets_at": now + 3600},
+                        "seven_day": {"used_percentage": 41, "resets_at": now + 5 * 86400}})
+check(st == 200 and answer == {"kept": 2}, "plan usage: both windows are kept", json.dumps(answer))
+pu = {w["window"]: w for w in summary()["telemetry"]["plan_usage"]}
+check(pu.get("five_hour", {}).get("used_percentage") == 23.5 and pu["five_hour"]["resets_at"] == now + 3600
+      and pu.get("seven_day", {}).get("used_percentage") == 41, "plan usage: the summary gives each window", json.dumps(pu))
+st, answer = prompt("s-plan-1")
+check(answer == {}, "plan usage: below the thresholds, the prompt goes on", json.dumps(answer))
+plan_post({"seven_day": {"used_percentage": 75, "resets_at": now + 5 * 86400}})
+st, answer = prompt("s-plan-1")
+check("seven-day window of your plan is 75% used" in (answer or {}).get("systemMessage", "") and "decision" not in (answer or {}),
+      "plan usage: at the warning threshold, the warning names the window", json.dumps(answer))
+st, answer = prompt("s-plan-1")
+check(answer == {}, "plan usage: the warning is shown once per session and window", json.dumps(answer))
+plan_post({"five_hour": {"used_percentage": 92.25, "resets_at": now + 1800}})
+st, answer = prompt("s-plan-1")
+check((answer or {}).get("decision") == "block" and "five-hour window of your plan is 92.25% used" in answer.get("reason", ""),
+      "plan usage: at the stop threshold, the prompt is stopped with the window and its reset time", json.dumps(answer))
+plan_post({"five_hour": {"used_percentage": 99, "resets_at": now - 60}})
+pu = {w["window"]: w for w in summary()["telemetry"]["plan_usage"]}
+check("five_hour" not in pu, "plan usage: a window whose reset time has passed is not shown or compared", json.dumps(pu))
+st, answer = prompt("s-plan-2")
+check("decision" not in (answer or {}), "plan usage: after the reset of the five-hour window, the prompt is not stopped",
+      json.dumps(answer))
+st, _, _ = request("POST", "/hooks/claude-code/plan-usage", {"content-type": "application/json",
+                                                             "authorization": f"Bearer {HOOK_TOKEN}"}, b"[]")
+check(st == 400, "plan usage: a body without rate_limits is refused with 400")
+s = summary()["telemetry"]
+# s-plan-1 got the warning of the seven-day window, and s-plan-2 too, at
+# its first prompt after the five-hour window reset.
+check(s["day"]["plan_warned"] == 2 and s["day"]["plan_stopped"] == 1 and s["thresholds"]["plan_warn_percent"] == 70
+      and s["thresholds"]["plan_stop_percent"] == 90, "plan usage: the day counts the warnings and stops, and the summary gives the thresholds",
+      json.dumps(s["day"]))
+
+# The status line command of the option, as Claude Code runs it.
+with tempfile.TemporaryDirectory() as data_dir:
+    wrapper = os.path.join(data_dir, "statusline")
+    shutil.copy(os.path.join(ROOT, "bin", "agent-kit-statusline"), wrapper)
+    with open(os.path.join(data_dir, "hook.curl"), "w") as f:
+        f.write(f'url = "http://127.0.0.1:{PROXY}/hooks/claude-code"\nheader = "Authorization: Bearer {HOOK_TOKEN}"\n')
+    line_input = {"session_id": "s-line", "cwd": "/work/app", "transcript_path": "/work/t.jsonl",
+                  "model": {"id": "claude-test", "display_name": PROMPT_MARKER},
+                  "rate_limits": {"five_hour": {"used_percentage": 12, "resets_at": now + 7200},
+                                  "seven_day": {"used_percentage": 34.5, "resets_at": now + 86400}}}
+    started = time.time()
+    p = subprocess.run([wrapper, "printf 'line of %s' \"$(cat | wc -c | tr -d ' ')\""],
+                       input=json.dumps(line_input).encode(), capture_output=True, timeout=20)
+    took = time.time() - started
+    check(p.returncode == 0 and p.stdout.decode().startswith("line of "),
+          "status line: prints the output of the command that it wraps, which gets the same input", repr(p.stdout))
+    pu = {}
+    for _ in range(50):
+        pu = {w["window"]: w for w in summary()["telemetry"]["plan_usage"]}
+        if pu.get("seven_day", {}).get("used_percentage") == 34.5:
+            break
+        time.sleep(0.1)
+    check(pu.get("five_hour", {}).get("used_percentage") == 12 and pu.get("seven_day", {}).get("used_percentage") == 34.5,
+          "status line: posts the plan usage to the kit", json.dumps(pu))
+    p = subprocess.run([wrapper, "echo plain"], input=json.dumps({"session_id": "s-line"}).encode(),
+                       capture_output=True, timeout=20)
+    check(p.stdout == b"plain\n", "status line: without rate_limits, the output is the wrapped command's", repr(p.stdout))
+    with open(os.path.join(data_dir, "hook.curl"), "w") as f:
+        f.write('url = "http://10.255.255.1:9/hooks/claude-code"\nheader = "Authorization: Bearer x"\n')
+    started = time.time()
+    p = subprocess.run([wrapper, "echo quick"], input=json.dumps(line_input).encode(), capture_output=True, timeout=20)
+    check(p.stdout == b"quick\n" and time.time() - started < 1.5,
+          "status line: a kit that does not answer does not delay the output", f"{time.time() - started:.2f}s")
+log = subprocess.run(LOG_COMMAND, shell=True, capture_output=True, timeout=60).stdout.decode(errors="replace")
+text = json.dumps(summary())
+check(PROMPT_MARKER not in text and PROMPT_MARKER not in log, "status line: nothing of its input but the plan usage reaches the kit")
 
 print(f"companion_test: {len(failures)} failure(s)")
 sys.exit(1 if failures else 0)

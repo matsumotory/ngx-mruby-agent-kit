@@ -56,7 +56,7 @@ module Kit
     end
 
     define 'no-push-to-main',
-           'Stops git push that names main or master as the branch to write (Claude Code and Antigravity CLI)' do |call|
+           'Stops git push that names main or master as the branch to write (Claude Code, Codex and Antigravity CLI)' do |call|
       next nil unless call.shell?
 
       if Builtin.push_to?(call.command, %w[main master])

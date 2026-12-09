@@ -33,6 +33,13 @@ provider directly with an API key. Claude Code sends its telemetry and
 runs its hooks whichever way it signs in, but the track has not been run
 with a subscription sign-in.
 
+Codex on the subscription track, and the plan usage option for Claude
+Code, have been checked with the tests only, not with a real agent: the
+log records and hook inputs of the tests have the form that the source of
+[Codex](https://github.com/openai/codex) at commit `3130843` gives them,
+and the status line input has the form of Claude Code's
+[status line page](https://code.claude.com/docs/en/statusline).
+
 The plugin for Antigravity CLI (below) has not been run with the CLI yet:
 its tests send the requests and hook inputs that the CLI's documentation
 shows, and `agy plugin validate` (Antigravity CLI 1.5.27) accepts the
@@ -62,16 +69,43 @@ OpenAI or Google.
   token**, also when you are signed in to a subscription in the same agent.
   The kit never relays a subscription sign-in: a request without an API
   key, or with a subscription's token, is refused with 401.
-- **Subscription track** (this prototype, Claude Code, and the hooks of
-  Antigravity CLI). The model
-  traffic goes from the agent to the provider directly, with its own
+- **Subscription track** (this prototype, Claude Code and Codex, and the
+  hooks of Antigravity CLI). The model traffic goes from the agent to the
+  provider directly, with its own
   sign-in or key, and the kit never sees or touches it. ngx_mruby sits
   beside the agent and works with what the agent itself sends to a local
-  service: its telemetry events and its hooks. Codex signed in with
-  ChatGPT is not supported yet: whether OpenAI's terms say anything about
-  sending Codex's own telemetry and hook events to a local service has not
-  been checked. Remote MCP servers that take a token in a header can be
-  put behind the kit, for Claude Code and Codex (below).
+  service: its telemetry events and its hooks, and, for Claude Code if you
+  choose it, the plan usage that Claude Code passes to its status line.
+  Remote MCP servers that take a token in a header can be put behind the
+  kit, for Claude Code and Codex (below).
+
+The subscription track uses features that both agents document for
+sending their own telemetry and their hook events to a destination that
+the user chooses ([Claude Code's monitoring](https://code.claude.com/docs/en/monitoring-usage)
+and [hooks](https://code.claude.com/docs/en/hooks) pages; Codex's
+[advanced configuration](https://learn.chatgpt.com/docs/config-file/config-advanced)
+and [hooks](https://learn.chatgpt.com/codex/hooks) pages). The providers'
+terms do not address a local destination (pages read on 2026-12-09):
+
+- Anthropic's
+  [legal and compliance page](https://code.claude.com/docs/en/legal-and-compliance)
+  forbids collecting, storing or intermediating claude.ai credentials,
+  which the kit never does. Anthropic's
+  [Consumer Terms](https://www.anthropic.com/legal/consumer-terms)
+  (effective 2025-10-08) forbid access to the Services by automated means
+  without an API key or permission, and harvesting data from the Services.
+  Neither page mentions Claude Code's telemetry, hook events or status
+  line input sent to a local service, and neither says whether these
+  clauses reach that use.
+- OpenAI's [Terms of Use](https://openai.com/policies/terms-of-use/)
+  (effective 2026-01-01) forbid extracting data or output by automated or
+  programmatic means. They do not mention telemetry or hooks, and do not
+  say whether that clause reaches a receiver of the events that Codex
+  itself exports.
+
+No provider has approved this use, and none has forbidden it. If either
+provider forbids it, the kit drops the subscription track for both
+agents.
 
 The design and the reasons for it are in
 [the proposal in ngx_mruby](https://github.com/matsumotory/ngx_mruby/blob/next/docs/proposals/agent-kit.md).
@@ -170,8 +204,8 @@ The estimated cost is the figure that Claude Code computes at the
 provider's list price. It is not a bill, and a subscription is not
 charged per token; the dashboard says so next to it.
 
-The dashboard shows, under "Reported by Claude Code", today's totals and
-thresholds, the projects (the working directory that the hooks report),
+The dashboard shows, under "Reported by the agents", today's totals of
+each agent and the thresholds, the plan usage when you chose the option, the projects (the working directory that the hooks report),
 the sessions with their models, tokens, estimated cost, times and tools,
 the tool calls that the rules stopped with their reasons, and the rules
 in force.
@@ -233,12 +267,193 @@ call waits for the rules, so a rule must not wait for anything.
 
 ### Thresholds of the day
 
-Before each prompt, the kit compares the day's work (UTC) that Claude Code
-reported, all sessions together, with the thresholds of `kit.env`: at a
-warning threshold, Claude Code shows a warning, once per session and day;
-at a stop threshold, the prompt is stopped with the reason. Thresholds are
-in tokens (input, output, cache read and cache write together) or in the
-estimated cost at list price.
+Before each prompt, the kit compares the day's work (UTC) that the agent
+reported, all its sessions together, with the thresholds of `kit.env`: at
+a warning threshold, the agent shows a warning, once per session and day;
+at a stop threshold, the prompt is stopped with the reason. Claude Code's
+day and Codex's day are compared apart, with the same thresholds: the two
+agents run on different providers' plans, and a threshold on both
+together would stop one agent for the other's work.
+
+Thresholds are in tokens (input, output, cache read and cache write
+together) or in an estimated cost in US dollars, which is not a bill:
+
+- for Claude Code, the cost that it reports for each request, at list
+  price (`cost_usd` of `api_request`);
+- for Codex, the estimated cost of a turn that Codex reports
+  (`usage.estimated_usd` of `codex.turn_cost`), only for the turns that it
+  can price. Turns without it add nothing, so a cost threshold does not
+  stop Codex for them; its token thresholds still do.
+
+### The plan usage (an option)
+
+Claude Code passes the used share of the plan's five-hour and seven-day
+windows (`rate_limits.five_hour` and `rate_limits.seven_day`, each with
+`used_percentage` and `resets_at`) only to its status line command, not to
+its telemetry or its hooks. The values are present only for Pro, Max and
+Ultra subscribers (or behind a Claude apps gateway with a spend limit),
+only after the session's first response, and each window can be missing
+([status line page](https://code.claude.com/docs/en/statusline)). With an
+API key and no subscription, there is nothing to send.
+
+Claude Code runs the status line command of your user settings only
+when nothing takes its place. It does not run it in a folder whose
+workspace trust you have not accepted, in a project whose
+`.claude/settings.json` or `.claude/settings.local.json` sets its own
+`statusLine`, while `disableAllHooks` is `true` outside managed settings,
+or when your organization's managed settings set `statusLine` or
+`allowManagedHooksOnly` (the "Status line not appearing" and "Workspace
+trust required" parts of the status line page). In these cases the kit
+receives no plan usage. The plan of the setup names each of these that the
+files on your machine show: your user settings, the project's two files
+(`--project`, this directory by default) and the managed settings files;
+it cannot read MDM or server-managed settings.
+
+When you choose the option at setup (`--plan-usage`), the plan shows the
+`statusLine` that it would write to your user settings, and writes it only
+after you agree:
+
+```json
+{
+  "statusLine": {
+    "type": "command",
+    "command": "/path/of/the/plugin/data/statusline '~/.claude/statusline.sh'"
+  }
+}
+```
+
+The setup copies `bin/agent-kit-statusline` into the plugin's data
+directory as `statusline`, so that an update of the plugin does not move
+it. The status line command that was there before becomes its argument,
+and `padding`, `refreshInterval` and the other keys stay. On each update
+of the status line, it:
+
+- posts `session_id` and the two windows (the used percentage and the
+  reset time, nothing else of its input) to
+  `/hooks/claude-code/plan-usage` with the hook token, in the background
+  and with a timeout of 2 seconds, so that the status line does not wait;
+  it posts nothing when its input has no `rate_limits`;
+- runs the command that was there before with `/bin/sh`, on the same
+  input, and ends with its output and its exit status, so that the status
+  line shows what it showed before. Without such a command it prints
+  nothing; Claude Code then shows an empty status line row and hides some
+  footer hints, as it does for any status line.
+
+Before each prompt of Claude Code, the kit compares each window that has
+not reached its reset time with `AGENT_KIT_PLAN_WARN_PERCENT` and
+`AGENT_KIT_PLAN_STOP_PERCENT` of `kit.env`: a warning once per session and
+window, or a stop with the window, its share and its reset time. The
+dashboard shows the windows with their thresholds and reset times under
+"Plan usage of Claude Code". The undo puts `statusLine` back as it was
+(byte for byte when nothing else changed the file) and removes the copy;
+run it before you uninstall the plugin, whose data directory holds the
+command. Codex passes no plan usage, so its thresholds are on tokens and
+the estimated cost only.
+
+## Codex: the subscription track
+
+```sh
+codex plugin marketplace add matsumotory/ngx-mruby-agent-kit
+codex plugin add ngx-mruby-agent-kit@ngx-mruby-agent-kit
+```
+
+Then ask Codex to run the plugin's `setup-subscription` skill. It starts
+the local ngx_mruby, asks whether a tool call or a prompt should go on or
+stop when ngx_mruby does not answer (go on, by default), and shows the
+lines that it would add to `[otel]` of `config.toml` in `CODEX_HOME`
+(`~/.codex/config.toml` by default):
+
+```toml
+[otel]
+exporter = { otlp-http = { endpoint = "http://127.0.0.1:18420/otlp/v1/logs", protocol = "json" } }
+```
+
+and writes them only after you agree. Codex reads `[otel]` only from that
+file, not from a project's `.codex/config.toml`. When the file has an
+`[otel]` table, the setup adds the line under its header; it refuses a
+file whose `[otel]` already names an exporter, or that sets `otel` in
+another form. `protocol = "json"` is a value of Codex's configuration
+(`OtelHttpProtocol` in `codex-rs/config/src/types.rs`); the
+[advanced configuration page](https://learn.chatgpt.com/docs/config-file/config-advanced)
+shows only `binary`, which the kit does not read. The setup also writes
+`hook.curl` into the directory `codex` of the kit's state directory (mode
+600). `undo-subscription`, or `bin/agent-kit-connect codex-subscription
+undo`, removes the line (or the table), byte for byte when nothing else
+changed the file, and the hook file. The API key track's provider in the
+same file is kept by either undo. When the lines that one setup added
+were changed after apply, its undo refuses; `undo --force` then restores
+the copy of `config.toml` kept before an apply, and while both setups are
+in the file, it undoes both, back to the copy kept before the first of
+them, and says so: a copy kept between the two would either drop the
+other setup's lines and leave its record, or bring back lines of a setup
+that was undone.
+
+From the log events of Codex (`codex-rs/otel/src/events/` of Codex), the
+kit counts, per conversation (`conversation.id`) and per day:
+
+- from `codex.sse_event` of kind `response.completed`: the input, output,
+  cached and cache-write tokens, the reasoning tokens and the time to the
+  first token (`ttft_ms`). Codex's input tokens count the cached and
+  cache-write tokens inside them, and its output tokens the reasoning
+  tokens, as the Responses API does; the kit counts the uncached input
+  apart, as the API key track does, and shows the reasoning tokens without
+  adding them again. When Codex starts over the Responses WebSocket, it
+  first sends a warm-up request (`generate=false`), which ends with a
+  `response.completed` without `ttft_ms` and without output tokens. Codex
+  calls it connection setup, not an inference request, and leaves it out
+  of the tokens that it reports for the session; the kit counts it apart
+  as well (`warmups` and `warmup_input_tokens` of the session in
+  `/api/summary`), and not in the session's requests, tokens or the day's
+  thresholds. Only a session that sent a request over the WebSocket can
+  have a warm-up: over HTTP, a response of the same form (a provider
+  whose stream has no output item) counts as a response. The warm-up's
+  request is taken off the session's requests when the session has one
+  to take, and then off the day on which that request was counted;
+- from `codex.websocket_request` and `codex.api_request`: the requests and
+  the failed ones. Codex sends a request over the Responses WebSocket
+  when the provider supports it, as the built-in `openai` provider does,
+  and logs it as `codex.websocket_request`, with `success`; it logs
+  `codex.api_request`, with the HTTP status, only for a request over HTTP
+  (a provider without WebSocket, or a session that fell back to HTTP).
+  The kit counts a `websocket_request` with `success` other than `true`,
+  and an `api_request` whose status is not 2xx, as a failed request. The
+  API time adds the `duration_ms` of `api_request`, which runs until the
+  response's headers arrived (the streamed answer comes after). The
+  `duration_ms` of `websocket_request` is the time to send the request,
+  so it is not added, and a session over the WebSocket shows its API time
+  as "not reported": Codex logs no duration of a model call there. A
+  session that also sent requests over HTTP shows the time of those, with
+  how many of its requests it covers ("for 2 of 3 requests").
+  Codex also logs an `api_request` for the list of models (endpoint
+  `/models`), from the process and outside every conversation, without
+  `conversation.id`; it is no model request of a session, and the kit
+  counts it only in Codex's day (`model_list_requests` in `/api/summary`);
+- from `codex.turn_cost`: the estimated cost of a turn in US dollars
+  (`usage.estimated_usd`), which Codex sends only when it knows it; a
+  session without one shows "not reported";
+- from `codex.tool_result`: the tools, their time and their failures;
+- from `codex.user_prompt`: the prompts.
+
+Every log record of Codex carries `user.email` and `user.account_id`, and
+`codex.tool_result` carries the arguments of the tool and the start of its
+output. The receiver copies only the attributes that it reads, so these,
+and every other attribute, are dropped before anything is stored.
+
+The plugin's hooks (`codex/hooks/hooks.json`, named in
+`.codex-plugin/plugin.json`) are `PreToolUse` and `UserPromptSubmit`, and
+run `bin/agent-kit-hook codex`, which posts to `/hooks/codex`. The rules
+and the day's thresholds are those of Claude Code: a rule stops a call
+with `permissionDecision` `deny` and its reason, and a stop of a prompt is
+`decision` `block`; when ngx_mruby does not answer and you chose to block,
+the hook exits 2 with the reason on its standard error. Codex runs a hook
+of a plugin only after you review and trust it (`/hooks` in Codex), and
+asks again when the plugin changes ([hooks page](https://learn.chatgpt.com/codex/hooks)).
+Codex names its shell tool `Bash`, with the command in `command`, so
+`no-push-to-main` applies; `no-write-outside-project` reads Claude Code's
+file tools only. The session of Codex's hooks is the conversation of its
+telemetry for a main conversation; a subagent's thread has a conversation
+of its own, and its hooks can carry the session of its root
+(`codex-rs/core/src/hook_runtime.rs`).
 
 ## Codex CLI
 
@@ -793,8 +1008,9 @@ does not document the form of a key, so the proxy does not check it.
 | `AGENT_KIT_HOOK_TOKEN` | the token of the hook endpoint, generated on the first run; the subscription setup copies it into the plugin's data directory |
 | `AGENT_KIT_RULES` | the built-in rules in force, separated by commas (`no-push-to-main` by default; `none` for none) |
 | `AGENT_KIT_MCP_ALLOW` | for `mcp-allow-list`: the MCP servers and tools (`server__tool`) that may run, separated by commas |
-| `AGENT_KIT_DAY_WARN_TOKENS`, `AGENT_KIT_DAY_STOP_TOKENS` | thresholds of the prompts in the day's tokens that Claude Code reported |
-| `AGENT_KIT_DAY_WARN_COST_USD`, `AGENT_KIT_DAY_STOP_COST_USD` | thresholds of the prompts in the day's estimated cost at list price, in US dollars |
+| `AGENT_KIT_DAY_WARN_TOKENS`, `AGENT_KIT_DAY_STOP_TOKENS` | thresholds of the prompts in the day's tokens that the agent reported, each agent's day apart |
+| `AGENT_KIT_DAY_WARN_COST_USD`, `AGENT_KIT_DAY_STOP_COST_USD` | thresholds of the prompts in the day's estimated cost that the agent reported, in US dollars |
+| `AGENT_KIT_PLAN_WARN_PERCENT`, `AGENT_KIT_PLAN_STOP_PERCENT` | thresholds of Claude Code's prompts on the used share of its plan's five-hour or seven-day window, from 1 to 100 (the plan usage option) |
 
 A budget counts input, output and prompt-cache tokens together, as the
 provider reported them, and is checked before each request: the request
@@ -809,8 +1025,8 @@ The API key track shows tokens, not money: there is no price table. It
 does not charge a response without a stream. It does not limit concurrent
 requests, fail over, or relay the WebSocket transport.
 
-The subscription track supports Claude Code, and Antigravity CLI's tool
-calls through its hook; Codex is not supported yet. It reads the rules when
+The subscription track supports Claude Code and Codex, and Antigravity
+CLI's tool calls through its hook. It reads the rules when
 `agent-kit-start` runs, so a changed rule file needs a restart, and no
 skill writes rules yet. A session's project comes from its hooks: a
 session whose hooks did not reach the kit shows its repository name when
@@ -824,13 +1040,13 @@ proxy stops.
 The proxy listens on 127.0.0.1 only. It refuses a request whose `Host` is
 not `127.0.0.1`, `localhost` or `[::1]` (421), and a request whose
 `Origin` is another site (403), sends no CORS headers, requires the
-control token for `/api/reset` and the hook token for `/hooks/claude-code`
-and `/hooks/antigravity`.
+control token for `/api/reset` and the hook token for `/hooks/claude-code`,
+`/hooks/codex`, `/hooks/antigravity` and `/hooks/claude-code/plan-usage`.
 The relay of an MCP server needs no token of the kit: it passes the
 agent's own header, and the `Host` and `Origin` checks keep web pages out.
 `/api/mcp/pins`, `/api/mcp/accept` and `/api/mcp/forget` need the control
 token. The telemetry receiver needs no token: a token there would have to be
-written into `~/.claude/settings.json` in clear text, and the `Host` and
+written into `~/.claude/settings.json` or Codex's `config.toml` in clear text, and the `Host` and
 `Origin` checks keep web pages out; a local program could still add events
 to the counts. It never stores, logs or displays a key or
 a token, and logs no prompt or response.
@@ -846,7 +1062,8 @@ plugin manifests (`claude plugin validate` when the `claude` CLI is
 installed), the proxy against mock providers in Docker
 (`test/mock_upstream.rb`), and the subscription track
 (`test/companion_test.py`) with the telemetry events and hook inputs of
-Claude Code's documentation, the rules of `test/rules/`, and the hook
+Claude Code's documentation and of Codex's source, the plan usage and the
+status line command, the rules of `test/rules/`, and the hook
 command, Antigravity CLI's plugin (`test/antigravity_test.py`: the Gemini
 API against the mock of `test/mock_upstream.rb`, the hook endpoint with
 the hook input of the CLI's documentation, and the hook command;

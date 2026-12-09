@@ -286,6 +286,7 @@ function renderAttention(items) {
     what.append(el("strong", LEVEL_WORDS[x.level], `state ${x.level}`), " ");
     const s = x.session;
     if (s && s.provider) what.append("Session ", el("span", shortId(s.id), "id"), ` (${sourceText(s)}) `, x.what);
+    else if (s && s.agent) what.append("Session ", el("span", shortId(s.id), "id"), ` (${agentName(s)}): `, x.what);
     else if (s) what.append("Session ", el("span", shortId(s.id), "id"), ": ", x.what);
     else what.append(x.what);
     li.append(what, el("p", x.todo, "todo"));
@@ -389,7 +390,10 @@ function renderCards(sessions, limit) {
   }
 }
 
-// --- What Claude Code reports to the kit (the subscription track) ---
+// --- What the agents report to the kit (the subscription track) ---
+
+const AGENTS = { "claude-code": "Claude Code", codex: "Codex" };
+function agentName(x) { return AGENTS[x.agent] || AGENTS["claude-code"]; }
 
 const usd = new Intl.NumberFormat("en-US", { style: "currency", currency: "USD", minimumFractionDigits: 3,
   maximumFractionDigits: 3 });
@@ -407,9 +411,46 @@ function ms(x) {
 // reported, or the repository name of its telemetry.
 function project(s) { return s.project || (s.repo ? `repository ${s.repo}` : "not reported"); }
 
+// The estimated cost of a session: the figure, and what it covers. Codex
+// sends the cost of a turn only when it knows it: a Codex session says how
+// many priced turns its figure covers, or that it has none.
+function costParts(s) {
+  if (s.agent !== "codex") return [cost(s.cost_micros), null];
+  return s.cost_turns ? [cost(s.cost_micros), `for ${count(s.cost_turns, "priced turn", "priced turns")}`] : ["not reported", null];
+}
+
+// The estimated cost of a project: the sum of its sessions, and what the
+// sum covers or leaves out. A project of Codex sessions without a priced
+// turn has no cost to show, not $0.
+function projectCostParts(g) {
+  if (!g.priced) return ["not reported", null];
+  const notes = [];
+  if (g.codexTurns) notes.push(`with ${count(g.codexTurns, "priced turn", "priced turns")} of Codex`);
+  if (g.codexUnpriced) notes.push(`without ${count(g.codexUnpriced, "Codex session", "Codex sessions")} not reported`);
+  return [cost(g.cost), notes.length ? notes.join("; ") : null];
+}
+
+// A cost with what it covers under it, in words that wrap: a cell of a
+// table (right-aligned, as numbers are) or the value of a narrow list.
+function costCell(tag, [value, note]) {
+  const e = el(tag, value, tag === "td" ? "num" : undefined);
+  if (note) e.append(el("div", note, "muted cost-note"));
+  return e;
+}
+
 function modelsText(s) {
   const names = Object.keys(s.models || {}).sort((a, b) => s.models[b] - s.models[a]);
   return names.length ? names.map((m) => `${m}\u00a0×${s.models[m]}`).join(", ") : "not reported";
+}
+
+// The API time of a session, and the requests that it covers. Codex logs
+// no duration of a model call over the Responses WebSocket, so a session
+// that used only the WebSocket has none, and one that also sent requests
+// over HTTP has the time of those only (api_timed counts the requests
+// whose time is in api_ms).
+function apiTimeParts(s) {
+  if (!s.api_timed) return ["not reported", null];
+  return [n(s.api_ms), s.api_timed < s.requests ? `for ${n(s.api_timed)} of ${count(s.requests, "request", "requests")}` : null];
 }
 
 // The first token times of a session, in milliseconds as the column says.
@@ -453,15 +494,16 @@ function toolsCell(s) {
 function telAttention(t, b) {
   const items = [];
   const fixes = {
-    refused_protobuf: ["arrived as protobuf and was not read", "Set OTEL_EXPORTER_OTLP_LOGS_PROTOCOL=http/json in " +
-      "~/.claude/settings.json (the setup-subscription skill writes it), then start a new session."],
+    refused_protobuf: ["arrived as protobuf and was not read", "For Claude Code, set " +
+      "OTEL_EXPORTER_OTLP_LOGS_PROTOCOL=http/json in ~/.claude/settings.json; for Codex, protocol = \"json\" in the " +
+      "exporter of [otel] in config.toml (the setup-subscription skills write them). Then start a new session."],
     refused_compressed: ["arrived compressed and was not read", "Export without compression, then start a new session."],
     refused_invalid: ["was not an OTLP/HTTP JSON export of logs and was not read", "Check the OTEL_* variables of " +
-      "Claude Code."],
+      "Claude Code, or [otel] of Codex's config.toml."],
   };
   for (const [k, [text, todo]] of Object.entries(fixes)) {
     const r = (t.refused || {})[k];
-    if (r) items.push(item("error", `Claude Code's telemetry ${text} (${count(r.count, "time", "times")}, the last at ${when(r.at)}).`, todo, r.at));
+    if (r) items.push(item("error", `An agent's telemetry ${text} (${count(r.count, "time", "times")}, the last at ${when(r.at)}).`, todo, r.at));
   }
   for (const e of t.rule_load_errors || []) {
     items.push(item("error", `A rule file or setting was not loaded: ${e}.`, "Fix it, then run agent-kit-start."));
@@ -470,52 +512,139 @@ function telAttention(t, b) {
     items.push(item("error", "The hook endpoint is off: kit.env has no AGENT_KIT_HOOK_TOKEN, so no rule or threshold applies.",
       "Run agent-kit-start, which adds it, then the setup-subscription skill."));
   }
-  if (t.day.prompts_stopped) {
-    items.push(item("error", `The day's stop threshold stopped ${count(t.day.prompts_stopped, "prompt", "prompts")} of ` +
-      "Claude Code today.", `It starts again at ${when(b.day_resets_at)}; to go on now, ` +
+  for (const [day, who] of [[t.day, "Claude Code"], [t.codex_day, "Codex"]]) {
+    if (!day || !day.prompts_stopped) continue;
+    items.push(item("error", `The day's stop threshold stopped ${count(day.prompts_stopped, "prompt", "prompts")} of ` +
+      `${who} today.`, `It starts again at ${when(b.day_resets_at)}; to go on now, ` +
       "raise or clear AGENT_KIT_DAY_STOP_TOKENS or AGENT_KIT_DAY_STOP_COST_USD in kit.env and run agent-kit-start."));
   }
+  const planStop = (t.thresholds || {}).plan_stop_percent;
+  for (const w of t.plan_usage || []) {
+    if (!planStop || w.used_percentage < planStop) continue;
+    items.push(item("error", `The ${windowName(w)} of Claude Code's plan is ${pct(w.used_percentage)} used, at or above ` +
+      `the stop threshold of ${planStop}%, so the kit stops each prompt of Claude Code until the window resets at ` +
+      `${when(w.resets_at)}.`, "To go on now, raise or clear AGENT_KIT_PLAN_STOP_PERCENT in kit.env and run agent-kit-start."));
+  }
   for (const g of recentGroups(t.stopped_calls || [], (c) => `${c.session}\n${c.rule}\n${c.tool}`)) {
+    const who = agentName(g.c);
     items.push(item("warning", `the rule ${g.c.rule} stopped ${callsText(g)}.`,
-      "Claude was told the reason; if the call was right, change the rule or make the change yourself.", g.c.at,
-      { id: g.c.session }));
+      `${who} was told the reason; if the call was right, change the rule or make the change yourself.`, g.c.at,
+      { id: g.c.session, agent: g.c.agent || "claude-code" }));
   }
   return items;
 }
 
-// The thresholds of the day for the prompts, of one kind.
-function thresholdText(warn, stop, show) {
+// A value of an agent's day against a warning and a stop threshold: how far
+// it is from each, which the page computes from the summary.
+function againstText(value, warn, stop, show) {
   const list = [];
-  if (warn) list.push(`warning at ${show(warn)}`);
-  if (stop) list.push(`stop at ${show(stop)}`);
-  return list.length ? `Thresholds for the prompts: ${list.join(", ")}` : "No threshold of the day is set.";
+  if (stop) list.push(value >= stop ? `at or past the stop at ${show(stop)}` : `${show(stop - value)} left before the stop at ${show(stop)}`);
+  if (warn) list.push(value >= warn ? `at or past the warning at ${show(warn)}` : `${show(warn - value)} below the warning at ${show(warn)}`);
+  return list.length ? list.join("; ") : "No threshold of the day is set.";
+}
+
+// The agents that reported something today: Claude Code, also when nothing
+// is reported (the track is set up), and Codex when it reported.
+function telDays(t) {
+  const used = (d) => d && (d.prompts || d.requests || d.responses || d.tools || d.denied);
+  const list = [];
+  if (used(t.day) || !used(t.codex_day)) list.push(["Claude Code", t.day, false]);
+  if (used(t.codex_day)) list.push(["Codex", t.codex_day, true]);
+  return list;
 }
 
 function renderTelDay(t, b) {
-  const d = t.day;
   const th = t.thresholds;
+  const days = telDays(t);
+  const both = days.length > 1;
   document.getElementById("tel-today-h").textContent = `Today, ${dayRange(b)}`;
-  document.getElementById("tel-day").replaceChildren(
-    figure(n(d.total_tokens), "tokens", thresholdText(th.warn_tokens, th.stop_tokens, (x) => `${n(x)} tokens`),
-      d.total_tokens, th.stop_tokens),
-    figure(cost(d.cost_micros), "estimated at list price",
-      thresholdText(th.warn_cost_micros, th.stop_cost_micros, (x) => `${cost(x)} estimated`), d.cost_micros, th.stop_cost_micros),
-  );
-  const prompts = [count(d.requests, "model request", "model requests")];
-  if (d.api_errors) prompts.push(count(d.api_errors, "API error", "API errors"));
-  if (d.prompts_stopped) prompts.push(`${count(d.prompts_stopped, "prompt", "prompts")} stopped`);
-  if (d.warned) prompts.push(`${count(d.warned, "warning", "warnings")} given`);
-  document.getElementById("tel-day-more").textContent = `${count(d.prompts, "prompt", "prompts")}: ${prompts.join(", ")}. ` +
-    `${count(d.tools, "tool run", "tool runs")}; ` +
-    (d.denied ? `${count(d.denied, "tool call", "tool calls")} stopped by the rules.` : "no tool call stopped by the rules.");
+  const shown = [];
+  for (const [who, d, codex] of days) {
+    const of = both || codex ? ` of ${who}` : "";
+    shown.push(figure(n(d.total_tokens), `tokens${of}`, againstText(d.total_tokens, th.warn_tokens, th.stop_tokens, n),
+      d.total_tokens, th.stop_tokens));
+    // The cost that the thresholds compare: Claude Code's at list price,
+    // Codex's for the turns that it priced.
+    if (codex && !d.cost_turns) {
+      shown.push(figure("not reported", `estimated cost${of}`, th.warn_cost_micros || th.stop_cost_micros
+        ? "Codex reported no cost of a turn today, so the cost thresholds do not apply yet." : "No threshold of the day is set."));
+    } else {
+      const v = d.threshold_cost_micros !== undefined ? d.threshold_cost_micros : d.cost_micros;
+      shown.push(figure(cost(v), codex ? `estimated${of}, for ${count(d.cost_turns, "priced turn", "priced turns")}`
+        : `estimated at list price${of}`, againstText(v, th.warn_cost_micros, th.stop_cost_micros, cost), v, th.stop_cost_micros));
+    }
+  }
+  document.getElementById("tel-day").replaceChildren(...shown);
+  const lines = [];
+  for (const [who, d] of days) {
+    const prompts = [count(d.requests, "model request", "model requests")];
+    if (d.api_errors) prompts.push(count(d.api_errors, "API error", "API errors"));
+    if (d.prompts_stopped) prompts.push(`${count(d.prompts_stopped, "prompt", "prompts")} stopped at the day's threshold`);
+    if (d.plan_stopped) prompts.push(`${count(d.plan_stopped, "prompt", "prompts")} stopped at the plan usage`);
+    if (d.warned || d.plan_warned) prompts.push(`${count((d.warned || 0) + (d.plan_warned || 0), "warning", "warnings")} given`);
+    lines.push(el("p", `${both ? `${who}: ` : ""}${count(d.prompts, "prompt", "prompts")}: ${prompts.join(", ")}. ` +
+      `${count(d.tools, "tool run", "tool runs")}; ` +
+      (d.denied ? `${count(d.denied, "tool call", "tool calls")} stopped by the rules.` : "no tool call stopped by the rules.")));
+  }
+  if (both) lines.push(el("p", "Each agent's day is compared with the thresholds apart, before each of its prompts."));
+  document.getElementById("tel-day-more").replaceChildren(...lines);
+}
+
+// The plan usage of Claude Code, from its status line: each window with
+// where it stands against the thresholds. The kit acts only when a prompt
+// is submitted (a warning once per session and window, or a stop), so a
+// row says where the share stands, not that a warning was given.
+const WINDOWS = { five_hour: "five-hour window", seven_day: "seven-day window" };
+function windowName(w) { return WINDOWS[w.window] || `${w.window} window`; }
+function pct(x) { return `${Number(x.toFixed(2))}%`; }
+
+function planAgainst(w, th) {
+  const list = [];
+  if (th.plan_stop_percent) {
+    list.push(w.used_percentage >= th.plan_stop_percent ? `at or above the stop at ${th.plan_stop_percent}%`
+      : `${pct(th.plan_stop_percent - w.used_percentage)} below the stop at ${th.plan_stop_percent}%`);
+  }
+  if (th.plan_warn_percent) {
+    list.push(w.used_percentage >= th.plan_warn_percent ? `at or above the warning at ${th.plan_warn_percent}%`
+      : `${pct(th.plan_warn_percent - w.used_percentage)} below the warning at ${th.plan_warn_percent}%`);
+  }
+  return list.length ? list.join("; ") : "no threshold set";
+}
+
+function renderTelPlan(t) {
+  const list = (t.plan_usage || []).slice().sort((a, b) => (a.window > b.window ? 1 : -1));
+  const rows = document.getElementById("tel-plan-rows");
+  const cards = document.getElementById("tel-plan-cards");
+  rows.replaceChildren();
+  cards.replaceChildren();
+  const th = t.thresholds;
+  for (const w of list) {
+    const tr = el("tr");
+    tr.append(rowHead(windowName(w)), el("td", pct(w.used_percentage), "num"), el("td", planAgainst(w, th)),
+      el("td", when(w.resets_at), "nowrap"));
+    rows.appendChild(tr);
+    const li = el("li");
+    li.append(el("p", windowName(w)), figures([["Used", pct(w.used_percentage)], ["Against", planAgainst(w, th)],
+      ["Resets at", when(w.resets_at)]]));
+    cards.appendChild(li);
+  }
+  const last = Math.max(0, ...list.map((w) => w.reported_at || 0));
+  document.getElementById("tel-plan-note").textContent = list.length
+    ? `The share of each window that Claude Code passed to its status line, last at ${when(last)}. The kit compares a ` +
+      "window until it resets; kit.env sets the thresholds (AGENT_KIT_PLAN_WARN_PERCENT, AGENT_KIT_PLAN_STOP_PERCENT)."
+    : "";
+  document.getElementById("tel-plan").hidden = list.length === 0;
 }
 
 function renderTelProjects(sessions) {
   const groups = new Map();
   for (const s of sessions) {
     const k = project(s);
-    const g = groups.get(k) || { name: k, sessions: 0, requests: 0, tokens: 0, cost: 0, denied: 0 };
+    const g = groups.get(k) || { name: k, sessions: 0, requests: 0, tokens: 0, cost: 0, denied: 0, priced: 0,
+      codexTurns: 0, codexUnpriced: 0 };
     g.sessions += 1; g.requests += s.requests; g.tokens += s.total_tokens; g.cost += s.cost_micros; g.denied += s.denied;
+    if (s.agent !== "codex") g.priced += 1;
+    else if (s.cost_turns) { g.priced += 1; g.codexTurns += s.cost_turns; } else g.codexUnpriced += 1;
     groups.set(k, g);
   }
   const list = [...groups.values()].sort((a, b) => b.cost - a.cost || b.tokens - a.tokens);
@@ -526,11 +655,11 @@ function renderTelProjects(sessions) {
   for (const g of list) {
     const tr = el("tr");
     tr.append(rowHead(el("span", g.name, "id")), el("td", n(g.sessions), "num"), el("td", n(g.requests), "num"),
-      el("td", n(g.tokens), "num"), el("td", cost(g.cost), "num"), el("td", n(g.denied), "num"));
+      el("td", n(g.tokens), "num"), costCell("td", projectCostParts(g)), el("td", n(g.denied), "num"));
     rows.appendChild(tr);
     const li = el("li");
     li.append(el("p", g.name, "id"), figures([["Sessions", n(g.sessions)], ["Requests", n(g.requests)],
-      ["Tokens", n(g.tokens)], ["Est. cost", cost(g.cost)], ["Stopped calls", n(g.denied)]]));
+      ["Tokens", n(g.tokens)], ["Est. cost", costCell("dd", projectCostParts(g))], ["Stopped calls", n(g.denied)]]));
     cards.appendChild(li);
   }
 }
@@ -542,17 +671,17 @@ function renderTelSessions(sessions) {
   cards.replaceChildren();
   for (const s of sessions) {
     const tr = el("tr");
-    tr.append(rowHead(idDisclosure(s.id, "tel-rows"), el("div", project(s), "muted id")), el("td", modelsText(s)),
-      el("td", n(s.requests), "num"), el("td", n(s.total_tokens), "num"), el("td", cost(s.cost_micros), "num"),
-      el("td", n(s.api_ms), "num"), el("td", ttftText(s), "num"), toolsCell(s), el("td", when(s.last)));
+    tr.append(rowHead(idDisclosure(s.id, "tel-rows"), el("div", agentName(s), "muted"), el("div", project(s), "muted id")),
+      el("td", modelsText(s)), el("td", n(s.requests), "num"), el("td", n(s.total_tokens), "num"), costCell("td", costParts(s)),
+      costCell("td", apiTimeParts(s)), el("td", ttftText(s), "num"), toolsCell(s), el("td", when(s.last)));
     rows.appendChild(tr);
 
     const li = el("li");
-    li.append(idDisclosure(s.id, "tel-cards"), el("p", project(s), "muted id"));
+    li.append(idDisclosure(s.id, "tel-cards"), el("p", agentName(s), "muted"), el("p", project(s), "muted id"));
     const tools = el("dd");
     if ((s.tools_by_name || []).length) tools.appendChild(toolLines(s)); else tools.textContent = "none";
-    li.appendChild(figures([["Requests", n(s.requests)], ["Tokens", n(s.total_tokens)], ["Est. cost", cost(s.cost_micros)],
-      ["API time (ms)", n(s.api_ms)], ["First token avg (ms)", s.ttft_n ? n(Math.round(s.ttft_ms_sum / s.ttft_n)) : "not reported"],
+    li.appendChild(figures([["Requests", n(s.requests)], ["Tokens", n(s.total_tokens)], ["Est. cost", costCell("dd", costParts(s))],
+      ["API time (ms)", costCell("dd", apiTimeParts(s))], ["First token avg (ms)", s.ttft_n ? n(Math.round(s.ttft_ms_sum / s.ttft_n)) : "not reported"],
       ["First token max (ms)", s.ttft_n ? n(s.ttft_max) : "not reported"], ["Models", modelsText(s)], ["Tools", tools],
       ["Last event", when(s.last)]]));
     cards.appendChild(li);
@@ -580,14 +709,16 @@ function renderTelStopped(all) {
   cards.replaceChildren();
   for (const c of calls) {
     const tr = el("tr");
-    tr.append(rowHead(when(c.at)), el("td", shortId(c.session), "id nowrap"),
+    const sess = el("td");
+    sess.append(el("span", shortId(c.session), "id nowrap"), el("div", agentName(c), "muted"));
+    tr.append(rowHead(when(c.at)), sess,
       el("td", c.tool, "id nowrap"), el("td", c.rule, "id nowrap"), el("td", c.reason));
     tr.firstChild.className = "nowrap";
     rows.appendChild(tr);
     const li = el("li");
     const head = el("p");
     head.append(`${when(c.at)} · `, el("span", c.rule, "id"), " stopped ", el("span", c.tool, "id"),
-      " in session ", el("span", shortId(c.session), "id"));
+      ` in ${agentName(c)} session `, el("span", shortId(c.session), "id"));
     li.append(head, el("p", c.reason, "muted"));
     cards.appendChild(li);
   }
@@ -604,8 +735,9 @@ function renderTelRules(t) {
     li.append(el("span", r.name, "id"), `: ${r.summary} (${from}; ${r.in_force ? "in force" : "off"})`);
     list.appendChild(li);
   }
-  const p = el("li", "Rules only stop calls; Claude Code's own permission settings and prompts stay in force. " +
-    "kit.env names the built-in rules in force (AGENT_KIT_RULES).", "muted");
+  const p = el("li", "The summary of a built-in rule names the agents whose calls it checks. Rules only stop calls; " +
+    "the agent's own permission settings and prompts stay in force. kit.env names the built-in rules in force " +
+    "(AGENT_KIT_RULES).", "muted");
   list.appendChild(p);
 }
 
@@ -613,10 +745,11 @@ function renderTelRules(t) {
 function renderTelemetry(t, b) {
   const sessions = t.sessions.slice().sort((a, b) => b.cost_micros - a.cost_micros || b.total_tokens - a.total_tokens
     || b.last - a.last);
-  const any = sessions.length > 0 || t.stopped_calls.length > 0;
+  const any = sessions.length > 0 || t.stopped_calls.length > 0 || (t.plan_usage || []).length > 0;
   document.getElementById("tel").hidden = !any;
   if (!any) return false;
   renderTelDay(t, b);
+  renderTelPlan(t);
   renderTelProjects(sessions);
   renderTelSessions(sessions);
   renderTelStopped(t.stopped_calls);
@@ -945,11 +1078,13 @@ function render(summary) {
   notes.push("Tokens are input, output, cache read and cache write tokens together, as the providers reported them " +
     "in their streams. Times are in your time zone. The proxy keeps no prompt, response or credential.");
   if (telUsed) {
-    notes.push("Under \"Reported by Claude Code\", the figures come from Claude Code's own telemetry. The estimated " +
-      "cost is the figure that Claude Code computes at the provider's list price (cost_usd): it is not a bill, and a " +
-      "subscription is not charged per token. The first token time is Claude Code's ttft_ms. The kit keeps counts, " +
-      "the project directory that the hooks report, and for a stopped call its rule and reason; it keeps no email, " +
-      "account id, prompt or tool input.");
+    notes.push("Under \"Reported by the agents\", the figures come from each agent's own telemetry. The estimated " +
+      "cost is not a bill, and a subscription is not charged per token: for Claude Code, it is the figure that Claude " +
+      "Code computes at the provider's list price (cost_usd); for Codex, the cost of a turn that Codex reports when " +
+      "it knows it (usage.estimated_usd of codex.turn_cost), \"not reported\" otherwise. Codex's reasoning tokens " +
+      "are inside its output tokens. The first token time is each agent's ttft_ms. The kit keeps counts, the project " +
+      "directory that the hooks report, and for a stopped call its rule and reason; it keeps no email, account id, " +
+      "prompt, tool input, tool argument or tool output.");
   }
   if (agUsed) {
     notes.push("Under \"Reported by Antigravity CLI\", the counts come from the CLI's PreToolUse hook: each call " +

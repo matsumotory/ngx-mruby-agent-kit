@@ -7,9 +7,13 @@ same page:
 - the model requests that went through the local proxy (the API key
   track), from Claude Code, Codex and Antigravity CLI: tokens per session,
   budgets, refused credentials;
-- what Claude Code itself reports to the kit (the subscription track): its
-  telemetry events (`api_request`, `tool_result`, `tool_decision`) and the
-  tool calls that the kit's rules stopped through its hooks;
+- what Claude Code and Codex themselves report to the kit (the
+  subscription track): their telemetry events (Claude Code's
+  `api_request`, `tool_result`, `tool_decision`; Codex's
+  `websocket_request`, `api_request`, `sse_event`, `turn_cost`,
+  `tool_result`), the plan usage that Claude Code passes to its status
+  line when the user chose that option, and the tool calls that the kit's
+  rules stopped through their hooks;
 - what Antigravity CLI's `PreToolUse` hook reports to the kit: the tool
   calls per session and tool, and the calls that the rules stopped. The
   CLI documents no telemetry export, so this source has no tokens or cost;
@@ -28,13 +32,14 @@ The reader is the developer who runs the agent. They open the page:
 
 1. to learn whether something stops or fails the agent now, and what to do
    about it (a budget used up, a provider's error, a refused credential, a
-   prompt stopped at the day's threshold, a tool call of Claude Code or
-   Antigravity CLI stopped by a rule, an MCP tool whose description changed,
-   an MCP server that asks for OAuth, an MCP server whose list of tools the
-   kit could not read, a full store of pinned descriptions, an MCP tool call
-   that the kit stopped);
+   prompt stopped at the day's threshold or at the plan usage, a tool call
+   of Claude Code, Codex or Antigravity CLI stopped by a rule, an MCP tool
+   whose description changed, an MCP server that asks for OAuth, an MCP
+   server whose list of tools the kit could not read, a full store of
+   pinned descriptions, an MCP tool call that the kit stopped);
 2. to see what today's work used: requests, tokens, and for the
-   subscription track the estimated cost at list price;
+   subscription track the estimated cost and, for Claude Code, the used
+   share of the plan's windows;
 3. to compare sessions and projects: which used the most, with which
    models, which tools ran and how long they took, how long the first
    token took.
@@ -107,8 +112,11 @@ text was not at hand. Nothing here rests on them.
    it (a tool call that a rule or the allow-list stopped). Errors come
    first; within a state, first the items without a time, which hold now
    (a file that was not loaded, a refused credential), then the others
-   newest first. A stopped tool call is listed only when it is recent (the
+   newest first. A window of Claude Code's plan at or above the stop
+   threshold is an error, with its reset time. A stopped tool call is
+   listed only when it is recent (the
    last hour), and the recent stops of one rule and tool in one session
+   (with the session's agent)
    (for MCP: of one server, tool and reason) are one item with their count
    and the time of the newest, so that the count of items is a count of
    things to act on and repeated stops do not fill the first screen. When
@@ -137,10 +145,16 @@ text was not at hand. Nothing here rests on them.
    table). The tools of a session open from the session's row
    (`<details>`), so that the sessions table stays narrow.
 5. **The estimated cost is named as such where it appears.** The column
-   header says "Est. cost (list price)", and the note under the tables says
-   that it is the provider's list price that Claude Code computed, not a
-   bill and not what a subscription is charged (Claude Code's `/usage`
-   page).
+   header says "Est. cost (not a bill)", and the note under the tables says
+   where each agent's figure comes from: the provider's list price that
+   Claude Code computed (Claude Code's `/usage` page), or the cost of a
+   turn that Codex reports when it knows it (`codex.turn_cost`). Neither
+   is a bill or what a subscription is charged. A Codex session without a
+   priced turn says "not reported", not $0, and one with priced turns says
+   under its figure how many turns the figure covers. A project's figure is
+   the sum of its sessions, with what the sum covers or leaves out under it
+   (the priced turns of Codex, the Codex sessions without one); a project
+   of Codex sessions without a priced turn says "not reported".
 6. **Non-data parts just visible enough.** Rules between rows in the line
    color, headers in the muted color, no backgrounds (Few, rule 7).
 7. **Narrow screens reflow to one column without horizontal scrolling.**
@@ -176,20 +190,30 @@ text was not at hand. Nothing here rests on them.
     reload or the proxy's answer changes, so that a screen reader does not
     speak every 5 seconds. When the proxy does not answer, the figures keep
     their color and the line says from when they are.
-11. **At most four figures on the page to see at a glance, each with what it
-    is compared to.** About four items are held at once (Luck and Vogel),
-    and the reader looks at the figures of both tracks on one page, so each
-    track shows two: the API key track its tokens against the day budget and
-    its requests against how many were forwarded; the telemetry its tokens
-    and its estimated cost against the day's thresholds for the prompts. The
-    other counts of the day (the requests that were not forwarded by reason,
-    the provider errors of the forwarded requests, the prompts with their
-    model requests, API errors and warnings, the tool runs and the calls
-    that the rules stopped) follow in one line of text under the figures.
-    Antigravity CLI's hook gives counts of tool calls only, with no limit or
+11. **At most four figures on the page to see at a glance, each with what
+    it is compared to.** About four items are held at once (Luck and
+    Vogel), and the reader looks at the figures of both tracks on one page,
+    so each track shows two: the API key track its tokens against the day
+    budget and its requests against how many were forwarded; the telemetry
+    its tokens and its estimated cost against the day's thresholds for the
+    prompts, for each agent that reported today, since each agent's day
+    meets the thresholds apart. With both agents, the telemetry shows four
+    figures, each named with its agent; a page with the API key track and
+    both agents in use shows six. Each comparison says how far the value
+    is from each threshold, or that it is at or past it, which the page
+    computes from the summary. A Codex day without a priced turn shows its
+    cost as "not reported", and says that the cost thresholds do not apply
+    yet. The plan usage of Claude Code is a table of its two windows: the
+    used share, where it stands against the thresholds of the prompts, and
+    the reset time. The row does not say that a warning was given, because
+    the kit warns only when a prompt is submitted. The other counts of the day (the requests that were not
+    forwarded by reason, the provider errors of the forwarded requests, the
+    prompts with their model requests, API errors and warnings, the tool
+    runs and the calls that the rules stopped) follow in one line of text
+    under the figures. Antigravity CLI's hook gives counts of tool calls only, with no limit or
     threshold to compare them with, so its day is one line of text and adds
-    no figure. A figure that has a limit has a bar from 0 to the limit
-    directly under its comparison, in the same block, so that a long
+    no figure. A figure that has a limit has a bar from 0 to the
+    limit directly under its comparison, in the same block, so that a long
     comparison next to it does not move the bar away from its figure; the
     bar repeats a value that the text gives, so it is hidden from screen
     readers (Cleveland and McGill; WCAG 1.4.11 for its edge). Each "Today"
@@ -286,18 +310,23 @@ In order, each section shown only when it has something to show:
    many were forwarded; under them, the requests that were not forwarded
    by reason and the provider errors), then the sessions; on a narrow
    screen, one line per session, then the figures of each.
-4. **Reported by Claude Code (telemetry and hooks)**:
-   - today, with the span of the day: tokens and estimated cost against
-     the day's thresholds for the prompts; under them, the prompts with
-     their model requests and API errors, and the tool runs with the calls
-     that the rules stopped;
+4. **Reported by the agents (telemetry and hooks)**:
+   - today, with the span of the day: for each agent that reported today
+     (Claude Code, Codex), tokens and estimated cost against the day's
+     thresholds for the prompts; under them, one line per agent with the
+     prompts and their model requests and API errors, and the tool runs
+     with the calls that the rules stopped;
+   - plan usage of Claude Code, when the status line option sends it: each
+     window with its used share, where it stands against the thresholds,
+     and its reset time;
    - projects: sessions, requests, tokens and estimated cost per project;
-   - sessions: project, models, requests, tokens, estimated cost, API
+   - sessions of both agents: agent, project, models, requests, tokens,
+     estimated cost, API
      time and first-token time (average and longest) in milliseconds, tools run, tool calls
      stopped, last event; each row opens to its tools (count, total time,
      failures, refusals);
-   - tool calls stopped by the rules, the ten newest: when, session, tool,
-     rule, reason;
+   - tool calls stopped by the rules, the ten newest: when, session and
+     its agent, tool, rule, reason;
    - the rules in force, with where each comes from.
 5. **Reported by Antigravity CLI (hooks)**:
    - today, with the span of the day: one line, the tool calls and the

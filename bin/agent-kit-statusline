@@ -1,0 +1,70 @@
+#!/bin/sh
+# The status line command of the plan usage option of the subscription
+# setup for Claude Code. The setup copies this file into the plugin's data
+# directory, as statusline beside hook.curl, so that a new version of the
+# plugin does not move it, and points statusLine of the user's settings at
+# it, with the status line command that was there before as its one
+# argument (none when there was none).
+#
+# Claude Code runs it with the JSON of the session on its standard input
+# (https://code.claude.com/docs/en/statusline). It:
+# - starts, in the background, a short program that reads only
+#   session_id and rate_limits.five_hour and rate_limits.seven_day
+#   (used_percentage and resets_at) from that JSON and posts them to
+#   /hooks/claude-code/plan-usage of the local ngx_mruby with the hook token
+#   of hook.curl, with a timeout of 2 seconds; it posts nothing when the
+#   JSON has no rate_limits (no subscription, or before the session's first
+#   response), and nothing else of the JSON leaves the machine's memory;
+# - runs the command that was there before with /bin/sh, on the same
+#   input, and ends with its output and its exit status, so that the status
+#   line shows what it showed before. Without such a command, it prints
+#   nothing.
+# The background program writes nothing to the output of the status line
+# and does not hold it open, so the status line does not wait for it.
+dir=$(dirname "$0")
+input=$(cat)
+if [ -f "$dir/hook.curl" ] && command -v python3 >/dev/null 2>&1; then
+  printf '%s' "$input" | python3 -I -c '
+import json, sys, urllib.request
+try:
+    data = json.loads(sys.stdin.read())
+except ValueError:
+    sys.exit(0)
+limits = data.get("rate_limits") if isinstance(data, dict) else None
+out = {}
+for w in ("five_hour", "seven_day"):
+    x = limits.get(w) if isinstance(limits, dict) else None
+    if not isinstance(x, dict):
+        continue
+    used, resets = x.get("used_percentage"), x.get("resets_at")
+    if isinstance(used, (int, float)) and not isinstance(used, bool) and isinstance(resets, (int, float)) \
+            and not isinstance(resets, bool):
+        out[w] = {"used_percentage": used, "resets_at": int(resets)}
+if not out:
+    sys.exit(0)
+url = token = None
+for line in open(sys.argv[1]):
+    k, _, v = line.partition("=")
+    v = v.strip().strip("\"")
+    if k.strip() == "url":
+        url = v
+    elif k.strip() == "header" and v.startswith("Authorization: Bearer "):
+        token = v[len("Authorization: Bearer "):]
+if not url or not token:
+    sys.exit(0)
+sid = data.get("session_id")
+body = {"rate_limits": out}
+if isinstance(sid, str):
+    body["session_id"] = sid
+req = urllib.request.Request(url + "/plan-usage", data=json.dumps(body).encode(), method="POST",
+                             headers={"Content-Type": "application/json", "Authorization": "Bearer " + token})
+try:
+    # No proxy: the URL is the local ngx_mruby, and a proxy of the
+    # environment (http_proxy) must not see the token.
+    urllib.request.build_opener(urllib.request.ProxyHandler({})).open(req, timeout=2).read()
+except Exception:
+    pass
+' "$dir/hook.curl" >/dev/null 2>&1 &
+fi
+[ -n "${1:-}" ] || exit 0
+printf '%s\n' "$input" | /bin/sh -c "$1"

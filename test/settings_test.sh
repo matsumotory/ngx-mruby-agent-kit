@@ -34,13 +34,17 @@ done
 # The files that plan names as its targets.
 inside "$("$CONNECT" claude-code-subscription plan --data-dir "$T/plugin-data" | sed -n '1{s/ does not exist.*//;s/: apply.*//;p;}')" "the user's settings of Claude Code"
 inside "$("$CONNECT" codex plan | sed -n '1{s/ does not exist.*//;s/: apply.*//;p;}')" "Codex's config.toml"
+inside "$("$CONNECT" codex-subscription plan | sed -n '1{s/ does not exist.*//;s/: apply.*//;p;}')" "Codex's config.toml (subscription)"
 inside "$("$CONNECT" antigravity plan | sed -n '1{s/ does not exist.*//;s/: apply.*//;p;}')" "the settings of Antigravity CLI"
 inside "$("$CONNECT" antigravity-hooks plan | sed -n '1{s/^Apply writes //;s/ (mode 600).*//;p;}')" "the hook file of Antigravity CLI"
 # The hook token of kit.env, made for this run. test/run.sh searches the
 # output of the run for it (AGENT_KIT_TEST_VALUES).
 HT=$(od -An -N8 -tx1 /dev/urandom | tr -d ' \n')
-printf '%s\n' "$HT" >> "${AGENT_KIT_TEST_VALUES:?test/run.sh names the file of the values of the run}"
-MADE=$HT
+# A value that stands for a key or token of the user's own settings, which
+# no plan may show. Made for this run, like HT.
+SV=$(od -An -N8 -tx1 /dev/urandom | tr -d ' \n')
+printf '%s\n' "$HT" "$SV" >> "${AGENT_KIT_TEST_VALUES:?test/run.sh names the file of the values of the run}"
+MADE="$HT $SV"
 fails=0
 # The values made for this run (hex, separated by spaces). ok and not_ok
 # print each of them as <made value>, also in the details of a failure.
@@ -243,6 +247,227 @@ CLAUDE_CONFIG_DIR="$T/config" "$CONNECT" claude-code-subscription apply --yes --
 [ -f "$T/config/settings.json" ] && [ ! -e "$HOME/.claude" ] && ok "subscription apply follows CLAUDE_CONFIG_DIR" || not_ok "subscription apply follows CLAUDE_CONFIG_DIR"
 CLAUDE_CONFIG_DIR="$T/config" "$CONNECT" claude-code-subscription undo --data-dir "$D" >/dev/null
 [ ! -e "$T/config" ] && ok "subscription undo follows CLAUDE_CONFIG_DIR" || not_ok "subscription undo follows CLAUDE_CONFIG_DIR"
+
+# --- Claude Code, the plan usage option: statusLine wraps the command that was there
+mkdir -p "$HOME/.claude"
+printf 'AGENT_KIT_PORT=18499\nAGENT_KIT_HOOK_TOKEN=%s\n' "$HT" > "$AGENT_KIT_STATE_DIR/kit.env"
+printf '{\n  "statusLine": {"type": "command", "command": "echo \\"my line\\"; cat >/dev/null", "padding": 1, "refreshInterval": 5},\n  "env": {"KEEP": "1"}\n}\n' > "$U"
+cp -p "$U" "$T/before-sl.json"
+out=$("$CONNECT" claude-code-subscription plan --plan-usage --data-dir "$D")
+case $out in *'"OTEL_LOGS_EXPORTER": "otlp"'*'statusline'*'the other keys of statusLine stay: padding, refreshInterval'*'plan-usage'*'the session id and the used percentage'*) ok "plan usage plan shows the telemetry, the status line, the keys it keeps and every field it sends";; *) not_ok "plan usage plan shows the telemetry, the status line, the keys it keeps and every field it sends ($out)";; esac
+case $out in *'my line'*) not_ok "plan usage plan does not show the status line command that it wraps";; *) ok "plan usage plan does not show the status line command that it wraps";; esac
+same "$U" "$T/before-sl.json" "plan usage plan changes nothing"
+[ ! -e "$D/statusline" ] && ok "plan usage plan writes no status line command" || not_ok "plan usage plan writes no status line command"
+if "$CONNECT" claude-code-subscription apply --plan-usage --data-dir "$D" >/dev/null 2>&1; then not_ok "plan usage apply without --yes fails"; else ok "plan usage apply without --yes fails"; fi
+[ ! -e "$D/statusline" ] && [ ! -e "$D/hook.curl" ] && ok "plan usage apply without --yes copies no status line command" || not_ok "plan usage apply without --yes copies no status line command"
+same "$U" "$T/before-sl.json" "plan usage apply without --yes changes nothing"
+"$CONNECT" claude-code-subscription apply --yes --plan-usage --data-dir "$D" >/dev/null
+v=$(python3 -I -c 'import json,os,sys,shlex; d=json.load(open(sys.argv[1])); s=d["statusLine"]; w=shlex.split(s["command"]); print(w[0]==os.path.abspath(sys.argv[2]), w[1], s["padding"], s["refreshInterval"], s["type"], d["env"]["OTEL_LOGS_EXPORTER"])' "$U" "$D/statusline")
+[ "$v" = 'True echo "my line"; cat >/dev/null 1 5 command otlp' ] && ok "plan usage apply wraps the status line and keeps its keys" || not_ok "plan usage apply wraps the status line and keeps its keys ($v)"
+[ -x "$D/statusline" ] && cmp -s "$D/statusline" "$ROOT/bin/agent-kit-statusline" && ok "plan usage apply copies the status line command into the data directory" || not_ok "plan usage apply copies the status line command into the data directory"
+cmd=$(python3 -I -c 'import json,sys; print(json.load(open(sys.argv[1]))["statusLine"]["command"])' "$U")
+out=$(printf '{"session_id":"s","rate_limits":{"five_hour":{"used_percentage":10,"resets_at":1}}}' | sh -c "$cmd"; echo "exit=$?")
+[ "$out" = "my line
+exit=0" ] && ok "the status line shows the output of the command that it wraps" || not_ok "the status line shows the output of the command that it wraps ($out)"
+out=$(set +e; printf '{}' | "$D/statusline" 'echo partial; exit 3'; echo "exit=$?")
+[ "$out" = "partial
+exit=3" ] && ok "the status line keeps the exit status of the command that it wraps" || not_ok "the status line keeps the exit status of the command that it wraps ($out)"
+out=$(printf '{}' | "$D/statusline"; echo "exit=$?")
+[ "$out" = "exit=0" ] && ok "the status line without a command prints nothing" || not_ok "the status line without a command prints nothing ($out)"
+python3 -I -c 'import json,sys; p=sys.argv[1]; d=json.load(open(p)); d["statusLine"]["command"]="echo mine"; open(p,"w").write(json.dumps(d, indent=2))' "$U"
+cp -p "$U" "$T/edited-sl.json"
+if "$CONNECT" claude-code-subscription undo --data-dir "$D" >/dev/null 2>&1; then not_ok "plan usage undo refuses a status line changed after apply"; else ok "plan usage undo refuses a status line changed after apply"; fi
+same "$U" "$T/edited-sl.json" "the refused plan usage undo keeps the status line that the user set"
+[ -e "$D/statusline" ] && [ -e "$D/hook.curl" ] && ok "the refused plan usage undo keeps the files of the data directory" || not_ok "the refused plan usage undo keeps the files of the data directory"
+"$CONNECT" claude-code-subscription undo --force --data-dir "$D" >/dev/null
+same "$U" "$T/before-sl.json" "plan usage undo --force restores settings.json byte for byte"
+"$CONNECT" claude-code-subscription apply --yes --plan-usage --data-dir "$D" >/dev/null
+"$CONNECT" claude-code-subscription undo --data-dir "$D" >/dev/null
+same "$U" "$T/before-sl.json" "plan usage undo restores settings.json byte for byte"
+[ ! -e "$D/statusline" ] && [ ! -e "$D/hook.curl" ] && ok "plan usage undo removes the status line command and the hook file" || not_ok "plan usage undo removes the status line command and the hook file"
+
+# The option added after the track: two records on one file, undone together.
+"$CONNECT" claude-code-subscription apply --yes --data-dir "$D" >/dev/null
+out=$("$CONNECT" claude-code-subscription plan --plan-usage --data-dir "$D")
+case $out in *'set up already'*'statusline'*) ok "the option can be added to a track that is set up";; *) not_ok "the option can be added to a track that is set up ($out)";; esac
+"$CONNECT" claude-code-subscription apply --yes --plan-usage --data-dir "$D" >/dev/null
+python3 -I -c 'import json,sys; d=json.load(open(sys.argv[1])); assert "statusline" in d["statusLine"]["command"] and d["env"]["OTEL_LOGS_EXPORTER"]=="otlp"' "$U" \
+  && ok "the option added later writes the status line beside the telemetry" || not_ok "the option added later writes the status line beside the telemetry"
+python3 -I -c 'import json,sys; p=sys.argv[1]; d=json.load(open(p)); d["model"]="sonnet"; open(p,"w").write(json.dumps(d, indent=2))' "$U"
+"$CONNECT" claude-code-subscription undo --data-dir "$D" >/dev/null
+v=$(python3 -I -c 'import json,sys; d=json.load(open(sys.argv[1])); print(d["statusLine"]["command"], sorted(d["env"]), d["model"])' "$U")
+[ "$v" = "echo \"my line\"; cat >/dev/null ['KEEP'] sonnet" ] && ok "undo after a change of Claude Code puts the status line back and keeps the change" || not_ok "undo after a change of Claude Code puts the status line back and keeps the change ($v)"
+
+# No status line before: undo removes the key.
+printf '{"env": {"KEEP": "1"}}\n' > "$U"
+cp -p "$U" "$T/before-nosl.json"
+"$CONNECT" claude-code-subscription apply --yes --plan-usage --data-dir "$D" >/dev/null
+v=$(python3 -I -c 'import json,sys,shlex; print(len(shlex.split(json.load(open(sys.argv[1]))["statusLine"]["command"])))' "$U")
+[ "$v" = "1" ] && ok "without a status line, the command has no argument" || not_ok "without a status line, the command has no argument ($v)"
+"$CONNECT" claude-code-subscription undo --data-dir "$D" >/dev/null
+same "$U" "$T/before-nosl.json" "undo removes the status line that apply added"
+
+# The plan names the documented cases in which Claude Code would not run
+# the status line of the user's settings.
+printf '{"disableAllHooks": true}\n' > "$U"
+mkdir -p "$T/slproject/.claude"
+printf '{"statusLine": {"type": "command", "command": "echo project"}}\n' > "$T/slproject/.claude/settings.json"
+out=$("$CONNECT" claude-code-subscription plan --plan-usage --data-dir "$D" --project "$T/slproject")
+case $out in *"$U sets disableAllHooks to true"*) ok "plan usage plan warns of disableAllHooks in the user's settings";; *) not_ok "plan usage plan warns of disableAllHooks in the user's settings ($out)";; esac
+case $out in *"/slproject/.claude/settings.json sets its own statusLine"*) ok "plan usage plan warns of a project's statusLine";; *) not_ok "plan usage plan warns of a project's statusLine ($out)";; esac
+case $out in *"workspace trust"*) ok "plan usage plan says that the folder must be trusted";; *) not_ok "plan usage plan says that the folder must be trusted";; esac
+
+# The plans show only what apply adds: no value of the user's around it.
+printf '{\n    "env": {\n        "ANTHROPIC_API_KEY": "%s"\n    },\n    "statusLine": {"type": "command", "command": "TOKEN=%s ~/bin/line"}\n}\n' "$SV" "$SV" > "$U"
+out=$("$CONNECT" claude-code-subscription plan --plan-usage --data-dir "$D")
+case $out in *"$SV"*) not_ok "the subscription plan shows no value of the user's settings ($out)";; *) ok "the subscription plan shows no value of the user's settings";; esac
+case $out in *"its layout changes"*) ok "the subscription plan says that the file is written back indented by two spaces";; *) not_ok "the subscription plan says that the file is written back indented by two spaces";; esac
+mkdir -p "$T/secretproject/.claude"
+printf '{"env": {"ANTHROPIC_AUTH_TOKEN": "%s"}}' "$SV" > "$T/secretproject/.claude/settings.local.json"
+out=$("$CONNECT" claude-code plan --project "$T/secretproject")
+case $out in *"$SV"*) not_ok "the API key track's plan shows no value of the user's settings ($out)";; *'"ANTHROPIC_BASE_URL": "http://127.0.0.1:18499"'*) ok "the API key track's plan shows no value of the user's settings";; *) not_ok "the API key track's plan shows its line ($out)";; esac
+
+# A status line that is not a command is refused.
+printf '{"statusLine": "text"}\n' > "$U"
+if "$CONNECT" claude-code-subscription apply --yes --plan-usage --data-dir "$D" >/dev/null 2>&1; then not_ok "the option refuses a status line that is not a command"; else ok "the option refuses a status line that is not a command"; fi
+rm -f "$U"; rm -rf "$D"
+
+# --- Codex, subscription track: [otel] in config.toml and the hook file
+H="$AGENT_KIT_STATE_DIR/codex"
+mkdir -p "$CODEX_HOME"
+printf 'model = "gpt-x"\n\n[projects."/work"]\ntrust_level = "trusted"' > "$CODEX_HOME/config.toml"
+cp -p "$CODEX_HOME/config.toml" "$T/before-cx.toml"
+out=$("$CONNECT" codex-subscription plan)
+case $out in *'[otel]'*'exporter = { otlp-http = { endpoint = "http://127.0.0.1:18499/otlp/v1/logs", protocol = "json" } }'*'/hooks/codex'*) ok "codex subscription plan shows the [otel] table and the hook file";; *) not_ok "codex subscription plan shows the [otel] table and the hook file ($out)";; esac
+case $out in *"$HT"*) not_ok "codex subscription plan does not show the hook token";; *) ok "codex subscription plan does not show the hook token";; esac
+same "$CODEX_HOME/config.toml" "$T/before-cx.toml" "codex subscription plan changes nothing"
+if "$CONNECT" codex-subscription apply >/dev/null 2>&1; then not_ok "codex subscription apply without --yes fails"; else ok "codex subscription apply without --yes fails"; fi
+"$CONNECT" codex-subscription apply --yes >/dev/null
+if python3 -I -c 'import tomllib' 2>/dev/null; then
+  python3 -I -c 'import sys, tomllib; d=tomllib.load(open(sys.argv[1],"rb")); e=d["otel"]["exporter"]["otlp-http"]; assert e=={"endpoint":"http://127.0.0.1:18499/otlp/v1/logs","protocol":"json"}, e; assert d["projects"]["/work"]["trust_level"]=="trusted"' "$CODEX_HOME/config.toml" \
+    && ok "codex subscription apply appends [otel] with the exporter, and the file parses" || not_ok "codex subscription apply appends [otel] with the exporter, and the file parses"
+else
+  echo "skip - codex subscription config.toml parses as TOML (python3 has no tomllib)"
+fi
+grep -q 'url = "http://127.0.0.1:18499/hooks/codex"' "$H/hook.curl" && [ "$(ls -l "$H/hook.curl" | cut -c1-10)" = "-rw-------" ] \
+  && ok "codex subscription apply writes hook.curl for /hooks/codex, mode 600" || not_ok "codex subscription apply writes hook.curl for /hooks/codex, mode 600"
+"$CONNECT" codex-subscription undo >/dev/null
+same "$CODEX_HOME/config.toml" "$T/before-cx.toml" "codex subscription undo restores config.toml byte for byte"
+[ ! -e "$H/hook.curl" ] && ok "codex subscription undo removes hook.curl" || not_ok "codex subscription undo removes hook.curl"
+
+# An [otel] table of the user's: the line goes under its header, and undo takes it out.
+printf 'model = "gpt-x"\n\n[otel]\nlog_user_prompt = false\n\n[otel.tool_result]\nmax_bytes = 10\n' > "$CODEX_HOME/config.toml"
+cp -p "$CODEX_HOME/config.toml" "$T/before-otel.toml"
+"$CONNECT" codex-subscription apply --yes >/dev/null
+[ "$(grep -c '^\[otel\]$' "$CODEX_HOME/config.toml")" = "1" ] && sed -n '/^\[otel\]$/{n;n;p;}' "$CODEX_HOME/config.toml" | grep -q '^exporter = ' \
+  && ok "codex subscription apply adds the exporter under the [otel] that is there" || not_ok "codex subscription apply adds the exporter under the [otel] that is there"
+printf '\n[projects."/x"]\ntrust_level = "trusted"\n' >> "$CODEX_HOME/config.toml"
+"$CONNECT" codex-subscription undo >/dev/null
+{ cat "$T/before-otel.toml"; printf '\n[projects."/x"]\ntrust_level = "trusted"\n'; } > "$T/expected-otel.toml"
+same "$CODEX_HOME/config.toml" "$T/expected-otel.toml" "codex subscription undo removes only its line and keeps what Codex added"
+
+# The inserted line edited after apply: undo refuses, --force restores.
+cp -p "$CODEX_HOME/config.toml" "$T/before-insert.toml"
+"$CONNECT" codex-subscription apply --yes >/dev/null
+sed -i.bak 's/protocol = "json"/protocol = "json" /' "$CODEX_HOME/config.toml" && rm -f "$CODEX_HOME/config.toml.bak"
+cp -p "$CODEX_HOME/config.toml" "$T/edited-insert.toml"
+if "$CONNECT" codex-subscription undo >/dev/null 2>&1; then not_ok "codex subscription undo refuses an inserted line changed after apply"; else ok "codex subscription undo refuses an inserted line changed after apply"; fi
+same "$CODEX_HOME/config.toml" "$T/edited-insert.toml" "the refused codex subscription undo leaves config.toml"
+"$CONNECT" codex-subscription undo --force >/dev/null
+same "$CODEX_HOME/config.toml" "$T/before-insert.toml" "codex subscription undo --force restores the copy"
+
+# The plans show only the lines that apply adds, not the lines around them.
+printf '[mcp_servers.docs]\nurl = "https://mcp.example.test"\nhttp_headers = { "Authorization" = "Bearer %s" }\n' "$SV" > "$CODEX_HOME/config.toml"
+out=$("$CONNECT" codex-subscription plan)
+case $out in *"$SV"*) not_ok "codex subscription plan shows no line of the user's ($out)";; *'exporter = { otlp-http'*) ok "codex subscription plan shows no line of the user's";; *) not_ok "codex subscription plan shows its lines ($out)";; esac
+out=$("$CONNECT" codex plan)
+case $out in *"$SV"*) not_ok "codex plan shows no line of the user's ($out)";; *'base_url = "http://127.0.0.1:18499/v1"'*) ok "codex plan shows no line of the user's";; *) not_ok "codex plan shows its lines ($out)";; esac
+printf 'bearer_token = "%s"\n[otel]\nenvironment = "%s"\n' "$SV" "$SV" > "$CODEX_HOME/config.toml"
+out=$("$CONNECT" codex-subscription plan)
+case $out in *"$SV"*) not_ok "codex subscription plan shows no line around the [otel] header ($out)";; *'(under the line [otel])'*) ok "codex subscription plan shows no line around the [otel] header";; *) not_ok "codex subscription plan says where it inserts ($out)";; esac
+
+# An exporter that is there already, or otel in another form: apply refuses,
+# with Python's tomllib and without it (before Python 3.11, the line checks
+# alone decide). Each form has the message of the check that finds it.
+NOTOML=$T/notoml.py
+printf 'import runpy, sys\nsys.modules["tomllib"] = None\nsys.argv = sys.argv[1:]\nrunpy.run_path(sys.argv[0], run_name="__main__")\n' > "$NOTOML"
+python3 -I "$NOTOML" "$ROOT/scripts/agent_settings.py" codex-subscription plan >/dev/null 2>&1 || true
+for case in \
+    'exporter in [otel]|[otel]\nexporter = "none"\n' \
+    'exporter in [otel]|[otel]\nexporter.otlp-http.endpoint = "https://collector.example.test/v1/logs"\n' \
+    'exporter in [otel]|['"'"'otel'"'"']\n"exporter" . otlp-http.protocol = "json"\n' \
+    'an exporter of [otel]|[otel.exporter.otlp-http]\nendpoint = "https://collector.example.test/v1/logs"\nprotocol = "binary"\n' \
+    'an exporter of [otel]|["otel".'"'"'exporter'"'"']\nnone = {}\n' \
+    'dotted key or an inline table|otel.exporter = "none"\n' \
+    'dotted key or an inline table|'"'"'otel'"'"' = { exporter = "none" }\n'; do
+  want=${case%%|*}; form=${case#*|}
+  printf "$form" > "$CODEX_HOME/config.toml"
+  cp -p "$CODEX_HOME/config.toml" "$T/refused.toml"
+  for py in with without; do
+    if [ $py = with ]; then
+      python3 -I -c 'import tomllib' 2>/dev/null || { echo "skip - codex subscription apply with tomllib (python3 has none)"; continue; }
+      err=$(python3 -I "$ROOT/scripts/agent_settings.py" codex-subscription apply --yes 2>&1 >/dev/null) && st=0 || st=$?
+    else
+      err=$(python3 -I "$NOTOML" "$ROOT/scripts/agent_settings.py" codex-subscription apply --yes 2>&1 >/dev/null) && st=0 || st=$?
+    fi
+    case "$st $err" in
+      "0 "*) not_ok "codex subscription apply $py tomllib refuses: $form" ;;
+      *"$want"*) ok "codex subscription apply $py tomllib refuses ($want)" ;;
+      *) not_ok "codex subscription apply $py tomllib refuses with the message of its check ($want): $err" ;;
+    esac
+    same "$CODEX_HOME/config.toml" "$T/refused.toml" "the refused codex subscription apply leaves config.toml"
+  done
+done
+[ ! -e "$H/hook.curl" ] && ok "a refused codex subscription apply writes no hook file" || not_ok "a refused codex subscription apply writes no hook file"
+
+# Lines added under the appended [otel] after apply: undo refuses, --force restores.
+printf 'model = "gpt-x"\n' > "$CODEX_HOME/config.toml"
+cp -p "$CODEX_HOME/config.toml" "$T/before-add.toml"
+"$CONNECT" codex-subscription apply --yes >/dev/null
+printf 'log_user_prompt = true\n' >> "$CODEX_HOME/config.toml"
+if "$CONNECT" codex-subscription undo >/dev/null 2>&1; then not_ok "codex subscription undo refuses lines added under its table"; else ok "codex subscription undo refuses lines added under its table"; fi
+"$CONNECT" codex-subscription undo --force >/dev/null
+same "$CODEX_HOME/config.toml" "$T/before-add.toml" "codex subscription undo --force restores the copy"
+
+# Both Codex tracks on one config.toml: each undo keeps the other's change.
+# (Each apply ends a last line without a newline with one, which an undo
+# that removes its lines leaves; so this file ends with a newline.)
+printf 'model = "gpt-x"\n\n[projects."/work"]\ntrust_level = "trusted"\n' > "$CODEX_HOME/config.toml"
+cp -p "$CODEX_HOME/config.toml" "$T/before-both.toml"
+"$CONNECT" codex apply --yes >/dev/null
+"$CONNECT" codex-subscription apply --yes >/dev/null
+"$CONNECT" codex undo >/dev/null
+grep -q '^\[otel\]$' "$CODEX_HOME/config.toml" && ! grep -q ngx_mruby_agent_kit "$CODEX_HOME/config.toml" \
+  && ok "undo of the API key track keeps the [otel] table of the subscription track" || not_ok "undo of the API key track keeps the [otel] table of the subscription track"
+"$CONNECT" codex-subscription undo >/dev/null
+same "$CODEX_HOME/config.toml" "$T/before-both.toml" "then undo of the subscription track gives back config.toml byte for byte"
+cp -p "$T/before-cx.toml" "$CODEX_HOME/config.toml"
+"$CONNECT" codex-subscription apply --yes >/dev/null
+"$CONNECT" codex apply --yes >/dev/null
+"$CONNECT" codex undo >/dev/null
+"$CONNECT" codex-subscription undo >/dev/null
+same "$CODEX_HOME/config.toml" "$T/before-cx.toml" "undo in the order of apply gives back config.toml byte for byte"
+
+# undo --force of one Codex setup while the other is set up undoes both,
+# back to the copy kept before the first of them, in either order.
+for first in codex-subscription codex; do
+  if [ $first = codex ]; then second=codex-subscription; else second=codex; fi
+  cp -p "$T/before-cx.toml" "$CODEX_HOME/config.toml"
+  "$CONNECT" $first apply --yes >/dev/null
+  "$CONNECT" $second apply --yes >/dev/null
+  sed -i.bak 's/protocol = "json"/protocol = "json" /' "$CODEX_HOME/config.toml" && rm -f "$CODEX_HOME/config.toml.bak"
+  if "$CONNECT" codex-subscription undo >/dev/null 2>&1; then not_ok "codex subscription undo refuses the edited exporter ($first first)"; else ok "codex subscription undo refuses the edited exporter ($first first)"; fi
+  for forced in codex-subscription codex; do
+    [ $forced = codex ] && [ $first = codex ] && continue
+    [ $forced = codex ] && cp -p "$T/before-cx.toml" "$CODEX_HOME/config.toml" && "$CONNECT" codex apply --yes >/dev/null && "$CONNECT" codex-subscription apply --yes >/dev/null \
+      && printf '# edited\n' >> "$CODEX_HOME/agent-kit.config.toml"
+    out=$("$CONNECT" $forced undo --force)
+    case $out in *"undoes both"*) ok "$forced undo --force says that it undoes both setups ($first first)";; *) not_ok "$forced undo --force says that it undoes both setups ($first first): $out";; esac
+    same "$CODEX_HOME/config.toml" "$T/before-cx.toml" "$forced undo --force restores config.toml as it was before both ($first first)"
+    [ ! -e "$CODEX_HOME/agent-kit.config.toml" ] && [ ! -e "$H/hook.curl" ] && ok "$forced undo --force removes the profile and the hook file ($first first)" || not_ok "$forced undo --force removes the profile and the hook file ($first first)"
+    case "$("$CONNECT" codex undo) $("$CONNECT" codex-subscription undo)" in *"nothing to undo"*"nothing to undo"*) ok "no record of either setup is left ($first first)";; *) not_ok "no record of either setup is left ($first first)";; esac
+  done
+done
 
 # --- Antigravity CLI, API key track: modelProvider in its settings
 G="$HOME/.gemini/antigravity-cli/settings.json"

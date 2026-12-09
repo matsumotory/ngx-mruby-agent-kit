@@ -1,8 +1,8 @@
 # The rules for tool calls, written in Ruby (nginx.conf runs this file
-# once, after kit.rb). Claude Code and Antigravity CLI ask the kit before
-# each tool call (a PreToolUse hook, hooks.rb); each rule in force looks at
-# the call and either stops it, with a reason that the agent reads, or lets
-# it go on.
+# once, after kit.rb). Claude Code, Codex and Antigravity CLI ask the kit
+# before each tool call (a PreToolUse hook, hooks.rb); each rule in force
+# looks at the call and either stops it, with a reason that the agent
+# reads, or lets it go on.
 #
 # A rule only stops a call. It never allows one: the agent's own
 # permission settings and prompts stay in force, and the rules add to them.
@@ -33,8 +33,11 @@ module Kit
     ANTIGRAVITY_COMMAND = 'CommandLine'
 
     # One tool call, as the PreToolUse hook gives it. The input is read in
-    # memory only; the kit never stores or logs it. agent is "claude-code"
-    # or "antigravity": the two agents name their tools differently.
+    # memory only; the kit never stores or logs it. agent is "claude-code",
+    # "codex" or "antigravity". Codex names its shell tool Bash, with the
+    # command in tool_input.command, as Claude Code does
+    # (codex-rs/hooks/src/events/pre_tool_use.rs of openai/codex); Antigravity
+    # CLI names its tools differently.
     class Call
       attr_reader :tool, :input, :cwd, :session, :scratchpad, :mcp_server, :agent
 
@@ -53,7 +56,7 @@ module Kit
       end
 
       # True for a call that runs a shell command: Bash or PowerShell of
-      # Claude Code, run_command of Antigravity CLI.
+      # Claude Code (Bash of Codex), run_command of Antigravity CLI.
       def shell?
         antigravity? ? @tool == ANTIGRAVITY_SHELL : %w[Bash PowerShell].include?(@tool)
       end

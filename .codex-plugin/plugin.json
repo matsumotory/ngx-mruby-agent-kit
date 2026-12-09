@@ -1,7 +1,7 @@
 {
   "name": "ngx-mruby-agent-kit",
   "version": "0.1.0",
-  "description": "Early prototype. Runs ngx_mruby locally on 127.0.0.1 so that Codex's model requests, made with your own OpenAI API key (billed per token), pass through it unchanged; shows the tokens of each session and stops a session or a day at a token budget. Remote MCP servers that take a token in a header can be put behind it, with tool allow-lists and pinned tool descriptions. A ChatGPT sign-in is never relayed.",
+  "description": "Early prototype. With your own OpenAI API key: Codex's model requests pass through a local ngx_mruby on 127.0.0.1 unchanged, with the tokens of each session and token budgets. Signed in or with a key: Codex's own telemetry and hooks sent to the local ngx_mruby, with a dashboard and tool rules in Ruby. Remote MCP servers that take a token in a header can be put behind it, with tool allow-lists and pinned tool descriptions. A ChatGPT sign-in is never relayed.",
   "author": {
     "name": "matsumotory",
     "url": "https://github.com/matsumotory"
@@ -9,6 +9,15 @@
   "homepage": "https://github.com/matsumotory/ngx-mruby-agent-kit",
   "repository": "https://github.com/matsumotory/ngx-mruby-agent-kit",
   "license": "MIT",
-  "keywords": ["ngx_mruby", "nginx", "mruby", "proxy", "usage", "budget", "mcp"],
-  "skills": "./codex/skills/"
+  "keywords": [
+    "ngx_mruby",
+    "nginx",
+    "mruby",
+    "proxy",
+    "usage",
+    "budget",
+    "mcp"
+  ],
+  "skills": "./codex/skills/",
+  "hooks": "./codex/hooks/hooks.json"
 }

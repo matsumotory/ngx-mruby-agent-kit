@@ -12,9 +12,9 @@
 <h1>ngx-mruby-agent-kit</h1>
 <p id="status"><span id="live" role="status">Reading the values…</span> <span id="time"></span></p>
 <p class="controls"><button id="reload" type="button">Stop automatic reload</button> <button id="read-now" type="button" hidden>Read now</button></p>
-<p class="muted about">Model requests through the local proxy, what Claude Code and Antigravity CLI report to the kit, and the MCP servers behind it.</p>
+<p class="muted about">Model requests through the local proxy, what Claude Code, Codex and Antigravity CLI report to the kit, and the MCP servers behind it.</p>
 
-<p id="empty" class="lead" hidden>Nothing recorded yet. To send an agent's model requests through the proxy with your own API key, run the plugin's setup skill (in Claude Code, <code>/ngx-mruby-agent-kit:setup</code>; in Codex and in Antigravity CLI, the skill <code>setup</code>). To see what Claude Code reports with a subscription, and to apply the kit's rules to its tool calls, run <code>/ngx-mruby-agent-kit:setup-subscription</code>; for Antigravity CLI's tool calls, its skill <code>setup-hooks</code>. To put a remote MCP server that takes a token in a header behind the kit, run the plugin's <code>setup-mcp</code> skill. Then start a new session of the agent.</p>
+<p id="empty" class="lead" hidden>Nothing recorded yet. To send an agent's model requests through the proxy with your own API key, run the plugin's setup skill (in Claude Code, <code>/ngx-mruby-agent-kit:setup</code>; in Codex and in Antigravity CLI, the skill <code>setup</code>). To see what Claude Code or Codex reports about its own work, and to apply the kit's rules to its tool calls, run <code>/ngx-mruby-agent-kit:setup-subscription</code> in Claude Code, or the skill <code>setup-subscription</code> in Codex; for Antigravity CLI's tool calls, its skill <code>setup-hooks</code>. To put a remote MCP server that takes a token in a header behind the kit, run the plugin's <code>setup-mcp</code> skill. Then start a new session of the agent.</p>
 
 <section id="attention" aria-labelledby="attention-h" hidden>
 <h2 id="attention-h">Needs attention</h2>
@@ -61,12 +61,29 @@
 </section>
 
 <section id="tel" aria-labelledby="tel-h" hidden>
-<h2 id="tel-h" class="track">Reported by Claude Code (telemetry and hooks)</h2>
+<h2 id="tel-h" class="track">Reported by the agents (telemetry and hooks)</h2>
 
 <section aria-labelledby="tel-today-h">
 <h3 id="tel-today-h">Today</h3>
 <ul id="tel-day" class="day-figures"></ul>
-<p id="tel-day-more" class="day-more"></p>
+<div id="tel-day-more" class="day-more"></div>
+</section>
+
+<section id="tel-plan" aria-labelledby="tel-plan-h" hidden>
+<h3 id="tel-plan-h">Plan usage of Claude Code</h3>
+<table class="wide" aria-labelledby="tel-plan-h">
+<thead>
+<tr>
+<th scope="col">Window</th>
+<th scope="col" class="num">Used</th>
+<th scope="col">Against the thresholds of the prompts</th>
+<th scope="col">Resets at</th>
+</tr>
+</thead>
+<tbody id="tel-plan-rows"></tbody>
+</table>
+<ol id="tel-plan-cards" class="narrow"></ol>
+<p id="tel-plan-note" class="muted"></p>
 </section>
 
 <section id="tel-projects" aria-labelledby="tel-projects-h">
@@ -78,7 +95,7 @@
 <th scope="col" class="num">Sessions</th>
 <th scope="col" class="num">Requests</th>
 <th scope="col" class="num">Tokens</th>
-<th scope="col" class="num">Est. cost (list price)</th>
+<th scope="col" class="num">Est. cost (not a bill)</th>
 <th scope="col" class="num">Tool calls stopped</th>
 </tr>
 </thead>
@@ -96,7 +113,7 @@
 <th scope="col">Models</th>
 <th scope="col" class="num">Requests</th>
 <th scope="col" class="num">Tokens</th>
-<th scope="col" class="num">Est. cost (list price)</th>
+<th scope="col" class="num">Est. cost (not a bill)</th>
 <th scope="col" class="num">API time (ms)</th>
 <th scope="col" class="num">First token (ms), avg / max</th>
 <th scope="col">Tools</th>
@@ -118,7 +135,7 @@
 <th scope="col">Session</th>
 <th scope="col">Tool</th>
 <th scope="col">Rule</th>
-<th scope="col">Reason given to Claude</th>
+<th scope="col">Reason given to the agent</th>
 </tr>
 </thead>
 <tbody id="tel-stopped-rows"></tbody>
