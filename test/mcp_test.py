@@ -184,6 +184,13 @@ def set_mode(mode):
     request(MOCK, "POST", "/__mock/mode", {"content-type": "application/json"}, json.dumps({"mode": mode}).encode())
 
 
+def set_hold(hold):
+    """Keeps the streams of the mock open at their pause until set_hold(False),
+    so that a test acts while a stream is open, however slowly it read the
+    stream so far."""
+    request(MOCK, "POST", "/__mock/hold", {"content-type": "application/json"}, json.dumps({"hold": hold}).encode())
+
+
 def accept_line(out, server, tool):
     m = re.search(rf"agent-kit-mcp accept {re.escape(server)} {re.escape(tool)} ([0-9a-f]{{16}})", out)
     return m.group(1) if m else None
@@ -447,11 +454,13 @@ check((as_json(data) or {}).get("result"), "a list on its own stream clears the 
 # --- while a list streams in, the calls wait for the kit to read it
 list_tools("docs-switch", 110)
 set_mode("sse")
+set_hold(True)
 r, c, got = open_list("docs-switch", 111, (b"\n\n", 0))
 st, _, data = call("docs-switch", "echo", 112)
 check(b"notifications/message" in got and stopped(data, 112, "not_pinned") and "still streaming" in message(data),
       "a call while the response of a list streams in, before the kit read it, is stopped with the reason",
       data.decode()[:300])
+set_hold(False)
 rest = r.read()
 c.close()
 st, _, data = call("docs-switch", "echo", 113)
@@ -460,10 +469,12 @@ check(b'"tools"' in rest and (as_json(data) or {}).get("result") is None and b"e
 
 # --- a list event larger than the kit reads, on a stream that stays open
 set_mode("big")
+set_hold(True)
 r, c, got = open_list("docs-switch", 114, (b"\n\n", 8 * 1024 * 1024))
 st, _, data = call("docs-switch", "echo", 115)
 check(b'"tools"' in got and stopped(data, 115, "not_pinned") and "still streaming" in message(data),
       "while the stream of a list larger than 8 MB stays open after it, the calls are stopped", data.decode()[:300])
+set_hold(False)
 r.read()
 c.close()
 row = server_row(summary(), "docs-switch")
@@ -480,6 +491,7 @@ for n, error in ((170, False), (175, True)):
     list_tools("docs-switch", n)
     set_changed(1)
     set_mode("big")
+    set_hold(True)
     r, c, got = open_list("docs-switch", n + 1, (b"\n\n", 8 * 1024 * 1024))
     set_changed(0)
     push_list(n + 1, error)
@@ -491,6 +503,7 @@ for n, error in ((170, False), (175, True)):
           and "another stream" in ((row["unread"] or {}).get("why") or ""),
           f"{what} on a GET stream with the id of a list whose larger-than-8-MB answer still streams keeps the calls "
           "stopped and marks the server", json.dumps(row["unread"]) + " " + data.decode()[:300])
+    set_hold(False)
     r.read()
     c.close()
     st, _, data = call("docs-switch", "search", n + 3)
@@ -501,9 +514,11 @@ for n, error in ((170, False), (175, True)):
 set_mode(None)
 list_tools("docs-switch", 180)
 set_mode("sse")
+set_hold(True)
 r, c, got = open_list("docs-switch", 181, (b"\n\n", 0))
 push_list(181)
 get_stream("docs-switch")
+set_hold(False)
 rest = r.read()
 c.close()
 st, _, data = call("docs-switch", "echo", 182)

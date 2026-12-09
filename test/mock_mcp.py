@@ -21,6 +21,11 @@ calls nothing else.
   for --big-hold seconds (a server that sends a list larger than the 8 MB
   that the kit reads, and does not close the stream); the other methods
   as json. text answers as JSON with a Content-Type of text/plain.
+- POST /__mock/hold with {"hold": true} makes a stream of sse or big
+  that reaches its pause (the --sse-pause between the two events of sse,
+  the --big-hold after the event of big) wait there until {"hold": false},
+  or HOLD_MAX seconds at most, so that a test acts while the stream is
+  open, however long the stream took to read so far.
 - POST /__mock/push with {"list_id": ID} queues a tools/list response with
   that id and the current descriptions, which the next GET stream sends
   (a response that answers no list that the client is waiting for, or that
@@ -57,8 +62,24 @@ import threading
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-STATE = {"changed": 0, "last": None, "mode": None, "resume": {}, "seq": 0, "batch": 0, "push": []}
+STATE = {"changed": 0, "last": None, "mode": None, "resume": {}, "seq": 0, "batch": 0, "push": [], "hold": None}
+# The longest wait of a held stream, so that a test that stops before it
+# releases the stream does not keep the mock's thread forever.
+HOLD_MAX = 120
 LOCK = threading.Lock()
+
+
+def pause(seconds):
+    """Waits between two parts of a stream: until the test releases the
+    hold that was on when the stream reached this point, or seconds."""
+    with LOCK:
+        hold = STATE["hold"]
+    if hold is None:
+        time.sleep(seconds)
+    else:
+        hold.wait(HOLD_MAX)
+
+
 OPTS = None
 
 PROTOCOL_LATEST = "2026-07-28"
@@ -221,6 +242,15 @@ class Handler(BaseHTTPRequestHandler):
             mode = json.loads(body or b"{}").get("mode")
             STATE["mode"] = mode if mode in ("json", "chunked", "sse", "big", "text", "resume") else None
             return self.send(200, [("Content-Type", "application/json")], json.dumps({"mode": self.mode()}).encode())
+        if self.path == "/__mock/hold":
+            with LOCK:
+                if json.loads(body or b"{}").get("hold"):
+                    STATE["hold"] = STATE["hold"] or threading.Event()
+                elif STATE["hold"] is not None:
+                    STATE["hold"].set()
+                    STATE["hold"] = None
+                held = STATE["hold"] is not None
+            return self.send(200, [("Content-Type", "application/json")], json.dumps({"hold": held}).encode())
         if self.path == "/__mock/push":
             with LOCK:
                 req = json.loads(body or b"{}")
@@ -262,7 +292,7 @@ class Handler(BaseHTTPRequestHandler):
                 self.send_header(k, v)
             self.end_headers()
             self.chunk(b"id: big-1\ndata: " + data + b"\n\n")
-            time.sleep(OPTS.big_hold)
+            pause(OPTS.big_hold)
             self.chunk(b"")
             return
         data = json.dumps(response, separators=(",", ":")).encode()
@@ -310,7 +340,7 @@ class Handler(BaseHTTPRequestHandler):
         progress = {"jsonrpc": "2.0", "method": "notifications/message",
                     "params": {"level": "info", "data": "working"}}
         self.chunk(f"id: ev-1\ndata: {json.dumps(progress)}\n\n".encode())
-        time.sleep(OPTS.sse_pause)
+        pause(OPTS.sse_pause)
         self.chunk(f"id: ev-2\ndata: {json.dumps(response, separators=(',', ':'))}\n\n".encode())
         self.chunk(b"")
 
