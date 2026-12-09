@@ -1057,7 +1057,10 @@ a token, and logs no prompt or response.
 sh test/run.sh
 ```
 
-runs every check: the settings' setup and undo in a temporary home, the
+runs every check: the tracked files (`test/check_files.py`) and the tests
+of the check of what a pull request publishes
+(`test/check_public_text_test.py`), the settings' setup and undo in a
+temporary home, the
 plugin manifests (`claude plugin validate` when the `claude` CLI is
 installed), the proxy against mock providers in Docker
 (`test/mock_upstream.rb`), and the subscription track

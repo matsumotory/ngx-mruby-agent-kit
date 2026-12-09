@@ -138,8 +138,7 @@ pull request lists the pages that it read, with the date.
 - Every pull request is reviewed by an agent or a person that did not
   write it. The reviewer posts the findings on the pull request, split into
   "must fix" (blocks the merge) and "should fix".
-- The session or person that owns a pull request (its author, or one that
-  took it over in a comment on it) merges it when all of these hold:
+- A pull request is merged, by squash, when all of these hold:
   1. the change is inside the agreed scope: the proposal in ngx_mruby, an
      issue of this repository, or a fix of a defect with its evidence;
   2. the review is recorded on the pull request and no "must fix" item is
@@ -149,29 +148,92 @@ pull request lists the pages that it read, with the date.
      on the head commit, or on a commit whose later changes the body
      names;
   5. it has no conflict with `main`;
-  6. it discloses no secret and no unpublished vulnerability.
-  When a condition cannot be met, the owner of the pull request says on
-  it which condition and why, and asks the repository's owner instead of
-  merging. The repository merges by squash: the commit on `main` takes the pull
-  request's title as its subject and its description as its body.
+  6. it discloses no secret and no unpublished vulnerability, and its
+     commits, title and description hold nothing that "What public
+     records hold" leaves out.
+  When a condition cannot be met, the pull request says which condition
+  and why, and the repository's owner is asked instead of merging. The
+  commit on `main` takes the pull request's title as its subject and its
+  description as its body.
 - Commit messages: the subject says what changed. The body says what
   changed, why, and what was checked. The pull request's description says
   the same, so that the squashed commit keeps it. Commits that a workflow
   makes by itself are outside this rule.
-- No local paths of the author's machine, no private names and no
-  credentials in commits, pull requests or files.
+- Commits, pull requests and files hold only what "What public records
+  hold" allows.
+
+## What public records hold
+
+This repository is public. The files it tracks, its commit messages, the
+titles, descriptions and comments of its pull requests and issues, and
+CI's logs are published, and copies of them remain after an edit or a
+deletion.
+
+- They hold the content of the development: what changed, why it is
+  right, and how it was checked (the commands and their results). That is
+  what a reader needs to judge a change or to repeat a check; who did the
+  work, and where, is not.
+- They never hold these three kinds of information:
+  1. Secrets: keys, tokens, passwords, private keys, and values in their
+     form, real or made up, in tests and samples too. Tests make their
+     credentials when they run, and documents describe where a key goes
+     (the paragraph on credentials under "Build and test"). A prefix
+     alone, as the documents and the proxy's code name it (`sk-ant-api`,
+     `sk-ant-usr-`, `sk-ant-oat`), is not a value and may be written.
+  2. The developer's environment: absolute paths of the machine where the
+     work was done (those that start with `~/` included), user and host
+     names, internal addresses, the machine and the tools used for the
+     work ("on my Mac", "in Docker Desktop"), and the time zone. A result
+     names the conditions that it depends on instead: the CPU
+     architecture, the OS or container image, and the versions ("in an
+     ubuntu:24.04 container on linux/arm64"). What the kit reads and
+     writes on a user's machine is the product, and its documents and
+     pull requests describe it: the files where an agent keeps its
+     settings (`~/.codex/config.toml`), the fields that an agent's hook
+     sends, and how to run the kit or a check on each OS.
+  3. Information about people: e-mail addresses, quotes of conversations,
+     who said or decided something, how the work was divided among those
+     who did it (sessions, agents, take-overs, who continues), the keys,
+     credits and billing used for the work, and the names of projects that
+     are not public. A decision is written as what was decided and why
+     (rule 2 of "Two rules that come first"). A procedure may name the
+     role that acts (the repository's owner is asked when a merge
+     condition cannot be met), but the role is not the reason why the
+     rule is right. The sessions of the agents
+     that the kit watches, their subagents, and the providers' billing are
+     the product, and are described as such.
+- `test/check_public_text.py` checks the lines that a pull request adds,
+  its commit messages, and its title and description against these rules,
+  and prints the place and the kind of each finding, never the text that
+  matched. Its author runs it before marking the pull request ready (the
+  command is under "Build and test"); the `public-text` workflow runs it
+  on every pull request that is ready for review, and again when the
+  title or the description is edited. A finding is fixed by rewriting the
+  line: no marker or setting turns a finding off. The check finds the
+  forms of these kinds of information, not every case of them: what it
+  does not report is still left out.
 
 ## Build and test
 
 ```sh
 sh test/run.sh
+python3 -I test/check_public_text.py origin/main HEAD --body-file <file with the description>
 ```
 
-runs every check of the repository, and CI runs the same command
-(`.github/workflows/test.yml`). Run it before you mark a pull request
-ready, and quote its last lines in the pull request. A check that cannot
-run on your machine is named in the pull request with the reason; it is
-not left to CI to find.
+The first runs every check of the files of the repository, and CI's
+`test` workflow runs the same command (`.github/workflows/test.yml`). The
+second checks what the pull request publishes ("What public records
+hold"): run it after committing, with the description of the pull request
+in a file, and with the title as well (`--title-file`) when it is written
+in a file; the `public-text` workflow runs it with the title and the
+description of the pull request (`.github/workflows/public-text.yml`). Run
+both before you mark a pull request ready, and quote their last lines in
+the pull request. The last line of the second, on stderr, says what it
+read, so that the quote shows whether the title and the description were
+checked: `check_public_text: no findings (added lines: 412, commit
+messages: 3, title: read, description: read)`. A check that cannot run on
+your machine is named in the pull request with the reason; it is not left
+to CI to find.
 
 A test that writes an agent's settings (Claude Code's, Codex's, the
 kit's state) points `HOME`, `CLAUDE_CONFIG_DIR`, `CODEX_HOME` and every
