@@ -363,6 +363,8 @@ status, _, data = post_logs(codex_export(
     codex_event("user_prompt", CX, prompt_length="12", prompt=PROMPT_MARKER),
     codex_event("api_request", CX, duration_ms="1500", http__response__status_code=200, attempt=1, endpoint="/responses"),
     codex_event("api_request", CX, duration_ms="300", http__response__status_code=429, attempt=1),
+    codex_event("websocket_request", CX, duration_ms="700", success="true", auth__connection_reused=True),
+    codex_event("websocket_request", CX, duration_ms="50", success="false", error__message="connection reset"),
     codex_event("sse_event", CX, event__kind="response.created", duration_ms="10"),
     codex_event("sse_event", CX, event__kind="response.completed", input_token_count="3000",
                 output_token_count="500", cached_token_count=1000, cache_write_token_count=200,
@@ -386,8 +388,9 @@ check(cx is not None and cx["input_tokens"] == 1800 and cx["cache_read_tokens"] 
       and cx["responses"] == 1,
       "codex: response.completed counts the uncached input apart from the cached and cache-write tokens",
       json.dumps(cx))
-check(cx is not None and cx["requests"] == 2 and cx["api_errors"] == 1 and cx["api_ms"] == 1800,
-      "codex: api_request counts the requests, their time and the statuses that are not 2xx", json.dumps(cx))
+check(cx is not None and cx["requests"] == 4 and cx["api_errors"] == 2 and cx["api_ms"] == 2550,
+      "codex: api_request (HTTP) and websocket_request (the Responses WebSocket) count the requests, their time "
+      "and the failures (a status that is not 2xx, success false)", json.dumps(cx))
 check(cx is not None and cx["ttft_n"] == 1 and cx["ttft_ms_sum"] == 640 and cx["models"] == {"gpt-test": 1},
       "codex: the first-token time and the model of the completed response", json.dumps(cx))
 check(cx is not None and cx["cost_micros"] == 12346 and cx["cost_turns"] == 1,
@@ -401,7 +404,7 @@ check(ctools.get("exec_command", {}).get("n") == 1 and ctools["exec_command"]["m
 check(tel_session({"telemetry": s}, "codex-without-session") is not None,
       "codex: a record without conversation.id counts under codex-without-session")
 cday = s["codex_day"]
-check(cday["requests"] == 2 and cday["total_tokens"] == 3510 and cday["cost_micros"] == 12346 and cday["prompts"] == 1,
+check(cday["requests"] == 4 and cday["api_errors"] == 2 and cday["total_tokens"] == 3510 and cday["cost_micros"] == 12346 and cday["prompts"] == 1,
       "codex: Codex's day counts apart from Claude Code's", json.dumps(cday))
 
 def codex_hook(payload, token=HOOK_TOKEN):

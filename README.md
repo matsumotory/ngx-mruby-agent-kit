@@ -342,8 +342,15 @@ kit counts, per conversation (`conversation.id`) and per day:
   tokens, as the Responses API does; the kit counts the uncached input
   apart, as the API key track does, and shows the reasoning tokens without
   adding them again;
-- from `codex.api_request`: the requests, their time and the statuses
-  that are not 2xx;
+- from `codex.websocket_request` and `codex.api_request`: the requests,
+  their time and the failed ones. Codex sends a request over the
+  Responses WebSocket when the provider supports it, as the built-in
+  `openai` provider does, and logs it as `codex.websocket_request`, with
+  `success`; it logs `codex.api_request`, with the HTTP status, only for a
+  request over HTTP (a provider without WebSocket, or a session that fell
+  back to HTTP). The kit counts a `websocket_request` with `success`
+  other than `true`, and an `api_request` whose status is not 2xx, as a
+  failed request;
 - from `codex.turn_cost`: the estimated cost of a turn in US dollars
   (`usage.estimated_usd`), which Codex sends only when it knows it; a
   session without one shows "not reported";

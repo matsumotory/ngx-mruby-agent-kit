@@ -264,6 +264,10 @@ module Kit
     # session_telemetry.rs and tool_result.rs:
     # - codex.api_request: one HTTP request to the model API, with its
     #   duration and status;
+    # - codex.websocket_request: one request over the Responses WebSocket,
+    #   the default transport of a provider that supports it (the built-in
+    #   openai provider does), with its duration and success ("true" or
+    #   "false"); Codex logs api_request only for HTTP;
     # - codex.sse_event of kind response.completed: the tokens of a
     #   completed response (input, output, cached, cache write, reasoning)
     #   and the time to its first token; input counts the cached and the
@@ -274,7 +278,7 @@ module Kit
     # - codex.tool_result: a tool, its duration and whether it succeeded;
     # - codex.user_prompt: a prompt (its text is not read).
     def record_codex(event, attrs)
-      return unless %w[api_request sse_event tool_result turn_cost user_prompt].include?(event)
+      return unless %w[api_request websocket_request sse_event tool_result turn_cost user_prompt].include?(event)
       return if event == 'sse_event' && (attrs['event.kind'].to_s != 'response.completed' ||
                                          !attrs.key?('input_token_count'))
 
@@ -289,12 +293,17 @@ module Kit
       dict.set("#{key}agent", 'codex', ttl)
       budget = Nginx::SharedDict[Kit::BUDGET]
       case event
-      when 'api_request'
-        status = int(attrs['http.response.status_code'])
+      when 'api_request', 'websocket_request'
+        failed = if event == 'api_request'
+                   status = int(attrs['http.response.status_code'])
+                   !(status >= 200 && status <= 299)
+                 else
+                   attrs['success'].to_s != 'true'
+                 end
         [key, dkey].each do |k|
           t = k == key ? ttl : Kit::DAY_TTL
           dict.incr("#{k}requests", 1, t)
-          dict.incr("#{k}api_errors", 1, t) unless status >= 200 && status <= 299
+          dict.incr("#{k}api_errors", 1, t) if failed
         end
         dict.incr("#{key}api_ms", [int(attrs['duration_ms']), 0].max, ttl)
       when 'sse_event'

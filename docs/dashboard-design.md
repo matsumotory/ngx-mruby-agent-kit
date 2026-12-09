@@ -8,7 +8,7 @@ same page:
   track): tokens per session, budgets, refused credentials;
 - what Claude Code and Codex themselves report to the kit (the
   subscription track): their telemetry events (Claude Code's
-  `api_request`, `tool_result`, `tool_decision`; Codex's `api_request`,
+  `api_request`, `tool_result`, `tool_decision`; Codex's `websocket_request`, `api_request`,
   `sse_event`, `turn_cost`, `tool_result`), the plan usage that Claude
   Code passes to its status line when the user chose that option, and the
   tool calls that the kit's rules stopped through their hooks;
