@@ -31,6 +31,13 @@ module Kit
     SUMMARY_SESSIONS = 50
     # Why the receiver refused an export: the dashboard says what to change.
     REFUSALS = %w[refused_protobuf refused_compressed refused_invalid].freeze
+    # The sources of a rejected tool call that the tool_decision event
+    # documents (monitoring-usage, "Tool decision event"): config (Claude
+    # Code's settings, permission mode or classifier, without a prompt),
+    # hook (a PreToolUse or PermissionRequest hook, the kit's own included),
+    # user_reject ("No" at a prompt) and user_abort (a prompt dismissed).
+    # Another value counts as other.
+    REJECT_SOURCES = %w[config hook user_reject user_abort].freeze
 
     module_function
 
@@ -211,9 +218,10 @@ module Kit
         return unless attrs['decision'].to_s == 'reject'
 
         tool = name(attrs['tool_name'])
+        source = REJECT_SOURCES.include?(attrs['source'].to_s) ? attrs['source'].to_s : 'other'
         dict.incr("#{key}rejected", 1, ttl)
-        dict.incr("#{key}tool:#{tool}:rej", 1, ttl)
-        dict.incr("#{key}rej:#{name(attrs['source'])}", 1, ttl)
+        dict.incr("#{key}tool:#{tool}:rej_#{source}", 1, ttl)
+        dict.incr("#{key}rej:#{source}", 1, ttl)
       when 'user_prompt'
         dict.incr("#{key}prompts", 1, ttl)
         dict.incr("#{dkey}prompts", 1, Kit::DAY_TTL)
@@ -277,14 +285,25 @@ module Kit
         cut = rest.rindex(':')
         next unless cut
 
-        t = (tools[rest[0, cut]] ||= { 'name' => rest[0, cut], 'n' => 0, 'ms' => 0, 'fail' => 0, 'rej' => 0, 'denied' => 0 })
+        t = (tools[rest[0, cut]] ||= tool_counts(rest[0, cut]))
         f = rest[(cut + 1)..-1]
         t[f] = dict.get(k).to_i if t.key?(f)
       end
+      # A call that the kit's rules stopped is also a rejection with the
+      # source hook in Claude Code's telemetry: those are counted once, as
+      # stopped by a rule (denied), and rej_other_hook keeps only the
+      # rejections of other hooks.
+      tools.each_value { |t| t['rej_other_hook'] = [t['rej_hook'] - t['denied'], 0].max }
       row['tools_by_name'] = tools.values.sort { |a, b| b['n'] <=> a['n'] }
       row['rejected_by'] = {}
       dict.keys("#{key}rej:", 16).each { |k| row['rejected_by'][k[(key.length + 4)..-1]] = dict.get(k).to_i }
       row
+    end
+
+    def tool_counts(tool)
+      t = { 'name' => tool, 'n' => 0, 'ms' => 0, 'fail' => 0, 'denied' => 0 }
+      (REJECT_SOURCES + ['other']).each { |s| t["rej_#{s}"] = 0 }
+      t
     end
 
     # Removes every record of this track (POST /api/reset).

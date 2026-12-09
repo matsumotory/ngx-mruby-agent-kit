@@ -267,12 +267,25 @@ function toolLines(s) {
   for (const t of s.tools_by_name || []) {
     const line = [part(`${t.name}: ${count(t.n, "run", "runs")}, ${ms(t.ms)}`)];
     if (t.fail) line.push(part(`${n(t.fail)} failed`));
-    if (t.rej) line.push(part(`${n(t.rej)} refused at a prompt or by a setting`));
-    if (t.denied) line.push(part(`${n(t.denied)} stopped by a rule`, true));
+    // Rejections by their source in Claude Code's telemetry. A call that a
+    // rule of the kit stopped is counted once, as stopped by a rule; the
+    // summary leaves it out of rej_other_hook.
+    if (t.denied) line.push(part(`${n(t.denied)} stopped by a rule of the kit`, true));
+    for (const [f, words] of REJECTED_BY) if (t[f]) line.push(part(`${n(t[f])} ${words}`));
     ul.appendChild(pieces("li", line, ", "));
   }
   return ul;
 }
+
+// What rejected a tool call, by the source of Claude Code's tool_decision
+// event (its monitoring page, "Tool decision event").
+const REJECTED_BY = [
+  ["rej_user_reject", "refused by you at a prompt"],
+  ["rej_user_abort", "left at a prompt without an answer"],
+  ["rej_config", "refused by Claude Code's settings or permission mode"],
+  ["rej_other_hook", "refused by another hook"],
+  ["rej_other", "refused for another reason"],
+];
 
 // The sessions whose list of tools is open: the page is drawn again every
 // 5 seconds, and an open list stays open.

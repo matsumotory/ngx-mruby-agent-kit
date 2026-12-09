@@ -6,12 +6,31 @@ set -eu
 ROOT=$(cd "$(dirname "$0")/.." && pwd -P)
 T=$(mktemp -d "${TMPDIR:-/tmp}/agent-kit-settings.XXXXXX")
 trap 'rm -rf "$T"' EXIT
-export HOME="$T/home" CODEX_HOME="$T/home/.codex" AGENT_KIT_STATE_DIR="$T/state" AGENT_KIT_PORT=18499
-# Claude Code's configuration directory of the machine must never be the
-# target: CLAUDE_CONFIG_DIR would point the user's settings there.
-unset XDG_STATE_HOME CLAUDE_CONFIG_DIR
+# Every directory that names a configuration points into $T before
+# anything runs (AGENTS.md, "Build and test"): the environment of a session
+# may name the machine's own, as CLAUDE_CONFIG_DIR does for Claude Code.
+export HOME="$T/home" CLAUDE_CONFIG_DIR="$T/home/.claude" CODEX_HOME="$T/home/.codex" \
+  AGENT_KIT_STATE_DIR="$T/state" XDG_CONFIG_HOME="$T/xdg/config" XDG_STATE_HOME="$T/xdg/state" \
+  XDG_DATA_HOME="$T/xdg/data" XDG_CACHE_HOME="$T/xdg/cache" AGENT_KIT_PORT=18499
 mkdir -p "$HOME"
 CONNECT="$ROOT/bin/agent-kit-connect"
+# Stops the test when a directory or a target that it would write is
+# outside $T.
+inside() {
+  case $1 in
+    "$T"/*) ;;
+    *) echo "settings_test: $2 ($1) is outside the temporary directory; stopping before anything is written" >&2; exit 1 ;;
+  esac
+}
+for v in HOME CLAUDE_CONFIG_DIR CODEX_HOME AGENT_KIT_STATE_DIR XDG_CONFIG_HOME XDG_STATE_HOME XDG_DATA_HOME XDG_CACHE_HOME; do
+  eval "inside \"\${$v}\" $v"
+done
+for target in $(env | sed -n 's/^\(XDG_[A-Z_]*\)=.*/\1/p'); do
+  eval "inside \"\${$target}\" $target"
+done
+# The files that plan names as its targets.
+inside "$("$CONNECT" claude-code-subscription plan --data-dir "$T/plugin-data" | sed -n '1{s/ does not exist.*//;s/: apply.*//;p;}')" "the user's settings of Claude Code"
+inside "$("$CONNECT" codex plan | sed -n '1{s/ does not exist.*//;s/: apply.*//;p;}')" "Codex's config.toml"
 fails=0
 ok() { echo "ok - $1"; }
 not_ok() { echo "not ok - $1"; fails=$((fails + 1)); }
@@ -183,11 +202,12 @@ cp -p "$U" "$T/other.json"
 if "$CONNECT" claude-code-subscription apply --yes --data-dir "$D" >/dev/null 2>&1; then not_ok "subscription apply refuses a collector of the user"; else ok "subscription apply refuses a collector of the user"; fi
 same "$U" "$T/other.json" "the refused subscription apply leaves settings.json"
 
-# No settings.json and no ~/.claude: undo removes what apply created.
+# No settings.json and no ~/.claude, and no CLAUDE_CONFIG_DIR: the default
+# is ~/.claude in the temporary HOME, and undo removes what apply created.
 rm -rf "$HOME/.claude"
-"$CONNECT" claude-code-subscription apply --yes --data-dir "$D" >/dev/null
+env -u CLAUDE_CONFIG_DIR "$CONNECT" claude-code-subscription apply --yes --data-dir "$D" >/dev/null
 [ -f "$U" ] && ok "subscription apply creates settings.json" || not_ok "subscription apply creates settings.json"
-"$CONNECT" claude-code-subscription undo --data-dir "$D" >/dev/null
+env -u CLAUDE_CONFIG_DIR "$CONNECT" claude-code-subscription undo --data-dir "$D" >/dev/null
 [ ! -e "$HOME/.claude" ] && ok "subscription undo removes the file and the directory that apply created" || not_ok "subscription undo removes the file and the directory that apply created"
 
 # Without kit.env's hook token, apply refuses before it writes.

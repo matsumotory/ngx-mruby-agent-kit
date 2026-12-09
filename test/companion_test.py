@@ -184,7 +184,7 @@ tools = {t["name"]: t for t in (one or {}).get("tools_by_name", [])}
 check(tools.get("Bash", {}).get("n") == 1 and tools["Bash"]["ms"] == 120 and tools.get("Read", {}).get("fail") == 1
       and one["tools"] == 2 and one["tool_failures"] == 1,
       "OTLP: tool_result counts the tools, their time and their failures", json.dumps(tools))
-check(one is not None and one["rejected"] == 1 and tools.get("Edit", {}).get("rej") == 1
+check(one is not None and one["rejected"] == 1 and tools.get("Edit", {}).get("rej_user_reject") == 1
       and one["rejected_by"] == {"user_reject": 1}, "OTLP: tool_decision counts the rejected calls by source",
       json.dumps(one and one["rejected_by"]))
 check(one is not None and one["prompts"] == 1, "OTLP: user_prompt counts the prompt")
@@ -267,8 +267,30 @@ check("no-push-to-main" in reason, "rules: the reason names the rule", reason)
 check(all(((answer or {}).get("hookSpecificOutput") or {}).get("permissionDecision") != "allow"
           for _, answer in [pre_tool("s-hook", "Bash", {"command": "ls"})]), "rules: a call that goes on is never allowed by the kit")
 
+# Claude Code reports each rejection with its source; the kit's own stop
+# comes back as source hook and is counted once, as stopped by a rule.
+post_logs(export(
+    event("tool_decision", "s-hook", tool_name="Bash", decision="reject", source="hook"),
+    event("tool_decision", "s-hook", tool_name="Bash", decision="reject", source="user_reject"),
+    event("tool_decision", "s-hook", tool_name="Read", decision="reject", source="config"),
+    event("tool_decision", "s-hook", tool_name="Read", decision="reject", source="hook"),
+    event("tool_decision", "s-hook", tool_name="Glob", decision="reject", source="user_abort"),
+    event("tool_decision", "s-hook", tool_name="Glob", decision="reject", source="something-new")))
 s = summary()["telemetry"]
 hs_row = tel_session({"telemetry": s}, "s-hook")
+by_tool = {t["name"]: t for t in (hs_row or {}).get("tools_by_name", [])}
+bash = by_tool.get("Bash", {})
+check(bash.get("denied") == 5 and bash.get("rej_hook") == 1 and bash.get("rej_other_hook") == 0
+      and bash.get("rej_user_reject") == 1 and "rej" not in bash,
+      "decisions: a call that a rule stopped counts once, not again as a rejection by a hook", json.dumps(bash))
+read = by_tool.get("Read", {})
+check(read.get("rej_config") == 1 and read.get("rej_other_hook") == 1 and read.get("denied") == 0,
+      "decisions: a rejection by another hook and by a setting are named apart", json.dumps(read))
+glob = by_tool.get("Glob", {})
+check(glob.get("rej_user_abort") == 1 and glob.get("rej_other") == 1,
+      "decisions: a dismissed prompt and an unknown source are named apart", json.dumps(glob))
+check((hs_row or {}).get("rejected_by") == {"hook": 2, "user_reject": 1, "config": 1, "user_abort": 1, "other": 1},
+      "decisions: the session counts its rejections by documented source", json.dumps((hs_row or {}).get("rejected_by")))
 check(hs_row is not None and hs_row["project"] == "/work/app" and hs_row["denied"] == 9,
       "hooks: the session has its project from cwd and its stopped calls", json.dumps(hs_row))
 stopped = s["stopped_calls"]
@@ -345,6 +367,8 @@ st2, _, script = request("GET", "/dashboard/app.js")
 check(st == 200 and b"Reported by Claude Code" in page and b"Est. cost (list price)" in page,
       "dashboard: the section of this track, with the estimated cost named in its headers")
 check(st2 == 200 and b"it is not a bill" in script, "dashboard: the note says that the estimated cost is not a bill")
+check(b"refused at a prompt or by a setting" not in script and b"refused by another hook" in script
+      and b"stopped by a rule of the kit" in script, "dashboard: each rejection is named by its source")
 
 # --- nothing private is kept or shown
 s = summary()

@@ -21,9 +21,17 @@ the providers' real APIs, the API key track has been checked as follows:
   `chatgpt-account-id` header) is refused with 401 and is not sent to the
   provider.
 
-The subscription track has not been run with Claude Code yet: its tests
-send the telemetry events and hook inputs that Claude Code's documentation
-describes (read on 2026-12-09) to the kit, and check the answers.
+The subscription track has been checked with Claude Code 2.1.221, run
+from the Claude Agent SDK 0.2.190 for Python with the kit loaded as a
+local plugin and its user settings written by
+`agent-kit-connect claude-code-subscription apply`: its telemetry arrives
+as OTLP/HTTP JSON and is counted, the session of its hooks is the session
+of its telemetry, the token counts equal the usage that the SDK reports,
+and the plugin's hook ran and `no-push-to-main` stopped `git push origin
+main`, with the reason reaching Claude. Claude Code was connected to the
+provider directly with an API key. Claude Code sends its telemetry and
+runs its hooks whichever way it signs in, but the track has not been run
+with a subscription sign-in.
 
 ngx-mruby-agent-kit runs [ngx_mruby](https://github.com/matsumotory/ngx_mruby)
 (nginx with Ruby handlers) on your own machine, next to your coding agent,

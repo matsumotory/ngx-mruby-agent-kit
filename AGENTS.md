@@ -169,6 +169,14 @@ ready, and quote its last lines in the pull request. A check that cannot
 run on your machine is named in the pull request with the reason; it is
 not left to CI to find.
 
+A test that writes an agent's settings (Claude Code's, Codex's, the
+kit's state) points `HOME`, `CLAUDE_CONFIG_DIR`, `CODEX_HOME` and every
+`XDG_*` directory at a temporary directory before it runs anything, and
+stops when a path that it would write is outside that directory. The
+environment of a session may name a real configuration directory (Claude
+Code sets `CLAUDE_CONFIG_DIR` for its own configuration, for example), and
+a test that only changes `HOME` then writes the machine's settings.
+
 The checks need a POSIX shell, `git` and `python3`. Checks that start the
 proxy also need Docker with the Compose plugin; they never call a real
 provider's API, and they use mock upstreams instead, so that a run costs
