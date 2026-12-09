@@ -7,7 +7,9 @@ ROOT=$(cd "$(dirname "$0")/.." && pwd -P)
 T=$(mktemp -d "${TMPDIR:-/tmp}/agent-kit-settings.XXXXXX")
 trap 'rm -rf "$T"' EXIT
 export HOME="$T/home" CODEX_HOME="$T/home/.codex" AGENT_KIT_STATE_DIR="$T/state" AGENT_KIT_PORT=18499
-unset XDG_STATE_HOME
+# Claude Code's configuration directory of the machine must never be the
+# target: CLAUDE_CONFIG_DIR would point the user's settings there.
+unset XDG_STATE_HOME CLAUDE_CONFIG_DIR
 mkdir -p "$HOME"
 CONNECT="$ROOT/bin/agent-kit-connect"
 fails=0
@@ -126,6 +128,79 @@ rm -rf "$CODEX_HOME"
 "$CONNECT" codex apply --yes >/dev/null
 "$CONNECT" codex undo >/dev/null
 [ ! -e "$CODEX_HOME" ] && ok "codex undo removes what apply created" || not_ok "codex undo removes what apply created"
+
+# --- Claude Code, subscription track: ~/.claude/settings.json and the hook files
+mkdir -p "$AGENT_KIT_STATE_DIR" "$HOME/.claude"
+printf 'AGENT_KIT_PORT=18499\nAGENT_KIT_HOOK_TOKEN=test-hook-token-for-settings-0123\n' > "$AGENT_KIT_STATE_DIR/kit.env"
+U="$HOME/.claude/settings.json"
+D="$T/plugin-data"
+printf '{\n    "model": "opus",\n    "env": {"KEEP": "1"},\n    "permissions": {"allow": ["Bash(ls)"]}\n}' > "$U"
+chmod 600 "$U"
+cp -p "$U" "$T/before-user.json"
+out=$("$CONNECT" claude-code-subscription plan --data-dir "$D")
+case $out in *'"OTEL_EXPORTER_OTLP_LOGS_PROTOCOL": "http/json"'*'"OTEL_EXPORTER_OTLP_LOGS_ENDPOINT": "http://127.0.0.1:18499/otlp/v1/logs"'*'hook.curl'*) ok "subscription plan shows the telemetry lines and the hook file";; *) not_ok "subscription plan shows the telemetry lines and the hook file";; esac
+case $out in *test-hook-token*) not_ok "subscription plan does not show the hook token";; *) ok "subscription plan does not show the hook token";; esac
+same "$U" "$T/before-user.json" "subscription plan changes nothing"
+[ ! -e "$D" ] && ok "subscription plan writes no hook file" || not_ok "subscription plan writes no hook file"
+if "$CONNECT" claude-code-subscription apply --data-dir "$D" >/dev/null 2>&1; then not_ok "subscription apply without --yes fails"; else ok "subscription apply without --yes fails"; fi
+same "$U" "$T/before-user.json" "subscription apply without --yes changes nothing"
+"$CONNECT" claude-code-subscription apply --yes --data-dir "$D" >/dev/null
+v=$(python3 -I -c 'import json,sys; d=json.load(open(sys.argv[1])); e=d["env"]; print(e["CLAUDE_CODE_ENABLE_TELEMETRY"], e["OTEL_LOGS_EXPORTER"], e["OTEL_EXPORTER_OTLP_LOGS_PROTOCOL"], e["OTEL_EXPORTER_OTLP_LOGS_ENDPOINT"], e["KEEP"], d["model"])' "$U" || true)
+[ "$v" = "1 otlp http/json http://127.0.0.1:18499/otlp/v1/logs 1 opus" ] && ok "subscription apply sets the telemetry variables and keeps the rest" || not_ok "subscription apply sets the telemetry variables and keeps the rest ($v)"
+grep -q 'url = "http://127.0.0.1:18499/hooks/claude-code"' "$D/hook.curl" && grep -q 'Bearer test-hook-token-for-settings-0123' "$D/hook.curl" \
+  && ok "subscription apply writes the URL and the token into hook.curl" || not_ok "subscription apply writes the URL and the token into hook.curl"
+m=$(ls -l "$D/hook.curl" | cut -c1-10)
+[ "$m" = "-rw-------" ] && ok "hook.curl is readable by its owner only" || not_ok "hook.curl is readable by its owner only ($m)"
+[ ! -e "$D/hook-block-on-failure" ] && ok "the hook fails open by default" || not_ok "the hook fails open by default"
+"$CONNECT" claude-code-subscription apply --yes --block-on-failure --data-dir "$D" >/dev/null
+[ -e "$D/hook-block-on-failure" ] && ok "--block-on-failure makes the hook block" || not_ok "--block-on-failure makes the hook block"
+"$CONNECT" claude-code-subscription undo --data-dir "$D" >/dev/null
+same "$U" "$T/before-user.json" "subscription undo restores settings.json byte for byte"
+m=$(ls -l "$U" | cut -c1-10)
+[ "$m" = "-rw-------" ] && ok "subscription undo restores the mode" || not_ok "subscription undo restores the mode ($m)"
+[ ! -e "$D/hook.curl" ] && [ ! -e "$D/hook-block-on-failure" ] && ok "subscription undo removes the hook files" || not_ok "subscription undo removes the hook files"
+
+# Claude Code saves a setting of its own after apply: undo keeps it.
+"$CONNECT" claude-code-subscription apply --yes --data-dir "$D" >/dev/null
+python3 -I -c 'import json,sys; p=sys.argv[1]; d=json.load(open(p)); d["permissions"]["allow"].append("Bash(make)"); open(p,"w").write(json.dumps(d, indent=2))' "$U"
+"$CONNECT" claude-code-subscription undo --data-dir "$D" >/dev/null && ok "subscription undo accepts a file that the agent changed" || not_ok "subscription undo accepts a file that the agent changed"
+v=$(python3 -I -c 'import json,sys; d=json.load(open(sys.argv[1])); print(sorted(d["env"]), d["permissions"]["allow"], d["model"])' "$U")
+[ "$v" = "['KEEP'] ['Bash(ls)', 'Bash(make)'] opus" ] && ok "subscription undo removes only its variables" || not_ok "subscription undo removes only its variables ($v)"
+cp -p "$T/before-user.json" "$U"
+
+# An edited variable: undo refuses, and --force restores the copy.
+"$CONNECT" claude-code-subscription apply --yes --data-dir "$D" >/dev/null
+python3 -I -c 'import json,sys; p=sys.argv[1]; d=json.load(open(p)); d["env"]["OTEL_LOGS_EXPORTER"]="console"; open(p,"w").write(json.dumps(d))' "$U"
+cp -p "$U" "$T/edited-user.json"
+if "$CONNECT" claude-code-subscription undo --data-dir "$D" >/dev/null 2>&1; then not_ok "subscription undo refuses an edited variable"; else ok "subscription undo refuses an edited variable"; fi
+same "$U" "$T/edited-user.json" "the refused subscription undo leaves settings.json"
+"$CONNECT" claude-code-subscription undo --force --data-dir "$D" >/dev/null
+same "$U" "$T/before-user.json" "subscription undo --force restores the copy"
+
+# Telemetry already exported elsewhere: apply refuses and changes nothing.
+printf '{"env": {"OTEL_EXPORTER_OTLP_ENDPOINT": "https://collector.example.test"}}\n' > "$U"
+cp -p "$U" "$T/other.json"
+if "$CONNECT" claude-code-subscription apply --yes --data-dir "$D" >/dev/null 2>&1; then not_ok "subscription apply refuses a collector of the user"; else ok "subscription apply refuses a collector of the user"; fi
+same "$U" "$T/other.json" "the refused subscription apply leaves settings.json"
+
+# No settings.json and no ~/.claude: undo removes what apply created.
+rm -rf "$HOME/.claude"
+"$CONNECT" claude-code-subscription apply --yes --data-dir "$D" >/dev/null
+[ -f "$U" ] && ok "subscription apply creates settings.json" || not_ok "subscription apply creates settings.json"
+"$CONNECT" claude-code-subscription undo --data-dir "$D" >/dev/null
+[ ! -e "$HOME/.claude" ] && ok "subscription undo removes the file and the directory that apply created" || not_ok "subscription undo removes the file and the directory that apply created"
+
+# Without kit.env's hook token, apply refuses before it writes.
+rm "$AGENT_KIT_STATE_DIR/kit.env"
+if "$CONNECT" claude-code-subscription apply --yes --data-dir "$D" >/dev/null 2>&1; then not_ok "subscription apply needs the hook token"; else ok "subscription apply needs the hook token"; fi
+[ ! -e "$HOME/.claude" ] && ok "the refused subscription apply writes no settings" || not_ok "the refused subscription apply writes no settings"
+
+# CLAUDE_CONFIG_DIR moves the user's settings, as it moves Claude Code's.
+printf 'AGENT_KIT_HOOK_TOKEN=test-hook-token-for-settings-0123\n' > "$AGENT_KIT_STATE_DIR/kit.env"
+CLAUDE_CONFIG_DIR="$T/config" "$CONNECT" claude-code-subscription apply --yes --data-dir "$D" >/dev/null
+[ -f "$T/config/settings.json" ] && [ ! -e "$HOME/.claude" ] && ok "subscription apply follows CLAUDE_CONFIG_DIR" || not_ok "subscription apply follows CLAUDE_CONFIG_DIR"
+CLAUDE_CONFIG_DIR="$T/config" "$CONNECT" claude-code-subscription undo --data-dir "$D" >/dev/null
+[ ! -e "$T/config" ] && ok "subscription undo follows CLAUDE_CONFIG_DIR" || not_ok "subscription undo follows CLAUDE_CONFIG_DIR"
 
 echo "settings_test: $fails failure(s)"
 [ "$fails" -eq 0 ]
