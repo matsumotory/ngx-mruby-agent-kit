@@ -40,7 +40,7 @@ if ! grep -q '^AGENT_KIT_HOOK_TOKEN=' "$ENV_FILE"; then
   umask 077
   cat >> "$ENV_FILE" <<END
 
-# The subscription track (Claude Code's telemetry and hooks).
+# The subscription track (the telemetry and hooks of Claude Code and Codex).
 # The token of the hook endpoint; the setup copies it into the plugin's
 # data directory. Keep it private.
 AGENT_KIT_HOOK_TOKEN=$hook_token
@@ -49,13 +49,26 @@ AGENT_KIT_RULES=no-push-to-main
 # For the rule mcp-allow-list: the MCP servers (server) and tools
 # (server__tool) that may run, separated by commas.
 AGENT_KIT_MCP_ALLOW=
-# Thresholds of the day (UTC), from the telemetry of every session: a
-# warning, or a stop of the prompts. Tokens, or the estimated cost at list
-# price in US dollars; empty for none.
+# Thresholds of the day (UTC), from the telemetry of every session of an
+# agent, each agent apart: a warning, or a stop of the prompts. Tokens, or
+# the estimated cost in US dollars; empty for none.
 AGENT_KIT_DAY_WARN_TOKENS=
 AGENT_KIT_DAY_STOP_TOKENS=
 AGENT_KIT_DAY_WARN_COST_USD=
 AGENT_KIT_DAY_STOP_COST_USD=
+END
+fi
+# The thresholds on the plan usage, added to a kit.env of an earlier
+# version as well.
+if ! grep -q '^AGENT_KIT_PLAN_WARN_PERCENT=' "$ENV_FILE"; then
+  cat >> "$ENV_FILE" <<END
+
+# Thresholds of the prompts on the plan usage of Claude Code (the used
+# share of the five-hour or the seven-day window, which the status line
+# option of the subscription setup sends): a warning, or a stop, in percent
+# from 1 to 100; empty for none.
+AGENT_KIT_PLAN_WARN_PERCENT=
+AGENT_KIT_PLAN_STOP_PERCENT=
 END
 fi
 mkdir -p "$STATE/rules" "$STATE/mcp"

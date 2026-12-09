@@ -1,20 +1,31 @@
 #!/bin/sh
-# The command of the kit's Claude Code hooks (claude-code/hooks/hooks.json):
-# it posts the hook's JSON input, which arrives on its standard input, to
-# the hook endpoint of the local ngx_mruby, and prints the answer for
-# Claude Code.
+# The command of the kit's hooks: claude-code/hooks/hooks.json runs it with
+# the argument claude-code, codex/hooks/hooks.json with codex. It posts the
+# hook's JSON input, which arrives on its standard input, to the hook
+# endpoint of the local ngx_mruby, and prints the answer for the agent.
 #
-# The URL and the hook token come from hook.curl in the plugin's data
-# directory (CLAUDE_PLUGIN_DATA), which the setup of the subscription
-# track writes; without it, the hook does nothing. The token goes to curl
-# in that file, never on a command line.
+# The URL and the hook token come from hook.curl, which the setup of the
+# subscription track writes; without it, the hook does nothing. Claude
+# Code's is in the plugin's data directory (CLAUDE_PLUGIN_DATA). Codex's is
+# in the directory codex of the kit's state directory: Codex also sets
+# CLAUDE_PLUGIN_DATA for a plugin's hook, but to a directory whose place
+# depends on the plugin's format, which the setup cannot name. The token
+# goes to curl in that file, never on a command line.
 #
 # When the proxy does not answer within 3 seconds, or answers with an
 # error, the hook prints nothing and exits 0, so that the tool call or the
 # prompt goes on (fail open). When the setup was asked to block instead,
 # it writes hook-block-on-failure beside hook.curl, and the hook then exits
-# 2, which stops the tool call or the prompt.
-data=${CLAUDE_PLUGIN_DATA:-}
+# 2 with the reason on its standard error, which stops the tool call or the
+# prompt in both agents.
+case ${1:-claude-code} in
+  codex)
+    data=${AGENT_KIT_STATE_DIR:-${XDG_STATE_HOME:-$HOME/.local/state}/ngx-mruby-agent-kit}/codex
+    ;;
+  *)
+    data=${CLAUDE_PLUGIN_DATA:-}
+    ;;
+esac
 [ -n "$data" ] && [ -f "$data/hook.curl" ] || exit 0
 if out=$(curl -sS --fail --connect-timeout 1 --max-time 3 -K "$data/hook.curl" \
     -H 'Content-Type: application/json' --data-binary @- 2>/dev/null); then
@@ -22,7 +33,7 @@ if out=$(curl -sS --fail --connect-timeout 1 --max-time 3 -K "$data/hook.curl" \
   exit 0
 fi
 if [ -f "$data/hook-block-on-failure" ]; then
-  echo "ngx-mruby-agent-kit: the local proxy did not answer the hook, and the hook is set to block when that happens. Start it with agent-kit-start, or run the setup again to let calls go on." >&2
+  echo "ngx-mruby-agent-kit: the local proxy did not answer the hook, and the hook is set to block when that happens. Start it with agent-kit-start, or run the subscription setup again to let calls go on." >&2
   exit 2
 fi
 exit 0

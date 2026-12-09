@@ -387,6 +387,6 @@ module Kit
   def not_found(r)
     Nginx::Var.new.kit_api = 'none'
     plain_error(r, 404, 'not found: this proxy serves /v1/messages, /v1/responses, /v1/models, /otlp/v1/logs, ' \
-                         '/hooks/claude-code, /mcp/<name>, /api/summary and /')
+                         '/hooks/claude-code, /hooks/codex, /mcp/<name>, /api/summary and /')
   end
 end

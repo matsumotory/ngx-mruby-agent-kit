@@ -1,7 +1,8 @@
 # The rules for tool calls, written in Ruby (nginx.conf runs this file
-# once, after kit.rb). Claude Code asks the kit before each tool call
-# (a PreToolUse hook, hooks.rb); each rule in force looks at the call and
-# either stops it, with a reason that Claude reads, or lets it go on.
+# once, after kit.rb). Claude Code and Codex ask the kit before each tool
+# call (a PreToolUse hook, hooks.rb); each rule in force looks at the call
+# and either stops it, with a reason that the model reads, or lets it go
+# on.
 #
 # A rule only stops a call. It never allows one: the agent's own
 # permission settings and prompts stay in force, and the rules add to them.
@@ -28,15 +29,19 @@ module Kit
     # One tool call, as the PreToolUse hook gives it. The input is read in
     # memory only; the kit never stores or logs it.
     class Call
-      attr_reader :tool, :input, :cwd, :session, :scratchpad, :mcp_server
+      attr_reader :tool, :input, :cwd, :session, :scratchpad, :mcp_server, :agent
 
-      def initialize(tool, input, cwd, session, scratchpad, mcp_server)
+      # agent is "claude-code" or "codex". Codex names its shell tool Bash,
+      # with the command in tool_input.command, as Claude Code does
+      # (codex-rs/hooks/src/events/pre_tool_use.rs of openai/codex).
+      def initialize(tool, input, cwd, session, scratchpad, mcp_server, agent = 'claude-code')
         @tool = tool.to_s
         @input = input.is_a?(Hash) ? input : {}
         @cwd = cwd.to_s
         @session = session.to_s
         @scratchpad = scratchpad.to_s
         @mcp_server = mcp_server.to_s
+        @agent = agent.to_s
       end
 
       # The command of a Bash (or PowerShell) call, or "".
