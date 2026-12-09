@@ -30,15 +30,30 @@ if not VALUES:
     sys.exit("companion_test: AGENT_KIT_TEST_VALUES is not set; test/run.sh names the file of the run's values")
 
 
+# The values that this test knows: the tokens of test/run.sh and the values
+# that the test makes. check() prints none of them, also when it fails.
+KNOWN = []
+
+
 def record(*values):
+    KNOWN.extend(values)
     with open(VALUES, "a") as f:
         f.write("".join(v + "\n" for v in values))
+
+
+def hide(text):
+    """Returns text with each known value replaced by <made value>."""
+    text = str(text)
+    for value in sorted(KNOWN, key=len, reverse=True):
+        text = text.replace(value, "<made value>")
+    return text
 
 
 def env_token(name):
     value = os.environ.get(name, "")
     if len(value) < 16:
         sys.exit(f"companion_test: {name} is not set; test/run.sh makes it for each run")
+    KNOWN.append(value)
     return value
 
 
@@ -59,9 +74,9 @@ failures = []
 
 def check(cond, name, detail=""):
     if cond:
-        print(f"ok - {name}")
+        print(f"ok - {hide(name)}")
     else:
-        print(f"not ok - {name} {detail}")
+        print(f"not ok - {hide(name)} {hide(detail)}")
         failures.append(name)
 
 

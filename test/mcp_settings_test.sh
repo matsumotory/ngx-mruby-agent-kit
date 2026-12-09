@@ -35,8 +35,16 @@ for f in $(python3 -I -B -c 'import sys; sys.path.insert(0, sys.argv[1]); import
   inside "$f" "a file that agent-kit-mcp reads or writes"
 done
 fails=0
-ok() { echo "ok - $1"; }
-not_ok() { echo "not ok - $1"; fails=$((fails + 1)); }
+# The values made for this run (hex, separated by spaces). ok and not_ok
+# print each of them as <made value>, also in the details of a failure.
+MADE=${MADE:-}
+hide() {
+  h=$1
+  for v in $MADE; do h=$(printf '%s\n' "$h" | sed "s/$v/<made value>/g"); done
+  printf '%s' "$h"
+}
+ok() { echo "ok - $(hide "$1")"; }
+not_ok() { echo "not ok - $(hide "$1")"; fails=$((fails + 1)); }
 same() { if cmp -s "$1" "$2"; then ok "$3"; else not_ok "$3"; fi; }
 has() { case $1 in *"$2"*) return 0;; esac; return 1; }
 # The header values, the key in a URL's query and the key in a URL's path,
@@ -50,6 +58,7 @@ QK=$(rand)
 PK=$(rand)
 # test/run.sh searches the output of the run for each of them.
 printf '%s\n' "$SECRET1" "$SECRET2" "$SECRET3" "$QK" "$PK" >> "${AGENT_KIT_TEST_VALUES:?test/run.sh names the file of the values of the run}"
+MADE="$SECRET1 $SECRET2 $SECRET3 $QK $PK"
 no_secret() {
   if has "$1" "$SECRET1" || has "$1" "$SECRET2" || has "$1" "$SECRET3" || has "$1" "$QK"; then not_ok "$2"; else ok "$2"; fi
 }

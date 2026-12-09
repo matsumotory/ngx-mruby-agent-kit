@@ -40,9 +40,18 @@ inside "$("$CONNECT" antigravity-hooks plan | sed -n '1{s/^Apply writes //;s/ (m
 # output of the run for it (AGENT_KIT_TEST_VALUES).
 HT=$(od -An -N8 -tx1 /dev/urandom | tr -d ' \n')
 printf '%s\n' "$HT" >> "${AGENT_KIT_TEST_VALUES:?test/run.sh names the file of the values of the run}"
+MADE=$HT
 fails=0
-ok() { echo "ok - $1"; }
-not_ok() { echo "not ok - $1"; fails=$((fails + 1)); }
+# The values made for this run (hex, separated by spaces). ok and not_ok
+# print each of them as <made value>, also in the details of a failure.
+MADE=${MADE:-}
+hide() {
+  h=$1
+  for v in $MADE; do h=$(printf '%s\n' "$h" | sed "s/$v/<made value>/g"); done
+  printf '%s' "$h"
+}
+ok() { echo "ok - $(hide "$1")"; }
+not_ok() { echo "not ok - $(hide "$1")"; fails=$((fails + 1)); }
 same() { if cmp -s "$1" "$2"; then ok "$3"; else not_ok "$3"; fi; }
 
 # --- Claude Code, with a settings.local.json that has its own formatting

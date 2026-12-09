@@ -32,7 +32,7 @@ leaked_lines() {
 if [ -z "${AGENT_KIT_TEST_VALUES:-}" ]; then
   W=$(mktemp -d "${TMPDIR:-/tmp}/agent-kit-run.XXXXXX")
   : > "$W/values"
-  { AGENT_KIT_TEST_VALUES="$W/values" sh "$ROOT/test/run.sh" "$@"; echo $? > "$W/status"; } 2>&1 | tee "$W/output"
+  { AGENT_KIT_TEST_VALUES="$W/values" sh "$ROOT/test/run.sh" "$@" && s=0 || s=$?; echo "$s" > "$W/status"; } 2>&1 | tee "$W/output"
   status=$(cat "$W/status")
   echo "== no value made for the run is in its output"
   # The search finds a value of any length, at the start, in the middle and
@@ -269,8 +269,14 @@ if [ "$status" -eq 0 ]; then
     "$COMPOSE logs --no-log-prefix proxy" "$COMPOSE" "$STATE" || status=$?
 fi
 if [ "$status" -ne 0 ]; then
-  echo "== the proxy's error log"
-  $COMPOSE logs --no-log-prefix proxy 2>&1 | grep -v '^{' | tail -40
+  echo "== the proxy's error log, with each value made for the run as <made value>"
+  $COMPOSE logs --no-log-prefix proxy 2>&1 | grep -v '^{' | tail -40 | python3 -I -c '
+import sys
+values = sorted({l.strip() for l in open(sys.argv[1]) if l.strip()}, key=len, reverse=True)
+text = sys.stdin.read()
+for v in values:
+    text = text.replace(v, "<made value>")
+sys.stdout.write(text)' "$AGENT_KIT_TEST_VALUES"
   exit "$status"
 fi
 
