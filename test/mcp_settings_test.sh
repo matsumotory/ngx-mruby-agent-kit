@@ -35,16 +35,32 @@ for f in $(python3 -I -B -c 'import sys; sys.path.insert(0, sys.argv[1]); import
   inside "$f" "a file that agent-kit-mcp reads or writes"
 done
 fails=0
-ok() { echo "ok - $1"; }
-not_ok() { echo "not ok - $1"; fails=$((fails + 1)); }
+# The values made for this run (hex, separated by spaces). ok and not_ok
+# print each of them as <made value>, also in the details of a failure.
+MADE=${MADE:-}
+hide() {
+  h=$1
+  for v in $MADE; do h=$(printf '%s\n' "$h" | sed "s/$v/<made value>/g"); done
+  printf '%s' "$h"
+}
+ok() { echo "ok - $(hide "$1")"; }
+not_ok() { echo "not ok - $(hide "$1")"; fails=$((fails + 1)); }
 same() { if cmp -s "$1" "$2"; then ok "$3"; else not_ok "$3"; fi; }
 has() { case $1 in *"$2"*) return 0;; esac; return 1; }
-# The header values of the tests: none of them may be printed or copied.
-SECRET1=SECRET-HEADER-VALUE-1a2b
-SECRET2=SECRET-HEADER-VALUE-3c4d
-SECRET3=SECRET-HEADER-VALUE-5e6f
+# The header values, the key in a URL's query and the key in a URL's path,
+# made for this run from random values: none of them may be printed or
+# copied.
+rand() { od -An -N8 -tx1 /dev/urandom | tr -d ' \n'; }
+SECRET1=$(rand)
+SECRET2=$(rand)
+SECRET3=$(rand)
+QK=$(rand)
+PK=$(rand)
+# test/run.sh searches the output of the run for each of them.
+printf '%s\n' "$SECRET1" "$SECRET2" "$SECRET3" "$QK" "$PK" >> "${AGENT_KIT_TEST_VALUES:?test/run.sh names the file of the values of the run}"
+MADE="$SECRET1 $SECRET2 $SECRET3 $QK $PK"
 no_secret() {
-  if has "$1" "$SECRET1" || has "$1" "$SECRET2" || has "$1" "$SECRET3" || has "$1" "QUERYKEY"; then not_ok "$2"; else ok "$2"; fi
+  if has "$1" "$SECRET1" || has "$1" "$SECRET2" || has "$1" "$SECRET3" || has "$1" "$QK"; then not_ok "$2"; else ok "$2"; fi
 }
 no_copy() {
   if grep -r -l -e "$SECRET1" -e "$SECRET2" -e "$SECRET3" "$AGENT_KIT_STATE_DIR" >/dev/null 2>&1; then not_ok "$1"; else ok "$1"; fi
@@ -62,7 +78,7 @@ cat > "$P/.mcp.json" <<EOF
   "mcpServers": {
     "docs": {
       "type": "http",
-      "url": "https://docs.example.test/mcp?key=QUERYKEY",
+      "url": "https://docs.example.test/mcp?key=$QK",
       "headers": { "Authorization": "Bearer $SECRET1" }
     },
     "open": { "type": "http", "url": "https://open.example.test/mcp" },
@@ -90,12 +106,12 @@ v=$(python3 -I -c 'import json,sys; d=json.load(open(sys.argv[1]))["mcpServers"]
 python3 -I -c '
 import sys
 a, b = open(sys.argv[1], "rb").read(), open(sys.argv[2], "rb").read()
-old, new = b"\"https://docs.example.test/mcp?key=QUERYKEY\"", b"\"http://127.0.0.1:18499/mcp/docs\""
-sys.exit(0 if a.replace(old, new) == b else 1)' "$T/before.mcp.json" "$P/.mcp.json" \
+old, new = b"\"https://docs.example.test/mcp?key=" + sys.argv[3].encode() + b"\"", b"\"http://127.0.0.1:18499/mcp/docs\""
+sys.exit(0 if a.replace(old, new) == b else 1)' "$T/before.mcp.json" "$P/.mcp.json" "$QK" \
   && ok "apply changes the URL's value and no other byte" || not_ok "apply changes the URL's value and no other byte"
 m=$(ls -l "$P/.mcp.json" | cut -c1-10)
 [ "$m" = "-rw-r-----" ] && ok "apply keeps the mode" || not_ok "apply keeps the mode ($m)"
-[ "$(reg docs)" = '{"allow": ["echo", "search"], "url": "https://docs.example.test/mcp?key=QUERYKEY"}' ] \
+[ "$(reg docs)" = "{\"allow\": [\"echo\", \"search\"], \"url\": \"https://docs.example.test/mcp?key=$QK\"}" ] \
   && ok "apply registers the server's URL and the allow-list in the kit" || not_ok "apply registers the server's URL and the allow-list in the kit ($(reg docs))"
 m=$(ls -l "$AGENT_KIT_STATE_DIR/mcp/servers.json" | cut -c1-10)
 [ "$m" = "-rw-------" ] && ok "servers.json is readable by its owner only" || not_ok "servers.json is readable by its owner only ($m)"
@@ -113,7 +129,7 @@ has "$out" "nothing to undo" && ok "a second undo does nothing" || not_ok "a sec
 python3 -I -c 'import json,sys; p=sys.argv[1]; d=json.load(open(p)); d["mcpServers"]["new"]={"type":"http","url":"https://new.example.test/mcp","headers":{"X":"y"}}; open(p,"w").write(json.dumps(d, indent=4))' "$P/.mcp.json"
 "$MCP" connect claude-code docs undo --project "$P" >/dev/null && ok "undo accepts a file rewritten after apply" || not_ok "undo accepts a file rewritten after apply"
 v=$(python3 -I -c 'import json,sys; d=json.load(open(sys.argv[1]))["mcpServers"]; print(d["docs"]["url"], sorted(d))' "$P/.mcp.json")
-[ "$v" = "https://docs.example.test/mcp?key=QUERYKEY ['docs', 'local', 'new', 'open']" ] && ok "undo puts the URL back and keeps the later change" || not_ok "undo puts the URL back and keeps the later change ($v)"
+[ "$v" = "https://docs.example.test/mcp?key=$QK ['docs', 'local', 'new', 'open']" ] && ok "undo puts the URL back and keeps the later change" || not_ok "undo puts the URL back and keeps the later change ($v)"
 cp -p "$T/before.mcp.json" "$P/.mcp.json"
 
 # The URL was edited after apply: undo refuses and changes nothing.
@@ -138,7 +154,7 @@ cat > "$CJ" <<EOF
 {"numStartups": 3, "mcpServers": {"tracker": {"type": "http", "url": "https://tracker.example.test/mcp",
  "headers": {"X-Api-Key": "$SECRET2"}},
  "plain": {"type": "http", "url": "https://plain.example.test/", "headers": {"X-Api-Key": "$SECRET2"}},
- "q": {"type": "http", "url": "https://q.example.test/mcp?key=QUERYKEY", "headers": {"X-Api-Key": "$SECRET2"}},
+ "q": {"type": "http", "url": "https://q.example.test/mcp?key=$QK", "headers": {"X-Api-Key": "$SECRET2"}},
  "h": {"type": "http", "url": "https://h.example.test/mcp", "headers": {"X-Team": "$SECRET1"},
        "headersHelper": "/x/helper.sh"},
  "docs": {"type": "http", "url": "https://docs-user.example.test/mcp", "headers": {"X": "$SECRET1"}}},
@@ -176,7 +192,7 @@ same "$CJ" "$T/before.claude.json" "~/.claude.json stays unchanged through apply
 "$MCP" connect claude-code q apply --yes --project "$P" >/dev/null
 out=$("$MCP" connect claude-code q undo --project "$P")
 no_secret "$out" "the undo of a URL with a query prints no key"
-has "$out" "\"\$($ROOT/bin/agent-kit-mcp url q)\"" && [ "$("$MCP" url q)" = "https://q.example.test/mcp?key=QUERYKEY" ] \
+has "$out" "\"\$($ROOT/bin/agent-kit-mcp url q)\"" && [ "$("$MCP" url q)" = "https://q.example.test/mcp?key=$QK" ] \
   && ok "after undo, the printed command reads the URL with its query from the kit" || not_ok "after undo, the printed command reads the URL with its query from the kit ($out)"
 "$MCP" remove q >/dev/null
 # A URL without a path or a query is printed, and the server is removed.
@@ -280,9 +296,9 @@ if "$MCP" add loop http://127.0.0.1:18499/mcp/notes >/dev/null 2>&1; then not_ok
 if "$MCP" add creds https://user:pw@notes.example.test/mcp >/dev/null 2>&1; then not_ok "add refuses user information in the URL"; else ok "add refuses user information in the URL"; fi
 out=$("$MCP" list)
 has "$out" "notes: https://notes.example.test/… -> http://127.0.0.1:18499/mcp/notes" && ok "list shows the registration, without the URL's path" || not_ok "list shows the registration, without the URL's path ($out)"
-"$MCP" add keyed https://k.example.test/api/s/PATHKEY/mcp >/dev/null
+"$MCP" add keyed "https://k.example.test/api/s/$PK/mcp" >/dev/null
 out=$("$MCP" list)
-has "$out" "PATHKEY" && not_ok "list shows no key in a URL's path" || ok "list shows no key in a URL's path"
+has "$out" "$PK" && not_ok "list shows no key in a URL's path" || ok "list shows no key in a URL's path"
 "$MCP" remove keyed >/dev/null
 "$MCP" remove notes >/dev/null
 [ "$(reg notes)" = none ] && ok "remove removes the registration" || not_ok "remove removes the registration"

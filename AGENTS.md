@@ -181,6 +181,30 @@ environment of a session may name a real configuration directory (Claude
 Code sets `CLAUDE_CONFIG_DIR` for its own configuration, for example), and
 a test that only changes `HOME` then writes the machine's settings.
 
+Tests make their credentials when they run. No file of the repository
+holds a string that looks like a key or a token: not a test, not a
+sample, not a document, and not as a dummy. A value in the form of a real
+key sets off secret scanners, and a reader has to make sure that it is not
+real. A test needs only values that it knows itself (it compares what it
+sent with what reached the mock upstream, and looks for it in the logs,
+the dashboard and the error messages), so values made at run time are
+enough: `test/run.sh` makes the kit's tokens for each run and passes them
+in the environment, a test stops without them, and each test makes the
+providers' keys from random values. A test writes a prefix only where
+`classify` in `proxy/providers/*.rb` decides the kind of a credential by
+it (`sk-ant-`, `sk-ant-oat`, `sk-`, `eyJ` and the like), or where a case
+is about one documented form of key (`sk-ant-usr-`, which the proxy must
+accept like any `sk-ant-` key), and the random value follows it; it never
+writes the body of a key. A document that shows where a key goes
+describes it, as in `<your Gemini API key>`. `sh test/run.sh` fails when a
+tracked file holds a value in the form of a provider's key or token, or
+in the form that the tests make, a prefix followed by random hex
+(`test/check_files.py`). The output of a run is public too (CI's log): a
+check's name and its message never show a value made for the run. Each
+test writes the values that it makes into the file that
+`AGENT_KIT_TEST_VALUES` names, and `sh test/run.sh` fails when its output
+holds one of them.
+
 The checks need a POSIX shell, `git` and `python3`. Checks that start the
 proxy also need Docker with the Compose plugin; they never call a real
 provider's API, and they use mock upstreams instead, so that a run costs

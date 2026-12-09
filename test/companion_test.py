@@ -3,8 +3,8 @@ the rules and the thresholds of the day (test/run.sh starts the proxy).
 
     python3 -I test/companion_test.py PROXY_PORT LOG_COMMAND
 
-The proxy runs with the settings that test/run.sh exports: the hook token
-below, every built-in rule in force, AGENT_KIT_MCP_ALLOW=docs,tracker__read_issue,
+The proxy runs with the settings that test/run.sh exports: the control
+and hook tokens that it makes for the run, every built-in rule in force, AGENT_KIT_MCP_ALLOW=docs,tracker__read_issue,
 a warning at 5000 tokens of the day and a stop at an estimated 0.5 USD, and
 the user rules of test/rules/. The events and hook inputs follow the
 examples and field lists of Claude Code's documentation (monitoring-usage
@@ -20,8 +20,48 @@ import tempfile
 PROXY = int(sys.argv[1])
 LOG_COMMAND = sys.argv[2]
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-HOOK_TOKEN = "test-hook-token-0123456789abcdef"
-CONTROL_TOKEN = "test-control-token-0123456789abcdef"
+
+
+# test/run.sh names a file in AGENT_KIT_TEST_VALUES, and searches the output
+# of the run for each value that a test writes there: no value made for the
+# run may be printed, in a check's name or in its message.
+VALUES = os.environ.get("AGENT_KIT_TEST_VALUES", "")
+if not VALUES:
+    sys.exit("companion_test: AGENT_KIT_TEST_VALUES is not set; test/run.sh names the file of the run's values")
+
+
+# The values that this test knows: the tokens of test/run.sh and the values
+# that the test makes. check() prints none of them, also when it fails.
+KNOWN = []
+
+
+def record(*values):
+    KNOWN.extend(values)
+    with open(VALUES, "a") as f:
+        f.write("".join(v + "\n" for v in values))
+
+
+def hide(text):
+    """Returns text with each known value replaced by <made value>."""
+    text = str(text)
+    for value in sorted(KNOWN, key=len, reverse=True):
+        text = text.replace(value, "<made value>")
+    return text
+
+
+def env_token(name):
+    value = os.environ.get(name, "")
+    if len(value) < 16:
+        sys.exit(f"companion_test: {name} is not set; test/run.sh makes it for each run")
+    KNOWN.append(value)
+    return value
+
+
+HOOK_TOKEN = env_token("AGENT_KIT_HOOK_TOKEN")
+CONTROL_TOKEN = env_token("AGENT_KIT_CONTROL_TOKEN")
+# A token that differs from the hook token in its last character.
+WRONG_TOKEN = HOOK_TOKEN[:-1] + ("1" if HOOK_TOKEN[-1] == "0" else "0")
+record(WRONG_TOKEN)
 
 # Values that must never reach the summary or the proxy's log.
 EMAIL = "person@example.test"
@@ -34,9 +74,9 @@ failures = []
 
 def check(cond, name, detail=""):
     if cond:
-        print(f"ok - {name}")
+        print(f"ok - {hide(name)}")
     else:
-        print(f"not ok - {name} {detail}")
+        print(f"not ok - {hide(name)} {hide(detail)}")
         failures.append(name)
 
 
@@ -53,7 +93,7 @@ def request(method, path, headers=None, body=None, host=None):
     data = r.read()
     hs = {k.lower(): v for k, v in r.getheaders()}
     c.close()
-    check(not any(k.startswith("access-control-") for k in hs), f"no CORS header on {method} {path}")
+    check(not any(k.startswith("access-control-") for k in hs), f"no CORS header on {method} {path.split('?', 1)[0]}")
     return r.status, hs, data
 
 
@@ -219,7 +259,7 @@ check(tel_session(summary(), "s-tel-1")["requests"] == 2, "OTLP: refused exports
 # --- the hook endpoint: the token, Host and Origin
 st, _, _ = hook({"hook_event_name": "PreToolUse"}, token=None)
 check(st == 401, "hook: no token is refused with 401")
-st, _, _ = hook({"hook_event_name": "PreToolUse"}, token="test-hook-token-0123456789abcdeX")
+st, _, _ = hook({"hook_event_name": "PreToolUse"}, token=WRONG_TOKEN)
 check(st == 401, "hook: a wrong token is refused with 401")
 st, _, _ = hook({"hook_event_name": "PreToolUse"}, token=CONTROL_TOKEN)
 check(st == 401, "hook: the control token is not the hook token")

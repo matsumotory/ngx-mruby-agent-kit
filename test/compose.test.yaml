@@ -37,7 +37,7 @@ services:
     image: python:3.13-slim
     init: true
     command: ["python3", "-I", "/mock/mock_mcp.py", "--bind", "0.0.0.0", "--port", "9100",
-              "--token", "test-mcp-token-0123456789abcdef", "--sse-pause", "1"]
+              "--token", "${AGENT_KIT_TEST_MCP_TOKEN:?test/run.sh makes the token of each run}", "--sse-pause", "1"]
     volumes:
       - ./test/mock_mcp.py:/mock/mock_mcp.py:ro
     ports:
