@@ -38,6 +38,13 @@ sh test/settings_test.sh
 echo "== the commands that post to the kit bypass a proxy of the environment"
 python3 -I test/noproxy_test.py
 
+echo "== the dashboard, on a fixed summary"
+if command -v node >/dev/null 2>&1; then
+  node test/dashboard_test.js
+else
+  echo "not ok - the dashboard test needs node"; exit 1
+fi
+
 echo "== MCP servers: setup and undo of each agent"
 sh test/mcp_settings_test.sh
 

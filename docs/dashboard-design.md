@@ -72,8 +72,10 @@ text was not at hand. Nothing here rests on them.
 1. **What needs action comes first, in words, with what to do.** The
    section "Needs attention" stays first and lists, for both tracks, each
    thing that stops or fails the agent with its next step (Few, rule 5;
-   the reading task above). A stopped tool call is listed there only when
-   it is recent (the last hour); older ones stay in their own list.
+   the reading task above). The tool calls that the rules stopped in the
+   last hour are one item there, with their number per agent and the time
+   of the last; each call is a row of its own list, which shows the 10
+   newest.
 2. **Red only for the words that need action, never as the only mark.**
    The words themselves say "stopped" or "refused"; red is added to them
    (WCAG 1.4.1; Few, rules 3 to 5). No other color carries meaning. No red
@@ -94,7 +96,11 @@ text was not at hand. Nothing here rests on them.
    Claude Code computed (Claude Code's `/usage` page), or the cost of a
    turn that Codex reports when it knows it (`codex.turn_cost`). Neither
    is a bill or what a subscription is charged. A Codex session without a
-   priced turn says "not reported", not $0.
+   priced turn says "not reported", not $0, and one with priced turns says
+   under its figure how many turns the figure covers. A project's figure is
+   the sum of its sessions, with what the sum covers or leaves out under it
+   (the priced turns of Codex, the Codex sessions without one); a project
+   of Codex sessions without a priced turn says "not reported".
 6. **Non-data parts just visible enough.** Rules between rows in the line
    color, headers in the muted color, no backgrounds (Few, rule 7).
 7. **Narrow screens reflow to one column without horizontal scrolling.**
@@ -113,9 +119,14 @@ text was not at hand. Nothing here rests on them.
    words under "Needs attention".
 10. **A threshold is shown with what it is compared to.** The plan usage
    lists each window with its used share, the thresholds of the prompts
-   and its reset time in one row; only the words "prompts stopped" are in
-   red. The same values are in `/api/summary` as JSON, which the note
-   names.
+   and its reset time in one row, and says whether the share is at or
+   above a threshold; it does not say that a warning was given, because
+   the kit warns only when a prompt is submitted. Only the words about the
+   stop threshold are in red. Each agent's line of the day ends with its
+   tokens and its estimated cost against the thresholds of the day: how
+   far below each threshold it is, or that it is at or past it, which the
+   page computes from the summary. The same values are in `/api/summary`
+   as JSON, which the note names.
 
 The page also keeps the principles at the top of `style.css`, which the
 sources above do not contradict: two text sizes (the page title, and the
@@ -151,8 +162,9 @@ In order, each section shown only when it has something to show:
    sessions, as before.
 4. **Reported by the agents (telemetry and hooks)**:
    - today, one line per agent (Claude Code, Codex): prompts, requests,
-     tokens, estimated cost, tool runs and stops; then the day's thresholds
-     of the prompts, which each agent's day meets apart;
+     tokens, estimated cost, tool runs and stops, and its tokens and
+     estimated cost against the day's thresholds of the prompts, which each
+     agent's day meets apart;
    - plan usage of Claude Code, when the status line option sends it: each
      window with its used share, the thresholds and its reset time;
    - projects: sessions, requests, tokens and estimated cost per project;
