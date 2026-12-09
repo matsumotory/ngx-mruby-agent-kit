@@ -158,7 +158,8 @@ function renderAttention(items) {
   list.replaceChildren();
   for (const [s, text] of items) {
     const li = el("li");
-    if (s) li.append("Session ", el("span", shortId(s.id), "id"), ` (${sourceText(s)}) `, text);
+    if (s && s.provider) li.append("Session ", el("span", shortId(s.id), "id"), ` (${sourceText(s)}) `, text);
+    else if (s) li.append("Session ", el("span", shortId(s.id), "id"), text);
     else li.textContent = text;
     list.appendChild(li);
   }
@@ -235,20 +236,251 @@ function renderCards(sessions, limit) {
   }
 }
 
+// --- What Claude Code reports to the kit (the subscription track) ---
+
+const usd = new Intl.NumberFormat("en-US", { style: "currency", currency: "USD", minimumFractionDigits: 3,
+  maximumFractionDigits: 3 });
+// An estimated cost in millionths of a US dollar.
+function cost(micros) { return usd.format((micros || 0) / 1e6); }
+// A duration in milliseconds.
+function ms(x) {
+  x = x || 0;
+  if (x < 1000) return `${n(x)} ms`;
+  if (x < 60000) return `${(x / 1000).toFixed(1)} s`;
+  return `${Math.floor(x / 60000)} min ${Math.round((x % 60000) / 1000)} s`;
+}
+
+// The project of a session: the working directory that its hooks
+// reported, or the repository name of its telemetry.
+function project(s) { return s.project || (s.repo ? `repository ${s.repo}` : "not reported"); }
+
+function modelsText(s) {
+  const names = Object.keys(s.models || {}).sort((a, b) => s.models[b] - s.models[a]);
+  return names.length ? names.map((m) => `${m} ×${s.models[m]}`).join(", ") : "-";
+}
+
+function ttftText(s) { return s.ttft_n ? `${ms(Math.round(s.ttft_ms_sum / s.ttft_n))} / ${ms(s.ttft_max)}` : "-"; }
+
+// The tools of a session, most runs first: one line each.
+function toolLines(s) {
+  const ul = el("ul", undefined, "tools");
+  for (const t of s.tools_by_name || []) {
+    const line = [part(`${t.name}: ${count(t.n, "run", "runs")}, ${ms(t.ms)}`)];
+    if (t.fail) line.push(part(`${n(t.fail)} failed`));
+    if (t.rej) line.push(part(`${n(t.rej)} refused at a prompt or by a setting`));
+    if (t.denied) line.push(part(`${n(t.denied)} stopped by a rule`, true));
+    ul.appendChild(pieces("li", line, ", "));
+  }
+  return ul;
+}
+
+// The sessions whose list of tools is open: the page is drawn again every
+// 5 seconds, and an open list stays open.
+const openTools = new Set();
+
+function toolsCell(s) {
+  const td = el("td");
+  if (!(s.tools_by_name || []).length) { td.textContent = "-"; return td; }
+  const d = el("details");
+  d.open = openTools.has(s.id);
+  d.addEventListener("toggle", () => { if (d.open) openTools.add(s.id); else openTools.delete(s.id); });
+  const head = [part(`${count(s.tools, "run", "runs")}, ${ms(s.tool_ms)}`)];
+  if (s.denied) head.push(part(`${n(s.denied)} stopped`, true));
+  d.append(pieces("summary", head, ", "), toolLines(s));
+  td.appendChild(d);
+  return td;
+}
+
+function telAttention(t) {
+  const items = [];
+  const fixes = {
+    refused_protobuf: "arrived as protobuf and was not read. Set OTEL_EXPORTER_OTLP_LOGS_PROTOCOL=http/json in " +
+      "~/.claude/settings.json (the setup-subscription skill writes it), then start a new session.",
+    refused_compressed: "arrived compressed and was not read. Export without compression, then start a new session.",
+    refused_invalid: "was not an OTLP/HTTP JSON export of logs and was not read. Check the OTEL_* variables of " +
+      "Claude Code.",
+  };
+  for (const [k, text] of Object.entries(fixes)) {
+    const r = (t.refused || {})[k];
+    if (r) items.push([null, `Claude Code's telemetry ${text} (${count(r.count, "time", "times")}, the last at ${when(r.at)})`]);
+  }
+  for (const e of t.rule_load_errors || []) {
+    items.push([null, `A rule file or setting was not loaded: ${e}. Fix it, then run agent-kit-start.`]);
+  }
+  if (!t.hook_endpoint && t.sessions.length) {
+    items.push([null, "The hook endpoint is off: kit.env has no AGENT_KIT_HOOK_TOKEN, so no rule or threshold " +
+      "applies. Run agent-kit-start, which adds it, then the setup-subscription skill."]);
+  }
+  if (t.day.prompts_stopped) {
+    items.push([null, `The day's stop threshold stopped ${count(t.day.prompts_stopped, "prompt", "prompts")} of ` +
+      "Claude Code today. It starts again at midnight UTC; to go on now, raise or clear AGENT_KIT_DAY_STOP_TOKENS " +
+      "or AGENT_KIT_DAY_STOP_COST_USD in kit.env and run agent-kit-start."]);
+  }
+  const hourAgo = Date.now() / 1000 - 3600;
+  for (const c of t.stopped_calls || []) {
+    if (c.at < hourAgo) continue;
+    items.push([{ id: c.session }, `: the rule ${c.rule} stopped a call of the tool ${c.tool} at ${when(c.at)}. ` +
+      "Claude was told the reason; if the call was right, change the rule or make the change yourself."]);
+  }
+  return items;
+}
+
+function thresholdText(t) {
+  const th = t.thresholds;
+  const d = t.day;
+  const parts = [];
+  if (th.warn_tokens) parts.push(`warning at ${n(th.warn_tokens)} tokens`);
+  if (th.warn_cost_micros) parts.push(`warning at ${cost(th.warn_cost_micros)} estimated`);
+  if (th.stop_tokens) parts.push(`stop at ${n(th.stop_tokens)} tokens`);
+  if (th.stop_cost_micros) parts.push(`stop at ${cost(th.stop_cost_micros)} estimated`);
+  if (!parts.length) return "No threshold of the day is set for the prompts.";
+  let text = `Thresholds of the day for the prompts: ${parts.join(", ")}.`;
+  if (d.warned) text += ` ${count(d.warned, "warning", "warnings")} given.`;
+  return text;
+}
+
+function renderTelDay(t) {
+  const d = t.day;
+  const p = document.getElementById("tel-day");
+  p.replaceChildren(`${count(d.prompts, "prompt", "prompts")}, ${count(d.requests, "model request", "model requests")}, ` +
+    `${n(d.total_tokens)} tokens, an estimated ${cost(d.cost_micros)} at list price; ${count(d.tools, "tool run", "tool runs")}`);
+  if (d.denied) p.append(", ", el("span", `${count(d.denied, "tool call", "tool calls")} stopped by the rules`, "alert"));
+  if (d.prompts_stopped) p.append(", ", el("span", `${count(d.prompts_stopped, "prompt", "prompts")} stopped`, "alert"));
+  if (d.api_errors) p.append(`, ${count(d.api_errors, "API error", "API errors")}`);
+  p.append(". ", thresholdText(t));
+}
+
+function renderTelProjects(sessions) {
+  const groups = new Map();
+  for (const s of sessions) {
+    const k = project(s);
+    const g = groups.get(k) || { name: k, sessions: 0, requests: 0, tokens: 0, cost: 0, denied: 0 };
+    g.sessions += 1; g.requests += s.requests; g.tokens += s.total_tokens; g.cost += s.cost_micros; g.denied += s.denied;
+    groups.set(k, g);
+  }
+  const list = [...groups.values()].sort((a, b) => b.cost - a.cost || b.tokens - a.tokens);
+  const rows = document.getElementById("tel-project-rows");
+  const cards = document.getElementById("tel-project-cards");
+  rows.replaceChildren();
+  cards.replaceChildren();
+  for (const g of list) {
+    const tr = el("tr");
+    tr.append(el("td", g.name, "id"), el("td", n(g.sessions), "num"), el("td", n(g.requests), "num"),
+      el("td", n(g.tokens), "num"), el("td", cost(g.cost), "num"),
+      el("td", n(g.denied), g.denied ? "num alert" : "num"));
+    rows.appendChild(tr);
+    const li = el("li");
+    li.append(el("p", g.name, "id"));
+    const dl = el("dl");
+    for (const [k, v] of [["Sessions", n(g.sessions)], ["Requests", n(g.requests)], ["Tokens", n(g.tokens)],
+      ["Est. cost", cost(g.cost)], ["Stopped calls", n(g.denied)]]) dl.append(el("dt", k), el("dd", v, "num"));
+    li.appendChild(dl);
+    cards.appendChild(li);
+  }
+}
+
+function renderTelSessions(sessions) {
+  const rows = document.getElementById("tel-rows");
+  const cards = document.getElementById("tel-cards");
+  rows.replaceChildren();
+  cards.replaceChildren();
+  for (const s of sessions) {
+    const tr = el("tr");
+    const first = el("td");
+    first.append(idDisclosure(s.id), el("div", project(s), "muted id"));
+    tr.append(first, el("td", modelsText(s)), el("td", n(s.requests), "num"), el("td", n(s.total_tokens), "num"),
+      el("td", cost(s.cost_micros), "num"), el("td", ms(s.api_ms), "num"), el("td", ttftText(s), "num"),
+      toolsCell(s), el("td", when(s.last)));
+    rows.appendChild(tr);
+
+    const li = el("li");
+    li.append(idDisclosure(s.id), el("p", project(s), "muted id"));
+    const dl = el("dl");
+    for (const [k, v] of [["Requests", n(s.requests)], ["Tokens", n(s.total_tokens)], ["Est. cost", cost(s.cost_micros)],
+      ["API time", ms(s.api_ms)], ["First token, avg / max", ttftText(s)]]) dl.append(el("dt", k), el("dd", v, "num"));
+    dl.append(el("dt", "Models"), el("dd", modelsText(s)));
+    const tools = el("dd");
+    if ((s.tools_by_name || []).length) tools.appendChild(toolLines(s)); else tools.textContent = "-";
+    dl.append(el("dt", "Tools"), tools, el("dt", "Last event"), el("dd", when(s.last)));
+    li.appendChild(dl);
+    cards.appendChild(li);
+  }
+}
+
+function renderTelStopped(calls) {
+  const rows = document.getElementById("tel-stopped-rows");
+  const cards = document.getElementById("tel-stopped-cards");
+  rows.replaceChildren();
+  cards.replaceChildren();
+  for (const c of calls) {
+    const tr = el("tr");
+    tr.append(el("td", when(c.at), "nowrap"), el("td", shortId(c.session), "id nowrap"),
+      el("td", c.tool, "id nowrap"), el("td", c.rule, "id nowrap"), el("td", c.reason));
+    rows.appendChild(tr);
+    const li = el("li");
+    const head = el("p");
+    head.append(`${when(c.at)} · `, el("span", c.rule, "id"), " stopped ", el("span", c.tool, "id"),
+      " in session ", el("span", shortId(c.session), "id"));
+    li.append(head, el("p", c.reason, "muted"));
+    cards.appendChild(li);
+  }
+  document.getElementById("tel-stopped").hidden = calls.length === 0;
+}
+
+function renderTelRules(t) {
+  const list = document.getElementById("tel-rule-list");
+  list.replaceChildren();
+  for (const r of t.rules || []) {
+    const li = el("li");
+    const from = r.source === "builtin" ? "built in" : "your rules directory";
+    li.append(el("span", r.name, "id"), `: ${r.summary} (${from}; ${r.in_force ? "in force" : "off"})`);
+    list.appendChild(li);
+  }
+  const p = el("li", "Rules only stop calls; Claude Code's own permission settings and prompts stay in force. " +
+    "kit.env names the built-in rules in force (AGENT_KIT_RULES).", "muted");
+  list.appendChild(p);
+}
+
+// Returns true when the track has something to show.
+function renderTelemetry(t) {
+  const sessions = t.sessions.slice().sort((a, b) => b.cost_micros - a.cost_micros || b.total_tokens - a.total_tokens
+    || b.last - a.last);
+  const any = sessions.length > 0 || t.stopped_calls.length > 0;
+  document.getElementById("tel").hidden = !any;
+  if (!any) return false;
+  renderTelDay(t);
+  renderTelProjects(sessions);
+  renderTelSessions(sessions);
+  renderTelStopped(t.stopped_calls);
+  renderTelRules(t);
+  return true;
+}
+
 function render(summary) {
   const sessions = summary.sessions.slice().sort((a, b) => b.total_tokens - a.total_tokens || b.last - a.last);
   const limit = summary.budgets.session_tokens;
-  renderAttention(attention(summary, sessions));
+  const t = summary.telemetry;
+  renderAttention(attention(summary, sessions).concat(t ? telAttention(t) : []));
   renderDay(summary);
   renderTable(sessions, limit);
   renderCards(sessions, limit);
   const none = sessions.length === 0;
-  document.getElementById("empty").hidden = !none;
+  const proxyUsed = !none || summary.day.requests > 0;
+  const telUsed = t ? renderTelemetry(t) : false;
+  document.getElementById("empty").hidden = proxyUsed || telUsed;
   ["sessions", "brief", "details"].forEach((id) => { document.getElementById(id).hidden = none; });
+  ["proxy-h", "today"].forEach((id) => { document.getElementById(id).hidden = !proxyUsed; });
   const notes = [];
-  if (summary.truncated) notes.push("Only the 50 most recent sessions are listed.");
+  if (summary.truncated || (t && t.truncated)) notes.push("Only the 50 most recent sessions of each track are listed.");
   notes.push("Tokens are input, output, cache read and cache write tokens together, as the providers reported them " +
     "in their streams. Times are in your time zone. The proxy keeps no prompt, response or credential.");
+  if (telUsed) {
+    notes.push("Under \"Reported by Claude Code\", the figures come from Claude Code's own telemetry. The estimated " +
+      "cost is the figure that Claude Code computes at the provider's list price (cost_usd): it is not a bill, and a " +
+      "subscription is not charged per token. The first token time is Claude Code's ttft_ms. The kit keeps counts, " +
+      "the project directory that the hooks report, and for a stopped call its rule and reason; it keeps no email, " +
+      "account id, prompt or tool input.");
+  }
   document.getElementById("note").textContent = notes.join(" ");
 }
 
@@ -261,7 +493,8 @@ async function refresh() {
     render(await res.json());
     lastRead = Date.now() / 1000;
     status.className = "muted";
-    status.textContent = `Model requests that went through the local proxy. Updated ${when(lastRead)}; the page reads again every 5 seconds.`;
+    status.textContent = "Model requests through the local proxy, and what Claude Code reports to the kit. " +
+      `Updated ${when(lastRead)}; the page reads again every 5 seconds.`;
     parts.forEach((s) => s.classList.remove("stale"));
   } catch (e) {
     status.className = "alert";

@@ -339,6 +339,13 @@ with tempfile.TemporaryDirectory() as data_dir:
     check(code == 2 and "did not answer" in err, "hook command: with hook-block-on-failure, it exits 2 to block",
           f"{code} {err!r}")
 
+# --- the dashboard names the estimate as such
+st, _, page = request("GET", "/")
+st2, _, script = request("GET", "/dashboard/app.js")
+check(st == 200 and b"Reported by Claude Code" in page and b"Est. cost (list price)" in page,
+      "dashboard: the section of this track, with the estimated cost named in its headers")
+check(st2 == 200 and b"it is not a bill" in script, "dashboard: the note says that the estimated cost is not a bill")
+
 # --- nothing private is kept or shown
 s = summary()
 text = json.dumps(s)
