@@ -25,7 +25,10 @@ inside() {
 for v in HOME CLAUDE_CONFIG_DIR CODEX_HOME AGENT_KIT_STATE_DIR XDG_CONFIG_HOME XDG_STATE_HOME XDG_DATA_HOME XDG_CACHE_HOME; do
   eval "inside \"\${$v}\" $v"
 done
+# Any other XDG_* directory of the environment (XDG_RUNTIME_DIR on a CI
+# runner, for one) points into $T as well, then all of them are checked.
 for target in $(env | sed -n 's/^\(XDG_[A-Z_]*\)=.*/\1/p'); do
+  eval "export $target=\"\$T/xdg/$target\""
   eval "inside \"\${$target}\" $target"
 done
 # The files that plan names as its targets.
