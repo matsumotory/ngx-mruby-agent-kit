@@ -835,7 +835,9 @@ tools or more than 500 names in one object, that comes when the server sent
 more lists in a short time than the kit reads (above), that is not one JSON
 text (one that has a byte order mark or invalid UTF-8, or that nests deeper
 than 100 levels), that gives a name twice on the way to the tools or inside a
-tool, that comes in a JSON array, or whose answer holds neither tools nor an
+tool, that gives a name there which differs from the one that the kit reads
+in upper and lower case alone (`Description`), since some clients take the two
+for one, that comes in a JSON array, or whose answer holds neither tools nor an
 error; nor one in an event that has another name than `message` when its data
 comes, or that the stream does not end with an empty line. A list that was
 streaming in when the worker of nginx ended counts as well.

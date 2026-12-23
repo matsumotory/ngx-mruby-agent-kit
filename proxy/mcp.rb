@@ -45,11 +45,11 @@
 #   LIST_MAX. The events of a stream go on as they come; while the answer to
 #   a list streams in, the calls of the server are stopped (fly:), because
 #   an event that the filter does not show runs no Ruby.
-# - A text that holds a member "tools" and that the kit could not read marks
-#   the server, wherever it came. What the kit cannot search for that name (an
-#   event or an answer that is too large) marks it when an agent waited for a
-#   list then (open: and wait:), or asks for one just after (unseen:):
-#   otherwise it is a list for no one.
+# - A text with an array "tools" that holds something, and that the kit could
+#   not read, marks the server, wherever it came. What the kit cannot search
+#   for such an array (an event or an answer that is too large) marks it when
+#   an agent waited for a list then (open: and wait:), or asks for one just
+#   after (unseen:): otherwise it is a list for no one.
 # - An event of a name that the kit does not know passes without the filter
 #   showing it. Clients pass over it as well, unless it gets the name "message"
 #   after its data. The kit looks for a list in such events when their stream
@@ -144,9 +144,31 @@ module Kit
     # The parts of a JSON text that tell how many names each object has: the
     # strings, with the colon after a name, and the braces.
     JSON_PARTS = /"(?:[^"\\]++|\\.)*+"(?:\s*:)?|[{}]/
-    # The name "tools" in a JSON text, each letter as it is or as an escape.
-    # A text without it holds no list.
-    TOOLS_NAME = /"(?:t|\\u0074)(?:o|\\u006f){2}(?:l|\\u006c)(?:s|\\u0073)"\s*:/i
+
+    # A regular expression for a name in a JSON text, in upper or lower case,
+    # with each letter as it is or as an escape. Some clients do not tell the
+    # case of a name apart (encoding/json of Go, for which U+017F is an s).
+    def self.any_case(name)
+      name.downcase.each_char.map do |c|
+        codes = [c, c.upcase].map { |x| format('%02x', x.ord) }
+        letter = "[#{c}#{c.upcase}]|\\\\u00(?:#{(codes + codes.map(&:upcase)).uniq.join('|')})"
+        letter += "|\u017f|\\\\u017[fF]" if c == 's'
+        "(?:#{letter})"
+      end.join
+    end
+
+    # A list with something in it. A text without it holds no description.
+    LIST = Regexp.new("\"#{any_case('tools')}\"\\s*:\\s*\\[\\s*+[^\\s\\]]")
+    # The members of a tool that the kit reads, the names that a client may
+    # take for one of them, or for a member on the way to the tools, and a
+    # text with such a name in any of its objects.
+    MEMBERS = %w[name description inputSchema].freeze
+    LIKE_MEMBER = Regexp.new("\\A(?:#{MEMBERS.map { |m| any_case(m) }.join('|')})\\z")
+    LIKE_RESULT = Regexp.new("\\A#{any_case('result')}\\z")
+    LIKE_TOOLS = Regexp.new("\\A#{any_case('tools')}\\z")
+    OTHER_MEMBER = Regexp.new("\"(?!(?:#{MEMBERS.join('|')})\")(?:#{MEMBERS.map { |m| any_case(m) }.join('|')})\"\\s*:")
+    OTHER_WAY = Regexp.new("\"(?!result\")#{any_case('result')}\"\\s*:\\s*\\{|" \
+                           "\"(?!tools\")#{any_case('tools')}\"\\s*:\\s*\\[\\s*+[^\\s\\]]")
     # How much the kit reads of the lists of one server: READ_BYTES at once,
     # and READ_RATE more each second. A list counts with READ_LEAST bytes at
     # least. The time to read a list of LIST_BYTES depends on what is in it, up
@@ -178,6 +200,7 @@ module Kit
     TOO_MANY = "with more than #{TOOLS_MAX} tools, which the kit does not read"
     OTHER_NAME = 'an event that had another name than message when its data came'
     HALF_SEEN = 'an event of a name that the kit does not know, on a stream that it could not look through'
+    OTHER_CASE = 'with a member whose name differs from one that the kit reads in upper and lower case alone'
     MORE_LISTS = 'that came with more lists than the kit reads of one server in a short time'
     LEFT_OPEN = 'a response that was streaming in when a worker of nginx ended'
     PINS_FULL = "a list for which the kit's memory for pinned descriptions was full"
@@ -937,7 +960,7 @@ module Kit
     # True when a text may hold a list. A NUL is in no JSON text of UTF-8, and
     # in every one of UTF-16.
     def list_in?(text)
-      !(text =~ TOOLS_NAME).nil? || text.include?("\0")
+      !(text =~ LIST).nil? || text.include?("\0")
     end
 
     # The event filter of both locations: reads each event that it shows, also
@@ -1025,6 +1048,19 @@ module Kit
 
       error = !(reader.json('error', 'code').nil? && reader.json('error', 'message').nil?)
       tools = reader.json('result', 'tools')
+      if list
+        return "#{what} #{OTHER_CASE}" if tools.is_a?(Array) && text =~ OTHER_MEMBER &&
+                                          tools.any? { |tool| like?(tool, LIKE_MEMBER, MEMBERS) }
+
+        if text =~ OTHER_WAY
+          # The text is read once more, for the names on the way to the tools.
+          return "#{what} #{MORE_LISTS}" unless may_read?(st[:mcp], text.bytesize)
+
+          message = JSON.parse(text)
+          return "#{what} #{OTHER_CASE}" if like?(message, LIKE_RESULT, ['result']) ||
+                                            like?(message['result'], LIKE_TOOLS, ['tools'])
+        end
+      end
       if tools.is_a?(Array)
         return "#{what} #{TOO_MANY}" if tools.length > TOOLS_MAX
 
@@ -1049,6 +1085,13 @@ module Kit
       return true if error =~ /unexpected end of the|no JSON value in the/
 
       error !~ /data after the JSON value/ && !text.rstrip.end_with?('}', ']')
+    end
+
+    # True when an object has a member whose name is like one of these names
+    # and none of them: a client that does not tell upper and lower case apart
+    # may read another list, or another description in it, than the kit.
+    def like?(object, like, names)
+      object.is_a?(Hash) && object.keys.any? { |k| k =~ like && !names.include?(k) }
     end
 
     # True when the worker may read this many bytes more of the lists of a
