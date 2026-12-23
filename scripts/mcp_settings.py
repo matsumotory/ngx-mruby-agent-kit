@@ -475,10 +475,9 @@ def claude_printed(a, project, scope, entry):
         return
     register(a.name, url, a.allow_list, a.allow_unpinned)
     os.makedirs(os.path.dirname(rec), mode=0o700, exist_ok=True)
-    with open(rec, "w") as f:
-        json.dump({"kind": "printed", "url": url, "scope": scope, "headers": headers, "helper": helper,
-                   "project": project if scope == "local" else None, "registered": True}, f)
-    os.chmod(rec, 0o600)
+    record = {"kind": "printed", "url": url, "scope": scope, "headers": headers, "helper": helper,
+              "project": project if scope == "local" else None, "registered": True}
+    write_file(rec, json.dumps(record).encode(), 0o600)
     print(f"\n{servers_path()}: {a.name} registered. Run agent-kit-start to load it, then the commands above.")
 
 
@@ -632,9 +631,9 @@ def url_swap(a, path, entry, fmt, header_keys):
     mode = stat.S_IMODE(os.stat(path).st_mode)
     write_file(path, new, mode)
     os.makedirs(os.path.dirname(rec), mode=0o700, exist_ok=True)
-    with open(rec, "w") as f:
-        json.dump({"kind": "url-swap", "path": os.path.abspath(path), "old": old_lit, "new": new_lit,
-                   "applied_sha256": sha(new)}, f)
+    record = {"kind": "url-swap", "path": os.path.abspath(path), "old": old_lit, "new": new_lit,
+              "applied_sha256": sha(new)}
+    write_file(rec, json.dumps(record).encode(), 0o600)
     print(f"{path}: written. Run agent-kit-start to load the registration; the agent uses the kit from its next "
           "connection to the server.")
 

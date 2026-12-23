@@ -113,9 +113,9 @@ import json
 import os
 import re
 import shlex
-import shutil
 import stat
 import sys
+import tempfile
 
 DEFAULT_PORT = 18420
 CODEX_PROVIDER = "ngx_mruby_agent_kit"
@@ -157,17 +157,24 @@ def sha(data):
     return hashlib.sha256(data).hexdigest()
 
 
-def write_file(path, data, mode=None):
+def write_file(path, data, mode):
     """Writes data to path, or to the file that path links to, so that a
-    symbolic link stays a link. A new file is written in place of the old
-    one in one step (a temporary file and a rename)."""
+    symbolic link stays a link. The content goes into a new file beside it,
+    with a name that no file had and that only the user can read, which gets
+    mode when it is complete and then takes the place of the old one in one
+    step."""
     target = os.path.realpath(path)
-    tmp = target + ".agent-kit.tmp"
-    with open(tmp, "wb") as f:
-        f.write(data)
-    if mode is not None:
-        os.chmod(tmp, mode)
-    os.replace(tmp, target)
+    fd, tmp = tempfile.mkstemp(prefix=".agent-kit-", suffix=".tmp", dir=os.path.dirname(target))
+    try:
+        with open(fd, "wb") as f:
+            f.write(data)
+            f.flush()
+            os.fchmod(f.fileno(), mode)
+        os.replace(tmp, target)
+    except BaseException:
+        if os.path.lexists(tmp):
+            os.unlink(tmp)
+        raise
 
 
 def remove_file(path):
@@ -205,9 +212,7 @@ def apply_change(path, new, added, tag=None):
     write_file(path, new, mode if mode is not None else 0o644)
     rec["applied_sha256"] = sha(new)
     rec["added"] = added
-    with open(rec_json + ".tmp", "w") as f:
-        json.dump(rec, f)
-    os.replace(rec_json + ".tmp", rec_json)
+    write_file(rec_json, json.dumps(rec).encode(), 0o600)
 
 
 def recorded(path, tag=None):
@@ -643,10 +648,7 @@ def statusline_notes(path, user_settings, project):
 def install_statusline(data_dir):
     src = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "bin", "agent-kit-statusline")
     os.makedirs(data_dir, mode=0o700, exist_ok=True)
-    dst = statusline_path(data_dir)
-    shutil.copyfile(src, dst + ".tmp")
-    os.chmod(dst + ".tmp", 0o700)
-    os.replace(dst + ".tmp", dst)
+    write_file(statusline_path(data_dir), read_bytes(src), 0o700)
 
 
 # Antigravity CLI ------------------------------------------------------------
