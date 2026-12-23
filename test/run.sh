@@ -113,6 +113,22 @@ rm -rf "$CF"
 echo "== the check of what a pull request publishes (test/check_public_text.py)"
 python3 -I test/check_public_text_test.py
 
+echo "== the version of the plugins"
+# A change of what the plugins install needs a new version, or it does not
+# reach who has the plugin already (test/check_version.py). The base is the
+# commit that AGENT_KIT_TEST_BASE names (CI: the commit before the change),
+# or origin/main.
+python3 -I test/check_version_test.py
+if [ -n "${AGENT_KIT_TEST_BASE:-}" ]; then
+  python3 -I test/check_version.py "$AGENT_KIT_TEST_BASE"
+  echo "ok - the version of the plugins"
+elif git rev-parse -q --verify 'origin/main^{commit}' >/dev/null; then
+  python3 -I test/check_version.py origin/main
+  echo "ok - the version of the plugins"
+else
+  echo "skip - the version of the plugins: there is no origin/main to compare with; name the base in AGENT_KIT_TEST_BASE"
+fi
+
 echo "== settings: setup and undo of each agent"
 sh test/settings_test.sh
 
