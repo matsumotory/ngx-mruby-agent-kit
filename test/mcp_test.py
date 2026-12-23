@@ -23,6 +23,7 @@ import secrets
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 
 PROXY, MOCK = int(sys.argv[1]), int(sys.argv[2])
@@ -274,6 +275,18 @@ def open_list(server, rid, until):
             break
         got += part
     return r, c, got
+
+
+def in_background(f, *args):
+    """Runs f in a thread; the function returned waits for its value."""
+    box = []
+    t = threading.Thread(target=lambda: box.append(f(*args)), daemon=True)
+    t.start()
+
+    def wait():
+        t.join(60)
+        return box[0] if box else None
+    return wait
 
 
 def message(data):
@@ -583,6 +596,25 @@ set_mode(None)
 list_tools("docs-switch", 119)
 st, _, data = call("docs-switch", "echo", 120)
 check((as_json(data) or {}).get("result"), "a readable list after them lets the tools run")
+
+# --- two agents that list the tools at the same time, each with the id
+# that its own session counts: each answer belongs to its own request
+for n, mode in enumerate(["json", "chunked", "sse"]):
+    n = 190 + 3 * n
+    set_mode(mode)
+    set_hold(True)
+    first = in_background(list_tools, "docs-switch", n)
+    time.sleep(0.4)
+    second = in_background(list_tools, "docs-switch", n)
+    time.sleep(0.4)
+    set_hold(False)
+    got = [first(), second()]
+    st, _, data = call("docs-switch", "echo", n + 1)
+    row = server_row(summary(), "docs-switch")
+    check(all(g and b'"tools"' in g[2] for g in got) and row["unread"] is None and b"echo: " + ARG_MARKER.encode() in data,
+          f"two lists of the same id at the same time ({mode}): both are read, and the calls run",
+          json.dumps(row["unread"]) + " " + data.decode()[:300])
+set_mode(None)
 
 # --- a changed description stops the tool until the user accepts it
 set_changed(1)

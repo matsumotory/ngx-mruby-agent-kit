@@ -11,7 +11,8 @@ session, MCP-Protocol-Version, Mcp-Method and Mcp-Name on each POST). It
 calls nothing else.
 
 - POST /mcp answers in the form of --mode: application/json with a
-  Content-Length (json), application/json without one, in CHUNKS chunks
+  Content-Length (json; while a hold is on, the last byte of the answer to
+  tools/list waits for its release), application/json without one, in CHUNKS chunks
   (chunked; while a hold is on, the chunk that ends the answer to
   tools/list waits for its release), or text/event-stream (sse: a progress notification, a pause of
   --sse-pause seconds, then the response). /mcp/json, /mcp/chunked and
@@ -359,6 +360,13 @@ class Handler(BaseHTTPRequestHandler):
         if mode == "text":
             return self.send(200, headers + [("Content-Type", "text/plain")], data)
         if mode in ("json", "many", "big"):
+            if mode == "json" and msg.get("method") == "tools/list" and STATE["hold"] is not None:
+                self.send(200, headers + [("Content-Type", "application/json"), ("Content-Length", str(len(data)))],
+                          data[:-1])
+                self.wfile.flush()
+                pause(0)
+                self.wfile.write(data[-1:])
+                return
             return self.send(200, headers + [("Content-Type", "application/json")], data)
         if mode == "chunked":
             return self.chunked_json(headers, data, hold=msg.get("method") == "tools/list")
