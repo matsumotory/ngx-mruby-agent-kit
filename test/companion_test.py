@@ -737,6 +737,34 @@ st, answer = pre_tool("s-mcp", "mcp__docs__extra__run", {"q": 1})
 reason = ((answer or {}).get("hookSpecificOutput") or {}).get("permissionDecisionReason", "")
 check("docs__extra__run" in reason and "AGENT_KIT_MCP_ALLOW" in reason, "mcp-allow-list: the reason names the entry for the list", reason)
 
+# --- the rule no-write-outside-project: paths of Windows, and paths that it
+# cannot place
+SCRATCH = "C:\\Temp\\claude\\scratchpad"
+write_cases = [
+    ("C:\\work\\app\\src\\a.rb", "C:\\work\\app", False, "a file of the project on Windows"),
+    ("c:\\Work\\App\\src\\a.rb", "C:\\work\\app", False, "the same file with other upper and lower case"),
+    ("C:/work/app/src/a.rb", "C:\\work\\app", False, "the same file with slashes"),
+    ("C:\\work\\app\\src\\a.rb", "/c/work/app", False, "the same file with the working directory as Git Bash writes it"),
+    (SCRATCH + "\\n.md", "C:\\work\\app", False, "a file of the scratchpad on Windows"),
+    ("C:\\Windows\\a.ini", "C:\\work\\app", True, "a file outside the project on Windows"),
+    ("C:\\work\\app\\..\\other\\a.rb", "C:\\work\\app", True, "a path that leaves the project with .. on Windows"),
+    ("C:\\work\\application\\a.rb", "C:\\work\\app", True, "a directory whose name starts with the project's on Windows"),
+    ("D:\\work\\app\\a.rb", "C:\\work\\app", True, "the same path on another drive"),
+    ("\\\\server\\share\\a.rb", "C:\\work\\app", True, "a file of a network share"),
+    ("\\\\server\\share\\app\\a.rb", "\\\\server\\share\\app", False, "a file of a project on a network share"),
+    ("C:a.rb", "C:\\work\\app", True, "a path without a directory after the drive"),
+    ("src/a.rb", "/work/app", False, "a path from the working directory"),
+    ("src/../../a.rb", "/work/app", True, "a path from the working directory that leaves the project"),
+    ("~/a.rb", "/work/app", True, "a path from the home directory"),
+    ("", "/work/app", True, "no path"),
+    ("/etc\\..\\work/app/a.rb", "/work/app", True, "a directory outside the project whose name has a backslash"),
+    ("/work/app/a\\b.rb", "/work/app", False, "a file of the project whose name has a backslash"),
+]
+for path, cwd, stop, name in write_cases:
+    st, answer = pre_tool("s-write", "Write", {"file_path": path, "content": "x"}, cwd=cwd, scratchpad_dir=SCRATCH)
+    check(st == 200 and (denied(answer) if stop else answer == {}),
+          f"no-write-outside-project: {name} {'is stopped' if stop else 'goes on'}", f"{st} {json.dumps(answer)}")
+
 # --- an input that JSON allows and a Ruby value cannot hold in one place: a
 # surrogate escape without its pair, a name twice in one object, a string of
 # more than 7 MB. The rules judge by the fields that the kit could read.
