@@ -90,6 +90,9 @@ module Kit
     # The tools of a day that the summary lists (the index ti:<day>).
     DAY_TOOLS_MAX = 2000
     STOP_KINDS = %w[not_allowed changed not_pinned].freeze
+    # How many changes of one tool wait for the user at most, besides the
+    # newest one. Past that, only clear ends the stop.
+    EARLIER_MAX = 4
     # How much of a change's hash agent-kit-mcp diff prints, and accept
     # must give back.
     HASH_SHOWN = 16
@@ -558,6 +561,13 @@ module Kit
       change = parse(Nginx::SharedDict[PINS].get("chg:#{name}:#{tool}"))
       if change
         how = word ? "agent-kit-mcp diff #{name} #{word}" : "agent-kit-mcp diff #{name}"
+        if change['past']
+          return ['changed', "the description or the input schema of #{text} on #{name} had an earlier change " \
+                             "(#{time_text(change['at'])}) that the user has not accepted, and a session of the agent may " \
+                             "still hold it. It runs again after the user reviews it with #{how} and accepts it with the " \
+                             'command that diff prints, or reconnects the server in every session that uses it and runs ' \
+                             "agent-kit-mcp clear #{name}."]
+        end
         return ['changed', "the description or the input schema of #{text} on #{name} changed since the kit first " \
                            "read it (#{time_text(change['at'])}). It runs again after the user reviews the change with " \
                            "#{how} and accepts it with the command that diff prints."]
@@ -830,7 +840,7 @@ module Kit
           stored = dict.set("pin:#{key}", JSON.generate(seen))
         elsif pin['h'] != seen['h']
           change = parse(dict.get("chg:#{key}"))
-          stored = dict.set("chg:#{key}", JSON.generate(seen)) unless change && change['h'] == seen['h']
+          stored = dict.set("chg:#{key}", JSON.generate(with_earlier(seen, change))) unless newest?(change, seen)
         end
       end
       marks.set("listed:#{name}", now)
@@ -844,6 +854,54 @@ module Kit
         nil
       end
       false
+    end
+
+    # True when the change that waits is this one, and the newest.
+    def newest?(change, seen)
+      change && !change['past'] && change['h'] == seen['h']
+    end
+
+    # A change together with the ones that waited before it: a session that
+    # listed the tools in between may hold any of them. An entry that is
+    # "past" holds only such earlier changes, after the newest was accepted.
+    def with_earlier(seen, change)
+      return seen unless change
+
+      earlier = (change['earlier'] || []) + [{ 'h' => change['h'], 'at' => change['at'], 'text' => change['text'] }]
+      earlier.reject! { |c| c['h'] == seen['h'] }
+      seen['more'] = true if change['more'] || earlier.length > EARLIER_MAX
+      earlier = earlier.last(EARLIER_MAX)
+      seen['earlier'] = earlier unless earlier.empty?
+      seen
+    end
+
+    # The entry of the earlier changes that are left, or nil.
+    def only_earlier(earlier, more)
+      return nil if earlier.empty? && !more
+
+      last = earlier.last || { 'h' => '', 'at' => Time.now.to_i }
+      entry = last.merge('past' => true)
+      entry['earlier'] = earlier[0..-2] if earlier.length > 1
+      entry['more'] = true if more
+      entry
+    end
+
+    # Takes the change with this hash out of the entry of a tool: the newest
+    # one becomes the pin. Returns [found, the entry that is left or nil].
+    def accept_change(key, entry, hash)
+      earlier = entry['earlier'] || []
+      if entry['h'].to_s.start_with?(hash)
+        unless entry['past']
+          Nginx::SharedDict[PINS].set("pin:#{key}", JSON.generate({ 'h' => entry['h'], 'at' => entry['at'],
+                                                                    'text' => entry['text'] }))
+        end
+        return [true, only_earlier(earlier, entry['more'])]
+      end
+      left = earlier.reject { |c| c['h'].to_s.start_with?(hash) }
+      return [false, entry] if left.length == earlier.length
+
+      entry['earlier'] = left
+      [true, entry]
     end
 
     # JSON with the keys of every object in order, so that the same
@@ -987,13 +1045,15 @@ module Kit
     end
 
     # POST /api/mcp/accept with the control token and {"server": ...,
-    # "tool": ..., "hash": ...}: the changed description becomes the pin,
-    # and the calls of the tool go on, only when the change still has the
-    # hash that agent-kit-mcp diff showed the user (its first HASH_SHOWN
-    # hexadecimal digits), so that a description that changed again after
-    # the user read it is not accepted unseen.
-    # POST /api/mcp/clear with {"server": ...}: removes the mark of a list
-    # that the kit could not read, and keeps the pins and the changes.
+    # "tool": ..., "hash": ...}: accepts the change with the hash that
+    # agent-kit-mcp diff showed the user (its first HASH_SHOWN hexadecimal
+    # digits), and no other, so that a description that changed again after
+    # the user read it is not accepted unseen. The newest change becomes the
+    # pin. The calls of the tool go on when no change of it is left.
+    # POST /api/mcp/clear with {"server": ...}: removes what waits because a
+    # session may still hold it, after the user reconnected the server in
+    # every session: the mark of a list that the kit could not read, and the
+    # changes that a newer one replaced. The pins and the newest changes stay.
     # POST /api/mcp/forget with {"server": ...}: removes the pins, the
     # changes and the marks of the server, which the next list pins again.
     def control(r)
@@ -1016,25 +1076,35 @@ module Kit
         end
 
         key = "#{name}:#{tool}"
-        c = pins.get("chg:#{key}")
-        return answer(r, 200, { 'accepted' => [] }) unless c
+        entry = parse(pins.get("chg:#{key}"))
+        return answer(r, 200, { 'accepted' => [] }) unless entry
 
-        unless (parse(c) || {})['h'].to_s.start_with?(hash)
-          return answer(r, 409, { 'error' => 'the description changed again since agent-kit-mcp diff showed it; run diff ' \
-                                             'again and review the change that it shows now' })
-        end
         begin
-          pins.set("pin:#{key}", c)
+          found, left = accept_change(key, entry, hash)
         rescue Nginx::SharedDict::FullError
           return answer(r, 507, { 'error' => "the kit's memory for pinned descriptions is full; run agent-kit-mcp " \
                                              'forget for a server that you no longer use, then accept again' })
         end
-        pins.delete("chg:#{key}")
-        return answer(r, 200, { 'accepted' => [tool] })
+        unless found
+          return answer(r, 409, { 'error' => 'no change that waits has this hash: the description may have changed again since ' \
+                                             'agent-kit-mcp diff showed it; run diff again and review what it shows now' })
+        end
+
+        # Shorter than the entry was, so it fits.
+        left ? pins.set("chg:#{key}", JSON.generate(left)) : pins.delete("chg:#{key}")
+        return answer(r, 200, { 'accepted' => [tool], 'waiting' => !left.nil? })
       end
       marks = Nginx::SharedDict[MARKS]
       if r.uri.end_with?('/clear')
         cleared = !unread_mark(name).nil?
+        pins.keys("chg:#{name}:", 4096).each do |k|
+          entry = parse(pins.get(k)) || {}
+          next unless entry['past'] || entry['earlier'] || entry['more']
+
+          cleared = true
+          newest = { 'h' => entry['h'], 'at' => entry['at'], 'text' => entry['text'] }
+          entry['past'] ? pins.delete(k) : pins.set(k, JSON.generate(newest))
+        end
         %w[unread wait].each { |m| marks.delete("#{m}:#{name}") }
         @unrecorded.delete("unread:#{name}")
         return answer(r, 200, { 'cleared' => cleared })

@@ -797,14 +797,19 @@ text: the list passes on unchanged, so the model reads the new description.
 ```sh
 bin/agent-kit-mcp diff <name> [<tool>]       # what changed, and the command that accepts it
 bin/agent-kit-mcp accept <name> <tool> <hash> # pin the change that diff showed
-bin/agent-kit-mcp clear <name>               # let the calls run again after a list that the kit could not read
+bin/agent-kit-mcp clear <name>               # after reconnecting the server in every session: end the stop for a list
+                                             # that the kit could not read, and for changes that a newer one replaced
 bin/agent-kit-mcp forget <name>              # drop the pins of the server; its next list pins them again
 ```
 
-`accept` takes the hash that `diff` printed for the change, and the proxy
-pins the change only while it still has that hash: a description that
-changed again after you read the diff is not accepted unseen, and you run
-`diff` again. Each change is accepted on its own.
+`accept` takes the hash that `diff` printed for the change, and accepts that
+change alone: a description that changed again after you read the diff is
+not accepted unseen, and you run `diff` again. When a tool changed more than
+once, `diff` shows each change since the pin, the newest first, because a
+session that listed the tools in between may hold an earlier one. Accepting
+the newest makes it the pin; the tool runs again when you have accepted the
+earlier ones as well, or have reconnected the server in every session that
+uses it and run `clear`.
 
 A description counts as the agent's when the agent may have got it, so the
 kit compares every list that comes from the server, and not only the one

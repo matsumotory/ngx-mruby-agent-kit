@@ -27,9 +27,11 @@ the proxy's memory; save-pins (which agent-kit-start, agent-kit-stop,
 accept, clear and forget run) keeps them in pins.json beside it, from where the
 proxy takes them back when it starts.
 
-clear removes the mark of a server that sent a list of tools which the kit
-could not read, and keeps the pins: run it after the server was reconnected
-in every session of the agent that uses it. forget removes the pins as well.
+clear ends the stops that wait because a session of the agent may still hold
+a description: that of a list which the kit could not read, and that of a
+change which a newer one replaced. Run it after the server was reconnected in
+every session of the agent that uses it. The pins and the newest changes
+stay; forget removes them as well.
 
 connect never reads, prints, copies or stores the value of a header or
 any other credential of the agent's configuration. It changes only the URL
@@ -68,6 +70,7 @@ import re
 import shlex
 import stat
 import sys
+import time
 import urllib.error
 import urllib.request
 
@@ -249,7 +252,8 @@ def diff(name, tool):
     """Shows each change that waits (of one tool, or of every tool of the
     server) and the command that accepts that change and no other: it
     names the change's hash, and the proxy refuses it when the description
-    changed again since."""
+    changed again since. A change that a newer one replaced is shown as
+    well, because a session that listed the tools in between may hold it."""
     import difflib
     data = control("GET", "/api/mcp/pins")
     prefix = f"chg:{name}:"
@@ -266,17 +270,28 @@ def diff(name, tool):
             continue
         shown_any = True
         try:
-            h = json.loads(value).get("h", "")
+            entry = json.loads(value)
         except ValueError:
-            h = ""
-        old, _ = pin_text(data.get("pins", {}).get(f"pin:{name}:{t}"))
-        new, _ = pin_text(value)
-        print(f"== {name} {t}")
-        if old is None or new is None:
-            print("The description is longer than the kit keeps; compare it in the agent or at the server.")
-        else:
-            sys.stdout.write("".join(difflib.unified_diff(lines(old), lines(new), "pinned", "changed")))
-        print(f"\nTo accept this change, and only this one:\n  {SELF} accept {name} {shlex.quote(t)} {h[:HASH_SHOWN]}\n")
+            entry = {}
+        pinned, _ = pin_text(data.get("pins", {}).get(f"pin:{name}:{t}"))
+        changes = ([] if entry.get("past") else [(entry, "")]) + [
+            (c, ", an earlier change, which a session that listed the tools then may still hold")
+            for c in ([entry] if entry.get("past") else []) + list(reversed(entry.get("earlier") or []))]
+        for change, what in changes:
+            at = time.strftime("%Y-%m-%d %H:%M UTC", time.gmtime(change.get("at") or 0))
+            print(f"== {name} {t} ({at}{what})")
+            new = change.get("text")
+            if pinned is None or new is None:
+                print("The description is longer than the kit keeps; compare it in the agent or at the server.")
+            else:
+                sys.stdout.write("".join(difflib.unified_diff(lines(pinned), lines(new), "pinned", "changed")))
+            print(f"\nTo accept this change, and only this one:\n  {SELF} accept {name} {shlex.quote(t)} "
+                  f"{(change.get('h') or '')[:HASH_SHOWN]}\n")
+        if entry.get("more"):
+            print(f"{t} changed more often than the kit keeps.")
+        if entry.get("more") or entry.get("past") or entry.get("earlier"):
+            print("To end the stop for the earlier changes without accepting them, reconnect the server in every session of "
+                  f"the agent that uses it, then run:\n  {SELF} clear {name}\n")
     if not shown_any:
         print(f"{name}" + (f" {tool}" if tool is not None else "") + ": no change waits for accept")
 
@@ -692,13 +707,15 @@ def main():
         diff(a.name, a.tool)
     elif a.cmd == "accept":
         out = control("POST", "/api/mcp/accept", {"server": a.name, "tool": a.tool, "hash": a.hash.lower()})
-        print(f"{a.name}: accepted {', '.join(out.get('accepted', [])) or 'nothing (no change was waiting)'}")
+        print(f"{a.name}: accepted {', '.join(out.get('accepted', [])) or 'nothing (no change was waiting)'}"
+              + (f"; another change of it waits: {SELF} diff {a.name} {shlex.quote(a.tool)}" if out.get("waiting") else ""))
         save_pins(quiet=True)
     elif a.cmd == "clear":
         out = control("POST", "/api/mcp/clear", {"server": a.name})
-        print(f"{a.name}: " + ("the mark of the list that the kit could not read is removed, and the pins stay. A session "
-                               "that has not listed the tools again since may still hold that list; reconnect the server "
-                               "in it" if out.get("cleared") else "no mark of a list that the kit could not read"))
+        print(f"{a.name}: " + ("cleared; the pins and the newest changes stay. A session that has not listed the tools again "
+                               "since may still hold a description that the kit could not read or that you have not "
+                               "accepted: reconnect the server in it" if out.get("cleared") else
+                               "no mark of a list that the kit could not read, and no earlier change, waits"))
         save_pins(quiet=True)
     elif a.cmd == "forget":
         control("POST", "/api/mcp/forget", {"server": a.name, "tool": None})
