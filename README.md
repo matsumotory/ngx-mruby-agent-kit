@@ -898,8 +898,10 @@ results. The 2026-07-28 revision has no sessions; which agent session made
 a call is recorded by Claude Code's hooks (the subscription track). The
 kit keeps no token, no argument and no result, and shows a server's URL
 as its scheme and host only. The log line of a request names the server, the
-method and the tool. nginx's own errors of the relay are not logged,
-because they name the URL with its query.
+method and the tool. nginx's own errors about the connection to a server,
+a failed TLS handshake included, are not logged, because they name the URL
+with its path and query; the agent gets the kind of the failure (no answer,
+or none in time), and the counts show it.
 
 The dashboard's section "MCP servers behind the kit" lists the servers
 (allowed tools, the state of the pins, today's counts), the tool calls of
