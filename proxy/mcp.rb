@@ -537,12 +537,19 @@ module Kit
         # in one.
         return refuse(h, id, status >= 400 ? status : 502, "answered #{status} with a compressed response")
       end
-      if list && status < 400 && v.sent_http_content_length.to_s.to_i > LIST_BYTES
-        # The agent of a server that allows tools that are not pinned gets
-        # it in chunks: nginx then passes it on as it comes.
-        return h.delete('Content-Length') if (@servers[r.uri.split('/').last.to_s] || {})['allow_unpinned']
-
-        return refuse(h, id, 502, "answered with a list #{TOO_LARGE}")
+      if list && status < 400 && (length = v.sent_http_content_length.to_s) =~ /\A[0-9]+\z/
+        if length.to_i <= LIST_BYTES
+          Nginx::SharedDict[DICT].set("length:#{id}", length.to_i, 60)
+        elsif (@servers[r.uri.split('/').last.to_s] || {})['allow_unpinned']
+          # Its agent gets it in chunks: nginx then passes it on as it comes.
+          return h.delete('Content-Length')
+        else
+          return refuse(h, id, 502, "answered with a list #{TOO_LARGE}")
+        end
+        # Without its length, the list ends for the outer block where the
+        # connection ends, so that the kit reads what the agent gets of a list
+        # that breaks off. The agent gets the list in chunks.
+        h.delete('Content-Length')
       end
       sse = type == 'text/event-stream'
       return if sse || (type == 'application/json' && (kind != 'get' || status >= 400))
@@ -813,8 +820,7 @@ module Kit
       # nginx holds a JSON list whose length is known until its end. One in
       # chunks goes on when it turns out larger than that, and the events of
       # a stream go on as they come.
-      length = v.sent_http_content_length.to_s
-      return if !st[:stream] && length =~ /\A[0-9]+\z/ && length.to_i <= LIST_BYTES
+      return if !st[:stream] && Nginx::SharedDict[DICT].get("length:#{v.request_id}")
 
       Nginx::SharedDict[MARKS].set("fly:#{st[:key]}", Time.now.to_i)
     rescue StandardError => e
@@ -1024,8 +1030,17 @@ module Kit
         st[:answer] = true if id == st[:id_key] || (error && id == 'null')
       end
       nil
-    rescue Nginx::JSONError
-      list ? "#{what} #{NOT_READABLE}" : nil
+    rescue Nginx::JSONError => e
+      list && !unfinished?(text, e.message) ? "#{what} #{NOT_READABLE}" : nil
+    end
+
+    # True when the JSON value of a text has no end, by the error of the
+    # reader: no client can read it. A break inside a word or an escape gives
+    # another error than one elsewhere.
+    def unfinished?(text, error)
+      return true if error =~ /unexpected end of the|no JSON value in the/
+
+      error !~ /data after the JSON value/ && !text.rstrip.end_with?('}', ']')
     end
 
     # True when the worker may read this many bytes more of the lists of a
@@ -1206,7 +1221,7 @@ module Kit
     end
 
     # The log handler of the relay: looks at the end of a stream, marks a
-    # JSON list that broke off, counts the request per server and day, and a
+    # JSON list that the kit could not read to its end, counts the request per server and day, and a
     # tools/call per tool and day.
     def record(r)
       st = r.store
@@ -1220,8 +1235,8 @@ module Kit
         leave_hidden(r) if st[:hidden]
       end
       if st[:list]
-        # nginx passes on what it holds of a response whose connection
-        # broke, and the body reader does not run.
+        # The body reader does not run when the agent left, or when nginx
+        # gave the response up, after a part of a long list had gone on.
         if st[:relayed] && !st[:stream] && !st[:body_read] && v.body_bytes_sent.to_i > 0
           unread(r, 'a JSON response that broke off after a part of it had reached the agent')
         end

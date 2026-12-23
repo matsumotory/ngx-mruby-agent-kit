@@ -717,7 +717,8 @@ server on your own machine is at `host.docker.internal`, not at
   hour without a byte. One kind of response waits in the kit until all of
   it has come: a `tools/list` answered as JSON, which the kit reads before
   the agent gets any of it (one larger than 1 MB, whose length the server
-  did not say, goes on as it comes). The kit keeps a copy of a JSON answer,
+  did not say, goes on as it comes); it reaches the agent in chunks, without
+  a `Content-Length`. The kit keeps a copy of a JSON answer,
   and of an event, of up to 8 MB in memory until it ends, and looks in it
   for a list of tools and for nothing else.
 - Only the responses that the specification gives an MCP server pass on
@@ -832,19 +833,18 @@ is before the kit has seen the request:
 The kit cannot read a list that is larger than 1 MB, that has more than 2000
 tools or more than 500 names in one object, that comes when the server sent
 more lists in a short time than the kit reads (above), that is not one JSON
-text (one that breaks off, that has a byte order mark or invalid UTF-8, or
-that nests deeper than 100 levels), that gives a name twice on the way to
-the tools or inside a tool, that comes in a JSON array, or whose answer
-holds neither tools nor an error; nor one in an event that has another name
-than `message` when its data comes, or that the stream does not end with an
-empty line. A JSON list that breaks off after a part of it reached the agent
-counts as well, and so does one that was streaming in when the worker of
-nginx ended.
+text (one that has a byte order mark or invalid UTF-8, or that nests deeper
+than 100 levels), that gives a name twice on the way to the tools or inside a
+tool, that comes in a JSON array, or whose answer holds neither tools nor an
+error; nor one in an event that has another name than `message` when its data
+comes, or that the stream does not end with an empty line. A list that was
+streaming in when the worker of nginx ended counts as well.
 
-What a client passes over stops nothing: an event of another name beside the
-list (`event: status`), or a message that is not JSON (`ping`, `[DONE]`). The
-kit looks through the events whose name it does not know when the stream has
-ended, and the calls wait until then.
+What a client cannot read, or passes over, stops nothing: a list whose JSON
+ends too early, for example because the connection to the server broke, an
+event of another name beside the list (`event: status`), or a message that is
+not JSON (`ping`, `[DONE]`). The kit looks through the events whose name it
+does not know when the stream has ended, and the calls wait until then.
 
 After a list that the kit could not read, a session of the agent may hold
 descriptions that the kit did not compare, and the kit cannot tell the
