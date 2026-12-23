@@ -718,9 +718,9 @@ server on your own machine is at `host.docker.internal`, not at
   it has come: a `tools/list` answered as JSON, which the kit reads before
   the agent gets any of it (one larger than 1 MB, whose length the server
   did not say, goes on as it comes); it reaches the agent in chunks, without
-  a `Content-Length`. The kit keeps a copy of a JSON answer,
-  and of an event, of up to 8 MB in memory until it ends, and looks in it
-  for a list of tools and for nothing else.
+  a `Content-Length`. The kit keeps a copy of a JSON answer, and of an event,
+  of up to 8 MB in memory until it ends, and looks in it for a list of tools
+  and for nothing else.
 - Only the responses that the specification gives an MCP server pass on
   (2025-11-25 and 2026-07-28, "Streamable HTTP"): `application/json` or
   `text/event-stream` for a request, `text/event-stream` for a `GET`, and
@@ -794,10 +794,11 @@ has room for, and the kit reads 3 MB of the lists of one server at once and
 nginx reads them and answers the agents' hooks and model requests as well, so
 a server must not be able to keep it busy. For each tool it keeps the
 SHA-256 of its description and input schema (as JSON with the keys in
-order), and their text when it is up to 16 KB: the pin. When a later list gives a tool another description
-or schema, the kit stops the calls of that tool, also when the server
-changes back, until you accept the change. It stops the calls and not the
-text: the list passes on unchanged, so the model reads the new description.
+order), and their text when it is up to 16 KB: the pin. When a later list
+gives a tool another description or schema, the kit stops the calls of that
+tool, also when the server changes back, until you accept the change. It
+stops the calls and not the text: the list passes on unchanged, so the model
+reads the new description.
 
 ```sh
 bin/agent-kit-mcp diff <name> [<tool>]       # what changed, and the command that accepts it
@@ -840,7 +841,9 @@ in upper and lower case alone (`Description`), since some clients take the two
 for one, that comes in a JSON array, or whose answer holds neither tools nor an
 error; nor one in an event that has another name than `message` when its data
 comes, or that the stream does not end with an empty line. A list that was
-streaming in when the worker of nginx ended counts as well.
+streaming in when the worker of nginx ended counts as well, and so does the
+answer to another request that the kit cannot read, for example because it is
+larger than 1 MB, when it has a member `tools` with an array in it.
 
 What a client cannot read, or passes over, stops nothing: a list whose JSON
 ends too early, for example because the connection to the server broke, an
@@ -891,8 +894,9 @@ for another on your screen. The kit shows such a name with the codes of
 these characters, and the dashboard counts the tools. `--allow-unpinned`
 lets these calls run: the tools that are not pinned, and every tool of a
 server that sent a list which the kit could not read; a changed
-description that the kit did read still stops its tool. `agent-kit-mcp set <name> --no-allow-unpinned`,
-then `agent-kit-start`, is the way back, for example for a server that you
+description that the kit did read still stops its tool.
+`agent-kit-mcp set <name> --no-allow-unpinned`, then `agent-kit-start`, is
+the way back, for example for a server that you
 allowed only because an earlier version of the kit could not read a list in
 chunks. If it sent an unread list meanwhile, reconnect it and run `clear`.
 
@@ -1120,12 +1124,13 @@ server and its tools without the key. `agent-kit-mcp add` and the plan of
 `connect` say so for a URL that may hold one; prefer the header where the
 server takes both, and do not put such a server behind the kit on a machine
 that you share.
-`/api/mcp/pins`, `/api/mcp/accept` and `/api/mcp/forget` need the control
-token. The telemetry receiver needs no token: a token there would have to be
-written into `~/.claude/settings.json` or Codex's `config.toml` in clear text, and the `Host` and
-`Origin` checks keep web pages out; a local program could still add events
-to the counts. It never stores, logs or displays a key or
-a token, and logs no prompt or response.
+`/api/mcp/pins`, `/api/mcp/accept`, `/api/mcp/clear` and `/api/mcp/forget`
+need the control token. The telemetry receiver needs no token: a token there
+would have to be written into `~/.claude/settings.json` or Codex's
+`config.toml` in clear text, and the `Host` and `Origin` checks keep web
+pages out; a local program could still add events to the counts. The proxy
+never stores, logs or displays a key or a token, and logs no prompt or
+response.
 
 ## Tests
 
