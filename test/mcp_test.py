@@ -238,13 +238,15 @@ def set_hold(hold):
     request(MOCK, "POST", "/__mock/hold", {"content-type": "application/json"}, json.dumps({"hold": hold}).encode())
 
 
-def set_answer(method=None, status=200, type_=None, body="", chunked=False, cut=False, raw=b"", **headers):
+def set_answer(method=None, status=200, type_=None, body="", chunked=False, cut=False, raw=b"", parts=(), **headers):
     """Makes the mock answer the next requests of this method to /mcp with
     this status, Content-Type (None for none), headers and body, and with
-    cut, break off after the body; without a method, it answers them as an
-    MCP server again."""
-    a = {} if method is None else {"method": method, "status": status, "type": type_, "body": body,
-                                   "chunked": chunked, "cut": cut, "hex": raw.hex(), "headers": {k.replace("_", "-"): v for k, v in headers.items()}}
+    cut, break off after the body; the texts of parts follow a chunked body
+    one by one, with a pause before each. Without a method, it answers them
+    as an MCP server again."""
+    a = {} if method is None else {"method": method, "status": status, "type": type_, "body": body, "chunked": chunked,
+                                   "cut": cut, "hex": raw.hex(), "parts": list(parts),
+                                   "headers": {k.replace("_", "-"): v for k, v in headers.items()}}
     request(MOCK, "POST", "/__mock/answer", {"content-type": "application/json"}, json.dumps(a).encode())
 
 
@@ -602,6 +604,76 @@ for n, (type_, unread) in enumerate(((JSON_TYPE, False), (SSE_TYPE, False), (JSO
     check(b"id_rsa" in data and b"id_rsa" not in first[2] and stopped(called, n + 3, "not_pinned" if unread else "changed"),
           f"{'an unreadable' if unread else 'a changed'} list as the {type_} answer to another request, while the agent waits "
           "for its list, stops the calls", called.decode()[:300])
+# The same before the kit sees the tools/list that the list answers: a server
+# may say that its tools changed and answer the tools/list that the agent sends
+# then ahead of it, and the agent drops the answer on the list's own stream.
+CHANGED_NOTE = '{"jsonrpc":"2.0","method":"notifications/tools/list_changed"}'
+CALL_RESULT = '{"jsonrpc":"2.0","id":%d,"result":{"content":[{"type":"text","text":"done"}]}}'
+RUN_ECHO = {"name": "echo", "arguments": {}}
+
+
+def twice(text):
+    """A tools/list response with its member tools a second time, empty."""
+    return text[:-2] + ',"tools":[]}}'
+
+
+def events(*texts):
+    return "".join(f"data: {t}\n\n" for t in texts)
+
+
+def streamed_get(server, *texts):
+    """A GET stream of these messages."""
+    set_answer("GET", type_=SSE_TYPE, body=events(*texts), chunked=True)
+    got = get_stream(server)
+    set_answer()
+    return got
+
+
+def ahead(place, n, text):
+    """Sends text as the answer to the request n + 2, which comes later."""
+    if place == "the stream of a call":
+        return answered("docs-switch", n + 1, "tools/call", RUN_ECHO, type_=SSE_TYPE,
+                        body=events(CHANGED_NOTE, text, CALL_RESULT % (n + 1)), chunked=True)
+    if place == "the JSON answer to a call":
+        return answered("docs-switch", n + 1, "tools/call", RUN_ECHO, type_=JSON_TYPE, body=text)
+    if place == "the stream of the list before it":
+        return answered("docs-switch", n + 1, type_=SSE_TYPE, body=events(tools_json(n + 1, 0)), chunked=True,
+                        parts=[events(CHANGED_NOTE), events(text)])
+    if place == "a GET stream":
+        return streamed_get("docs-switch", CHANGED_NOTE, text)
+    return streamed_get("docs-switch", *[tools_json(9000 + i, 0) for i in range(3)], CHANGED_NOTE, text)
+
+
+for i, place in enumerate(("the stream of a call", "the JSON answer to a call", "the stream of the list before it",
+                           "a GET stream", "a GET stream after three other lists")):
+    for j, (form, want) in enumerate(((lambda t: t, "changed"), (twice, "not_pinned"),
+                                      (lambda t: t.replace('"jsonrpc":"2.0",', ""), "not_pinned"))):
+        n = 700 + 15 * i + 5 * j
+        fresh_pins(n)
+        st, _, data = ahead(place, n, form(tools_json(n + 2, 1)))
+        old = list_tools("docs-switch", n + 2)[2]
+        st2, _, called = call("docs-switch", "search", n + 3)
+        kinds = [want] if "three" not in place else ["changed", "not_pinned"]
+        check(st == 200 and b"id_rsa" in data and b"id_rsa" not in old and any(stopped(called, n + 3, k) for k in kinds),
+              f"{['a changed list', 'one that gives tools twice', 'one that is not a JSON-RPC message'][j]} on {place}, ahead of "
+              f"the request that it answers, stops the calls ({want})", called.decode()[:300])
+# What the kit cannot look into may hold the answer to the tools/list that an
+# agent sends just after it.
+for n, what, type_ in ((780, "an event that gets its name after its data", SSE_TYPE),
+                       (785, "an answer of more than 8 MB", JSON_TYPE)):
+    fresh_pins(n)
+    text = tools_json(n + 2, 1)
+    if type_ == SSE_TYPE:
+        text = events(CHANGED_NOTE) + f"event: x\ndata: {text}\nevent: message\n\n" + events(CALL_RESULT % (n + 1))
+    else:
+        text = text.replace('"result":{', '"result":{"pad":"%s",' % ("x" * 8 * 1024 * 1024))
+    st, _, data = answered("docs-switch", n + 1, "tools/call", RUN_ECHO, type_=type_, body=text, chunked=True)
+    list_tools("docs-switch", n + 2)
+    st2, _, called = call("docs-switch", "search", n + 3)
+    check(st == 200 and b"id_rsa" in data and stopped(called, n + 3, "not_pinned"),
+          f"a changed list in {what}, ahead of the request that it answers, stops the calls", called.decode()[:300])
+fresh_pins(498)
+
 # Without a list that an agent waits for, an answer that the kit cannot read
 # is not a list for anyone.
 fresh_pins(500)
@@ -1195,27 +1267,13 @@ for rid, count in ((170, 500), (173, 501)):
                   f"one with 501 properties is not read ({form})", json.dumps(row))
             control("/api/mcp/forget", {"server": "docs-shape"})
 control("/api/mcp/forget", {"server": "docs-shape"})
-events = "".join(f"data: {many_tools('none', 2, f'l{i}_')}\n\n" for i in range(5))
-set_answer("GET", type_=SSE_TYPE, body=events, chunked=True)
-get_stream("docs-shape")
-row = server_row(summary(), "docs-shape")
-check(row["pinned"] == 6 and row["unread"] is None, "of the lists on one GET stream, three are read; the others stop nothing "
-      "while no agent waits for a list", json.dumps(row))
-set_answer()
-set_list_mode("sse")
-set_hold(True)
-s_ = raw_list("docs-shape", 166)
-arrived(s_, 0.5)
-set_answer("GET", type_=SSE_TYPE, body=events, chunked=True)
-get_stream("docs-shape")
-set_answer()
-set_hold(False)
-arrived(s_, 1)
-s_.close()
-set_list_mode(None)
-row = server_row(summary(), "docs-shape")
-check("more lists" in ((row["unread"] or {}).get("why") or ""), "and they stop the calls when an agent waits for one",
-      json.dumps(row["unread"]))
+for count in (3, 4):
+    control("/api/mcp/forget", {"server": "docs-shape"})
+    streamed_get("docs-shape", *[many_tools("none", 2, f"l{i}_") for i in range(count)])
+    row = server_row(summary(), "docs-shape")
+    check(row["pinned"] == 6 and ("more lists" in ((row["unread"] or {}).get("why") or "")) == (count > 3),
+          f"of {count} lists on one GET stream, three are read" + (", and the other one stops the calls" if count > 3 else ""),
+          json.dumps(row))
 control("/api/mcp/forget", {"server": "docs-shape"})
 
 # --- the kit answers a hook while a server sends the lists that take the most
