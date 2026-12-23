@@ -1351,6 +1351,12 @@ for rid, (form, mode) in enumerate([("in chunks", "padded"), ("with a Content-Le
                            body=tools_json(rid + 3, 0, pad="x" * LIMIT))
     check(st == 200 and len(data) > LIMIT, f"a server that allows tools that are not pinned may send a larger list {form}",
           f"{st} {len(data)}")
+for type_ in ("text/html", "text/plain", None):
+    st, hs, data = answered("docs-open", 159, type_=type_, body="<p>MARK-7f1e</p>" + "x" * LIMIT)
+    check(st == 502 and b"MARK-7f1e" not in data and (type_ or "without a Content-Type") in message(data),
+          f"but not one with {type_ or 'no Content-Type'}", f"{st} {json.dumps(hs)} {data[:200]!r}")
+st, hs, data = answered("docs-shape", 159, type_="text/html", body="<p>MARK-7f1e</p>" + "x" * LIMIT)
+check(st == 502 and "text/html" in message(data), "the reason for a large page names its type", data.decode()[:300])
 control("/api/mcp/forget", {"server": "docs-shape"})
 set_list_mode(None)
 
