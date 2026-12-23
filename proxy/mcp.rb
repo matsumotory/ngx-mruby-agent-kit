@@ -102,14 +102,23 @@ module Kit
     # TypeScript SDK of MCP), and the relay ends a stream after an hour
     # without a byte.
     WAIT_TTL = 3660
-    # The largest response of a list that the kit reads, as nginx.conf gives
-    # it to the body reader and, for one event, to the event filter
-    # (max_size=8m).
-    LIST_BYTES = 8 * 1024 * 1024
-    LIST_MAX = '8 MB'
+    # The largest list that the kit reads, in one JSON response or in one
+    # event, as nginx.conf gives it to the filters of the tools/list location
+    # (max_size=1m), and its most tools. nginx has one worker, which answers
+    # the hooks of the agents and relays the model requests too, so the time
+    # that a server can make it work must stay short: the model has no room
+    # for the descriptions of a larger list.
+    LIST_BYTES = 1024 * 1024
+    LIST_MAX = '1 MB'
+    TOOLS_MAX = 2000
+    # The most lists that the kit reads on one stream. An answer to a list
+    # is one; a GET stream may carry it again.
+    STREAM_LISTS = 3
     # Why a server was marked.
     NOT_READABLE = 'that is not one JSON text, or that gives a member twice where the kit reads it'
     TOO_LARGE = "larger than the #{LIST_MAX} that the kit reads"
+    TOO_MANY = "with more than #{TOOLS_MAX} tools, which the kit does not read"
+    MORE_LISTS = "after #{STREAM_LISTS} on its stream: more lists than the kit reads there"
     LEFT_OPEN = 'a response that was streaming in when a worker of nginx ended'
     PINS_FULL = "a list for which the kit's memory for pinned descriptions was full"
 
@@ -429,6 +438,13 @@ module Kit
         # The request accepts no encoding, and the kit cannot read a list
         # in one.
         return refuse(h, status >= 400 ? status : 502, "answered #{status} with a compressed response")
+      end
+      if list && status < 400 && v.sent_http_content_length.to_s.to_i > LIST_BYTES
+        # The agent of a server that allows tools that are not pinned gets
+        # it in chunks: nginx then passes it on as it comes.
+        return h.delete('Content-Length') if (@servers[r.uri.split('/').last.to_s] || {})['allow_unpinned']
+
+        return refuse(h, 502, "answered with a list #{TOO_LARGE}")
       end
       sse = type == 'text/event-stream'
       return if sse || (type == 'application/json' && (kind != 'get' || status >= 400))
@@ -807,8 +823,14 @@ module Kit
       return "#{what} #{TOO_LARGE}" if size > LIST_BYTES && !reader.json('result', 'tools', 0, 'name').nil?
 
       error = !(reader.json('error', 'code').nil? && reader.json('error', 'message').nil?)
+      if size <= LIST_BYTES && st[:lists].to_i >= STREAM_LISTS && !reader.json('result', 'tools', 0, 'name').nil?
+        return "#{what} #{MORE_LISTS}"
+      end
+
       tools = size > LIST_BYTES ? nil : reader.json('result', 'tools')
       if tools.is_a?(Array)
+        st[:lists] = st[:lists].to_i + 1
+        return "#{what} #{TOO_MANY}" if tools.length > TOOLS_MAX
         return PINS_FULL unless compare(st[:mcp], tools)
       elsif whole && !error
         return "#{what} with neither a list of tools nor an error"
@@ -906,15 +928,22 @@ module Kit
 
     # JSON with the keys of every object in order, so that the same
     # description and schema give the same text whatever the order of their
-    # keys.
+    # keys. The text must stay the same from one version of the kit to the
+    # next: its hash is in the pins that the kit saved.
     def canonical(value)
+      JSON.generate([in_order(value)])[1..-2]
+    end
+
+    def in_order(value)
       case value
       when Hash
-        '{' + value.keys.map(&:to_s).sort.map { |k| JSON.generate([k])[1..-2] + ':' + canonical(value[k]) }.join(',') + '}'
+        sorted = {}
+        value.keys.sort.each { |k| sorted[k] = in_order(value[k]) }
+        sorted
       when Array
-        '[' + value.map { |x| canonical(x) }.join(',') + ']'
+        value.any? { |x| x.is_a?(Hash) || x.is_a?(Array) } ? value.map { |x| in_order(x) } : value
       else
-        JSON.generate([value])[1..-2]
+        value
       end
     end
 

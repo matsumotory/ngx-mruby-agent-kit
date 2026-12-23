@@ -716,7 +716,8 @@ server on your own machine is at `host.docker.internal`, not at
   or `text/event-stream` event by event. A stream may stay open for an
   hour without a byte. One kind of response waits in the kit until all of
   it has come: a `tools/list` answered as JSON, which the kit reads before
-  the agent gets any of it (one larger than 8 MB goes on as it comes). The
+  the agent gets any of it (one larger than 1 MB, whose length the server
+  did not say, goes on as it comes). The
   kit keeps a copy of a JSON answer, and of an event, of up to 8 MB in
   memory until it ends, and looks in it for a list of tools and for nothing
   else.
@@ -786,8 +787,11 @@ in Claude Code.
 The kit reads the lists of tools with what the published image of
 ngx_mruby (3.0.0-rc.4) has: the event filter for a `text/event-stream`
 response, and the body reader (`mruby_output_body_reader`) for an
-`application/json` response, with a `Content-Length` or in chunks, up to
-8 MB (8388608 bytes). For each tool it keeps the SHA-256 of its description
+`application/json` response, with a `Content-Length` or in chunks. A list
+is read up to 1 MB (1048576 bytes) and 2000 tools, far more than a model
+has room for, and at most three lists on one stream: one worker of nginx
+reads them and answers the agents' hooks and model requests as well, so a
+server must not be able to keep it busy. For each tool it keeps the SHA-256 of its description
 and input schema (as JSON with the keys in order), and their text when it
 is up to 16 KB: the pin. When a later list gives a tool another description
 or schema, the kit stops the calls of that tool, also when the server
@@ -818,12 +822,13 @@ that answers the last `tools/list`:
 | What comes from the server | What the agent gets | What happens to the calls |
 |---|---|---|
 | a list that the kit reads: with any status of success, whole or one page of it, as the answer to the `tools/list`, on a `GET` stream (where a 2025-11-25 server sends an answer again when the agent resumes with `Last-Event-ID`), or on the stream of another request | the list | a tool that is new is pinned; a tool with another description or schema than its pin is stopped until you accept the change |
-| a response whose headers show that the kit cannot read a list in it: another type (see "The relay"), or a `Content-Encoding`, although the request accepts none | an error with the reason | nothing changes |
+| a response whose headers show that the kit cannot read a list in it: another type (see "The relay"), a `Content-Encoding`, although the request accepts none, or a length of more than 1 MB | an error with the reason | nothing changes |
 | a list that the kit passed on and could not read (below) | the list | every call to the server is stopped until you run `clear` |
 | a list that is on its way: in chunks, or in a stream of events | the events as they come; a JSON list once the kit has read it | every call to the server is stopped until the list has come; the error says to call again |
 | nothing of a list, because the agent or the server closed the connection first, or the stream ended without one | nothing | nothing changes |
 
-The kit cannot read a list that is larger than 8 MB, that is not one JSON
+The kit cannot read a list that is larger than 1 MB or has more than 2000
+tools, that comes after three others on one stream, that is not one JSON
 text (one that breaks off, that has a byte order mark or invalid UTF-8, or
 that nests deeper than 100 levels), that gives a name twice on the way to
 the tools or inside a tool, that comes in a JSON array, or whose answer
@@ -848,7 +853,8 @@ allow the tools that are not pinned for it (below), or do not use it.
 
 One case is left that the image cannot close. The event filter shows an
 event to the kit when it is complete, and not at all when it is larger than
-8 MB or gets its name after its data; the kit learns of such an event from
+the kit reads (1 MB on the stream of a `tools/list`, 8 MB on another) or
+gets its name after its data; the kit learns of such an event from
 the count of the events, at the next read of the stream or at its end. On
 the stream of a `tools/list` the calls are stopped meanwhile. On a `GET`
 stream, or on the stream of another request, they run until then: a server
@@ -920,7 +926,7 @@ are `echo`, `search` and `delete_everything`; start it with
 text) to `/__mock/description`, to change the description of `search`.
 Post `{"mode": "chunked"}` to `/__mock/mode` to send the next lists in
 chunks, which the kit reads like the others; `{"mode": "padded", "size":
-8388609}` sends one that is a byte larger than it reads, which stops the
+1048577}` sends one that is a byte larger than it reads, which stops the
 calls. The docstring of `test/mock_mcp.py` lists its other paths.
 
 Not in this step: matching a `tool_use` of the model's stream with the
