@@ -184,6 +184,17 @@ line that setup added and keeps what Claude Code saved in the file since
 (such as permission grants); when nothing else changed the file, it is
 byte for byte what it was, or removed if setup created it.
 
+The setup changes a file of the project only when it really is inside the
+project. A repository can hold symbolic links, so when
+`.claude/settings.local.json`, or `.claude`, leads to a place outside it,
+the plan names that place and stops. If that file is the one you want to
+change (a settings file that several worktrees share, for example), run the
+plan and the apply with `--outside-project`. Undo needs the option only
+when the link leads somewhere else than when apply ran, or when a version
+before 0.2.0 made the change. When a link leads to another file inside the
+project, and for your own files such as `config.toml` in `CODEX_HOME`, the
+plan names the file and the setup writes it.
+
 ## Claude Code: the subscription track
 
 ```text
@@ -711,6 +722,9 @@ sign in with OAuth, and an OAuth token is bound to its server and must
 not pass through anyone else (the MCP specification's Security Best
 Practices forbid token passthrough). A server whose URL holds a variable
 (`${VAR}`) is refused too, because the kit needs the URL itself.
+A `.mcp.json` that a symbolic link leads out of the project is not changed
+either: the setup names the place and stops, and `--outside-project` goes
+on, as for `.claude/settings.local.json` (above).
 
 The registration looks like this; a server without `allow` allows every
 tool:

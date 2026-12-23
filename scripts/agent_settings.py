@@ -1,8 +1,8 @@
 """Points an agent at the local proxy, and undoes it.
 
-    agent_settings.py claude-code plan  [--project DIR] [--port N]
-    agent_settings.py claude-code apply --yes [--project DIR] [--port N]
-    agent_settings.py claude-code undo  [--project DIR] [--force]
+    agent_settings.py claude-code plan  [--project DIR] [--port N] [--outside-project]
+    agent_settings.py claude-code apply --yes [--project DIR] [--port N] [--outside-project]
+    agent_settings.py claude-code undo  [--project DIR] [--force] [--outside-project]
     agent_settings.py codex plan  [--port N]
     agent_settings.py codex apply --yes [--port N]
     agent_settings.py codex undo  [--force]
@@ -38,7 +38,12 @@ be undone. Then, for each file:
   unchanged. It refuses when what apply added was itself edited, and
   --force then puts the copy back, discarding the later changes.
 A file that is a symbolic link stays a link: apply and undo write the file
-it points to.
+it points to, and the plan names that file. The settings file of a project
+is changed only when its real place is inside the project: a repository can
+hold links, and a link must not decide which other file of the user a setup
+writes. --outside-project goes on with a file outside it, after the user
+has seen its name and agreed; undo of such a file needs no option as long
+as the link leads to the file that apply wrote.
 
 Claude Code: env.ANTHROPIC_BASE_URL in .claude/settings.local.json of the
 project (Claude Code reads the env block of its settings files).
@@ -181,6 +186,33 @@ def remove_file(path):
     os.remove(os.path.realpath(path) if os.path.islink(path) and os.path.exists(path) else path)
 
 
+def real_place(path, base=None):
+    """Where path really is, when a symbolic link leads there: path itself,
+    or a directory between base and path, is a link. None otherwise. The
+    links above base (by default the directory of path) do not count."""
+    base = base or os.path.dirname(os.path.abspath(path))
+    real = os.path.realpath(path)
+    return None if real == os.path.join(os.path.realpath(base), os.path.relpath(path, base)) else real
+
+
+def check_place(path, project, allowed, record=None):
+    """Stops when path, a file of the project, is really outside it, unless
+    the user has allowed that, or record (the record of an apply that undo
+    reads) says that this is the file that apply wrote."""
+    real, root = os.path.realpath(path), os.path.realpath(project)
+    if allowed or real.startswith(root.rstrip(os.sep) + os.sep):
+        return
+    if record is not None and record.get("target") == real:
+        return
+    if record is not None:
+        was = f", and apply wrote {record['target']}" if record.get("target") else ""
+        sys.exit(f"{path} is really {real} (a symbolic link leads there), which is outside the project {project}{was}. "
+                 "Undo changed nothing. If this is the file to change, run undo with --outside-project")
+    sys.exit(f"{path} is really {real} (a symbolic link leads there), which is outside the project {project}. The "
+             "setup changes only files inside the project, so it changed nothing. If this is the file to change, add "
+             "--outside-project; otherwise put a file of the project in the place of the link")
+
+
 def missing_dirs(path):
     """The directories above path that do not exist, the outermost first."""
     out = []
@@ -210,6 +242,7 @@ def apply_change(path, new, added, tag=None):
         os.makedirs(d, exist_ok=True)
     mode = rec.get("mode")
     write_file(path, new, mode if mode is not None else 0o644)
+    rec["target"] = os.path.realpath(path)
     rec["applied_sha256"] = sha(new)
     rec["added"] = added
     write_file(rec_json, json.dumps(rec).encode(), 0o600)
@@ -381,12 +414,20 @@ def undo_tagged(items, force):
         print(note)
 
 
-def show_plan(path, old, new, added):
+def show_plan(path, old, new, added, base=None):
     """Prints what apply adds to path, and nothing else of the file: the
     lines around a change and the values that are there may hold the user's
     keys and tokens (an MCP server's headers in config.toml, an env block in
     settings.json), and the setup skills show this output to the user, which
-    puts it in the conversation. added lists the records of the changes."""
+    puts it in the conversation. added lists the records of the changes, and
+    base is the project of a project's file."""
+    print_plan(path, old, new, added)
+    real = real_place(path, base)
+    if real:
+        print(f"{path} leads to {real} (a symbolic link): apply writes that file, and the link stays.")
+
+
+def print_plan(path, old, new, added):
     if all(a["kind"] == "whole" for a in added):
         # A file that is the kit's own: its whole content.
         print(f"{path} does not exist; apply creates it with:" if old is None else
@@ -986,6 +1027,9 @@ def main():
                         "(and Claude Code's and Codex's prompts) while the proxy does not answer")
     p.add_argument("--plan-usage", action="store_true",
                    help="claude-code-subscription: also send the plan usage from the status line")
+    p.add_argument("--outside-project", action="store_true",
+                   help="claude-code: change the settings file also when a symbolic link leads out of the project; the "
+                        "user has seen the file that plan names, and agreed")
     a = p.parse_args()
 
     if a.agent == "antigravity":
@@ -1045,14 +1089,17 @@ def main():
     if a.agent == "claude-code":
         path = claude_path(a.project)
         if a.action == "undo":
+            if recorded(path):
+                check_place(path, a.project, a.outside_project, json.load(open(record_paths(path)[1])))
             undo([path], a.force)
             return
         if applied(path):
             print(f"{path}: already set up; nothing to change")
             return
+        check_place(path, a.project, a.outside_project)
         old, new, added = claude_new(path, a.port)
         if a.action == "plan" or not a.yes:
-            show_plan(path, old, new, [added])
+            show_plan(path, old, new, [added], os.path.abspath(a.project))
             if a.action == "apply":
                 sys.exit("apply needs --yes, after the user has agreed to the plan above")
             return

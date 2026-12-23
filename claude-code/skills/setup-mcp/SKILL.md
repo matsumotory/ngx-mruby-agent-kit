@@ -38,7 +38,10 @@ below, which leaves them out.
    refuses the server (no header token, so it may sign in with OAuth; not
    an HTTP server; a URL with a variable; a name that more than one scope
    defines, of which Claude Code uses only one), tell the user why, in your
-   own words, and stop.
+   own words, and stop. If it stops because `.mcp.json` is really outside the
+   project, show the user the place that it names; only when the user says
+   that this file is the one to change, run the plan again with
+   `--outside-project`, and add the option to `apply` as well.
 
 4. Before asking, tell the user these points, in your own words:
 

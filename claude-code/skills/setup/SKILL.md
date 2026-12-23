@@ -30,7 +30,11 @@ token into any file. The setup writes only `ANTHROPIC_BASE_URL`.
    "${CLAUDE_PLUGIN_ROOT}/bin/agent-kit-connect" claude-code plan --project PROJECT
    ```
 
-   Show the user its whole output, unchanged, in a code block.
+   Show the user its whole output, unchanged, in a code block. If it stops
+   because the settings file is really outside the project, show the user
+   the place that it names, and stop there. Only when the user says that
+   this file is the one to change, run the plan again with
+   `--outside-project`, and add the option to the command of step 4 as well.
 
 3. Before asking, tell the user these points, in your own words:
 

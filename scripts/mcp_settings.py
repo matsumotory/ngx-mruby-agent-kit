@@ -9,6 +9,7 @@ at the kit and back.
     agent-kit-mcp remove NAME
     agent-kit-mcp url NAME
     agent-kit-mcp connect claude-code NAME plan|apply|undo [--yes] [--project DIR] [--allow ...] [--allow-unpinned]
+                                           [--outside-project]
     agent-kit-mcp connect codex NAME plan|apply|undo [--yes] [--project DIR] [--allow ...] [--allow-unpinned]
     agent-kit-mcp pins [NAME]
     agent-kit-mcp diff NAME [TOOL]
@@ -41,7 +42,10 @@ of the server:
   is replaced in place, and nothing else of the file changes. undo puts the
   URL back; the file is then byte for byte what it was when nothing else
   changed it. No copy of the file is kept, because it holds the server's
-  headers.
+  headers. A .mcp.json that a symbolic link leads out of the project is
+  changed only with --outside-project, after the user has seen its place;
+  undo needs no option as long as the link leads to the file that apply
+  wrote.
 - Claude Code, a server of ~/.claude.json (local or user scope): Claude
   Code rewrites that file while it runs, so the kit does not write it.
   connect prints the claude mcp commands that move the server, with a
@@ -76,7 +80,8 @@ import urllib.parse
 import urllib.request
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from agent_settings import DEFAULT_PORT, kit_env, read_bytes, sha, state_dir, write_file  # noqa: E402
+from agent_settings import (DEFAULT_PORT, check_place, kit_env, read_bytes, real_place, sha, state_dir,  # noqa: E402
+                            write_file)
 
 NAME = re.compile(r"^[A-Za-z0-9_-]{1,64}$")
 URL = re.compile(r"^(https?)://([^/?#\s@]+)(/[^#\s]*)?$")
@@ -395,8 +400,10 @@ def claude_code(a):
     project = os.path.abspath(a.project)
     mcp_json = os.path.join(project, ".mcp.json")
     if a.action == "undo":
-        if os.path.exists(record_path(mcp_json, a.name)):
-            return url_unswap(a, mcp_json, record_path(mcp_json, a.name))
+        rec = record_path(mcp_json, a.name)
+        if os.path.exists(rec):
+            check_place(mcp_json, project, a.outside_project, json.load(open(rec)))
+            return url_unswap(a, mcp_json, rec)
         return claude_printed(a, project, None, None)
     if os.path.exists(record_path(mcp_json, a.name)):
         print(f"{mcp_json}: {a.name} already points at the kit; nothing to change")
@@ -413,6 +420,7 @@ def claude_code(a):
                  f"{a.name} --scope <scope>), then run this again.")
     scope, path, entry = found[0]
     if scope == "project":
+        check_place(path, project, a.outside_project)
         return url_swap(a, path, entry, "json", ("headers", "headersHelper"))
     return claude_printed(a, project, scope, entry)
 
@@ -616,6 +624,8 @@ def url_swap(a, path, entry, fmt, header_keys):
         new_lit = json.dumps(new_url)  # a TOML basic string of these characters is the same
     new = raw[:span[0]] + new_lit.encode() + raw[span[1]:]
     print(f"{path}: apply changes only the URL of {a.name}:\n  {shown(url)}\n  -> {new_url}")
+    if real_place(path):
+        print(f"{path} leads to {real_place(path)} (a symbolic link): apply writes that file, and the link stays,")
     print(f"and registers {a.name} in the kit ({servers_path()}) with the URL {shown(url)}"
           + (f", allowed tools {', '.join(a.allow_list)}" if a.allow_list is not None else ", every tool allowed")
           + (", tools that are not pinned allowed." if a.allow_unpinned else "."))
@@ -632,7 +642,7 @@ def url_swap(a, path, entry, fmt, header_keys):
     write_file(path, new, mode)
     os.makedirs(os.path.dirname(rec), mode=0o700, exist_ok=True)
     record = {"kind": "url-swap", "path": os.path.abspath(path), "old": old_lit, "new": new_lit,
-              "applied_sha256": sha(new)}
+              "target": os.path.realpath(path), "applied_sha256": sha(new)}
     write_file(rec, json.dumps(record).encode(), 0o600)
     print(f"{path}: written. Run agent-kit-start to load the registration; the agent uses the kit from its next "
           "connection to the server.")
@@ -690,6 +700,9 @@ def main():
     s.add_argument("--project", default=os.getcwd(), help="the project (default: this directory)")
     s.add_argument("--allow")
     s.add_argument("--allow-unpinned", action="store_true")
+    s.add_argument("--outside-project", action="store_true",
+                   help="claude-code: change .mcp.json also when a symbolic link leads out of the project; the user has "
+                        "seen the file that plan names, and agreed")
     s = sub.add_parser("pins")
     s.add_argument("name", nargs="?")
     s = sub.add_parser("diff")

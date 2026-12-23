@@ -23,6 +23,10 @@ Run from the project root (PROJECT, its absolute path):
   and changes nothing. Show the user its message. Only if the user then
   asks to discard every change made since the setup, run it again with
   `--force`, which puts back the copy kept before the setup.
+- When a symbolic link now leads out of the project to another file than
+  the setup wrote, it refuses and changes nothing. Show the user the place
+  that it names; add `--outside-project` only if the user says that this
+  file is the one to change.
 
 Tell the user that the next Claude Code session in this project talks to
 the provider directly again; this session keeps the setting it started
