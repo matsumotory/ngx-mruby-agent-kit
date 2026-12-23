@@ -599,6 +599,23 @@ a.write_file(path, b"x\n", 0o640)
 print(" ".join(oct(m) for m in seen) or "none", oct(stat.S_IMODE(os.stat(path).st_mode)), open(path).read().strip())
 ' "$ROOT/scripts" "$T")
 [ "$v" = "0o600 0o640 x" ] && ok "a file that the setup writes is private until it is complete" || not_ok "a file that the setup writes is private until it is complete ($v)"
+# Python has os.fchmod on Windows only since 3.13: a setup does without it.
+mkdir -p "$T/project8"
+v=$(python3 -I -B -c '
+import json, os, runpy, sys
+if hasattr(os, "fchmod"):
+    del os.fchmod
+script, project = sys.argv[1:]
+sys.argv = [script, "claude-code", "apply", "--yes", "--project", project]
+try:
+    runpy.run_path(script, run_name="__main__")
+except SystemExit as e:
+    if e.code:
+        raise
+print(json.load(open(os.path.join(project, ".claude", "settings.local.json")))["env"]["ANTHROPIC_BASE_URL"])
+' "$ROOT/scripts/agent_settings.py" "$T/project8" 2>&1 | tail -1) || true
+[ "$v" = "http://127.0.0.1:18499" ] && ok "a setup works with a Python that has no os.fchmod" || not_ok "a setup works with a Python that has no os.fchmod ($v)"
+"$CONNECT" claude-code undo --project "$T/project8" >/dev/null 2>&1 || true
 v=$(find "$AGENT_KIT_STATE_DIR/records" -type f ! -perm 600 | wc -l | tr -d ' ')
 "$CONNECT" claude-code apply --yes --project "$P2" >/dev/null
 w=$(find "$AGENT_KIT_STATE_DIR/records" -type f ! -perm 600 | wc -l | tr -d ' ')
