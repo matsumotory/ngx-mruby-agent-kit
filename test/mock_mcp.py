@@ -35,7 +35,8 @@ calls nothing else.
   "text/html", "headers": {...}, "body": "...", "chunked": true, "cut":
   true} makes the next requests of that method to /mcp get exactly this
   answer (no Content-Type when "type" is null; with "cut", the connection
-  closes before the answer is complete); {} ends it. The answers of a server
+  closes before the answer is complete; "hex" gives bytes that follow the
+  body, for one that is not UTF-8); {} ends it. The answers of a server
   that is not an MCP server, or not one all the time, are made with it.
 - POST /__mock/hold with {"hold": true} makes a stream of sse or big
   that reaches its pause (the --sse-pause between the two events of sse,
@@ -206,7 +207,7 @@ class Handler(BaseHTTPRequestHandler):
         headers = list((a.get("headers") or {}).items())
         if a.get("type") is not None:
             headers.append(("Content-Type", a["type"]))
-        body = (a.get("body") or "").encode()
+        body = (a.get("body") or "").encode() + bytes.fromhex(a.get("hex") or "")
         if a.get("chunked"):
             self.send(a["status"], headers + [("Transfer-Encoding", "chunked")])
             for i in range(0, len(body), max(16, -(-len(body) // CHUNKS))):

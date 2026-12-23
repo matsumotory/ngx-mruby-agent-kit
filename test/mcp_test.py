@@ -238,13 +238,13 @@ def set_hold(hold):
     request(MOCK, "POST", "/__mock/hold", {"content-type": "application/json"}, json.dumps({"hold": hold}).encode())
 
 
-def set_answer(method=None, status=200, type_=None, body="", chunked=False, cut=False, **headers):
+def set_answer(method=None, status=200, type_=None, body="", chunked=False, cut=False, raw=b"", **headers):
     """Makes the mock answer the next requests of this method to /mcp with
     this status, Content-Type (None for none), headers and body, and with
     cut, break off after the body; without a method, it answers them as an
     MCP server again."""
     a = {} if method is None else {"method": method, "status": status, "type": type_, "body": body,
-                                   "chunked": chunked, "cut": cut, "headers": {k.replace("_", "-"): v for k, v in headers.items()}}
+                                   "chunked": chunked, "cut": cut, "hex": raw.hex(), "headers": {k.replace("_", "-"): v for k, v in headers.items()}}
     request(MOCK, "POST", "/__mock/answer", {"content-type": "application/json"}, json.dumps(a).encode())
 
 
@@ -609,6 +609,51 @@ answered("docs-switch", 501, method="prompts/list", type_=JSON_TYPE, body='{"jso
 st, _, data = call("docs-switch", "echo", 502)
 check((as_json(data) or {}).get("result") and server_row(summary(), "docs-switch")["unread"] is None,
       "an answer to another request that is not JSON stops nothing when no agent waits for a list", data.decode()[:300])
+
+# Nor is one without a member "tools", while an agent does wait for its list.
+fresh_pins(503)
+set_mode("sse")
+set_hold(True)
+mine = in_background(list_tools, "docs-switch", 504)
+time.sleep(0.4)
+st, _, data = answered("docs-switch", 501, method="prompts/list", type_=JSON_TYPE,
+                       body='{"jsonrpc":"2.0","id":501,"result":{"a":"\\ud800"},"x":')
+check(st == 200, "an answer that is not JSON passes on", str(st))
+set_hold(False)
+mine()
+set_mode(None)
+st, _, data = call("docs-switch", "echo", 502)
+check((as_json(data) or {}).get("result") and server_row(summary(), "docs-switch")["unread"] is None,
+      "an answer to another request that is not JSON and names no tools stops nothing, also while an agent waits for a list",
+      data.decode()[:300])
+fresh_pins(503)
+set_mode("sse")
+set_hold(True)
+mine = in_background(list_tools, "docs-switch", 504)
+time.sleep(0.4)
+escaped = tools_json(504, 1).replace('"tools"', '"\\u0074oo\\u006Cs"')
+answered("docs-switch", 501, method="prompts/list", type_=JSON_TYPE, body=escaped)
+set_hold(False)
+mine()
+set_mode(None)
+st, _, data = call("docs-switch", "search", 502)
+check(stopped(data, 502, "changed"), "a changed list there whose member tools is written with escapes stops its tool",
+      data.decode()[:300])
+# A client may replace a byte that is not UTF-8 and read the rest.
+fresh_pins(503)
+set_mode("sse")
+set_hold(True)
+mine = in_background(list_tools, "docs-switch", 504)
+time.sleep(0.4)
+not_utf8 = tools_json(504, 1).encode().replace(b'"result":{', b'"result":{"a":"\xf0",')
+not_utf8 = not_utf8.replace(b'"resultType":"complete",', b"")
+answered("docs-switch", 501, method="prompts/list", type_=JSON_TYPE, raw=not_utf8)
+set_hold(False)
+mine()
+set_mode(None)
+st, _, data = call("docs-switch", "search", 502)
+check(b'"\xf0","tools"' in not_utf8 and stopped(data, 502, "not_pinned") and "could not read" in message(data),
+      "a list there that is not UTF-8 stops the calls", data.decode()[:300])
 
 # --- an event whose name comes after its data is a message for a client, and
 # the event filter does not show it: the calls are stopped
@@ -1133,6 +1178,22 @@ for rid, count in ((160, 2000), (163, 2001)):
         check(row["pinned"] == 0 and "more than 2000 tools" in ((row["unread"] or {}).get("why") or "")
               and stopped(called, rid + 1, "not_pinned"), "a list of 2001 tools is not read, and stops the calls",
               json.dumps(row["unread"]))
+# An object of many names costs more than a list of the same size.
+for rid, count in ((170, 500), (173, 501)):
+    control("/api/mcp/forget", {"server": "docs-shape"})
+    for form in (JSON_TYPE, SSE_TYPE):
+        body = json.dumps({"jsonrpc": "2.0", "id": rid, "result": {"tools": [
+            {"name": "wide", "description": "{\"a\":1}, " * 900, "inputSchema": {"properties": {f"p{i}": {"type": "string", "title": "x:y"}
+                                                                                      for i in range(count)}}}]}})
+        st, _, data = answered("docs-shape", rid, type_=form, body=body if form == JSON_TYPE else f"data: {body}\n\n")
+        row = server_row(summary(), "docs-shape")
+        if count == 500:
+            check(row["pinned"] == 1 and row["unread"] is None, f"a tool whose schema has 500 properties is read ({form})",
+                  json.dumps(row["unread"]))
+        else:
+            check(row["pinned"] == 0 and "more than 500 names" in ((row["unread"] or {}).get("why") or ""),
+                  f"one with 501 properties is not read ({form})", json.dumps(row))
+            control("/api/mcp/forget", {"server": "docs-shape"})
 control("/api/mcp/forget", {"server": "docs-shape"})
 events = "".join(f"data: {many_tools('none', 2, f'l{i}_')}\n\n" for i in range(5))
 set_answer("GET", type_=SSE_TYPE, body=events, chunked=True)
