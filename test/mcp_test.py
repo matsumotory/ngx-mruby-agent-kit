@@ -340,7 +340,8 @@ set_mode(None)
 s = summary()
 names = [x["name"] for x in s["mcp"]["servers"]]
 check(names == ["accel", "broken-tls", "docs", "docs-chunked", "docs-open", "docs-resume", "docs-shape", "docs-sse",
-               "docs-switch", "docs-text", "gone", "limited", "limited-chunked", "many", "signin"],
+               "docs-switch", "docs-text", "gone", "limited", "limited-chunked", "many", "many-2",
+               "many-3", "many-4", "many-5", "signin"],
       "servers.json: the valid servers are loaded", json.dumps(names))
 errors = " ".join(s["mcp"]["load_errors"])
 check("bad name" in errors and "with-user" in errors, "servers.json: an invalid name and a URL with user information "
@@ -1438,12 +1439,40 @@ s = summary()
 check(st == 200 and s["mcp"]["tools"] == [] and server_row(s, "docs")["today"]["requests"] == 0
       and server_row(s, "docs")["pinned"] == 3, "reset clears the records of the calls and keeps the pins")
 
-# --- a full zone of pins stops the calls of the server whose list it could not record
-full = None
+# --- a server that names its tools anew on each list fills its own share of
+# the pins, and not that of the others
+control("/api/mcp/forget", {"server": "docs-shape"})
 for i in range(20):
     list_tools("many", 2000 + i)
+    share = server_row(summary(), "many")["unread"] or {}
+    if share:
+        break
+check("than the kit keeps for one server" in share.get("why", "") and "agent-kit-mcp forget many" in share.get("why", "")
+      and summary()["mcp"]["pins_full"] is None, "a server whose descriptions take more than 2 MB is marked, and the zone of "
+      "the pins is not full", json.dumps(share))
+st, _, data = call("many", "echo", 97)
+check(stopped(data, 97, "not_pinned") and "for one server" in message(data), "its calls are stopped, with the reason",
+      data.decode()[:400])
+for other, count in (("docs-shape", 3), ("many-2", 61)):
+    list_tools(other, 2100)
+    st, _, data = call(other, "echo", 2101)
+    row = server_row(summary(), other)
+    check((as_json(data) or {}).get("result") and row["pinned"] == count and row["unread"] is None,
+          f"the {count} tools of another server are pinned meanwhile, and run", json.dumps(row["unread"]))
+kit(["forget", "many"])
+
+# --- a full zone of pins stops the calls of the server whose list it could not record
+full, filled = None, []
+for other in ("many-2", "many-3", "many-4", "many-5"):
+    for i in range(20):
+        list_tools(other, 2200 + i)
+        if server_row(summary(), other)["unread"]:
+            break
+    filled.append(other)
+for i in range(20):
+    list_tools("many", 2300 + i)
     full = (server_row(summary(), "many")["unread"] or {})
-    if full.get("full"):
+    if full:
         break
 s = summary()
 check(full.get("full") and "full" in full.get("why", "") and (s["mcp"]["pins_full"] or {}).get("at"),
@@ -1453,10 +1482,12 @@ check(stopped(data, 98, "not_pinned") and "full" in data.decode(),
       "the calls of that server are stopped, also of a tool pinned before", data.decode()[:300])
 st, _, data = call("docs", "echo", 99)
 check((as_json(data) or {}).get("result"), "the pinned tools of the other servers run")
+for other in filled:
+    kit(["forget", other])
 r = kit(["forget", "many"])
 s = summary()
-check(r.returncode == 0 and server_row(s, "many")["unread"] is None and s["mcp"]["pins_full"] is None,
-      "forget frees the zone and clears the marks", r.stdout + r.stderr)
+check(r.returncode == 0 and server_row(s, "many")["unread"] is None and s["mcp"]["pins_full"] is None
+      and server_row(s, "many")["pinned"] == 0, "forget frees the zone and clears the marks", r.stdout + r.stderr)
 list_tools("many", 100)
 st, _, data = call("many", "echo", 101)
 check((as_json(data) or {}).get("result"), "a list read after forget pins the tools again")
