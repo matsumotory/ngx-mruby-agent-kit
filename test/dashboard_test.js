@@ -347,6 +347,17 @@ const fixture = (p) => p.clock && summary(Math.floor(p.clock.now / 1000));
       "the server's row says until when its calls are stopped", p.el("mcp-rows").children[0].textContent);
   }
 
+  for (const [age, items] of [[60, 1], [3700, 0]]) {
+    const p = load({ answer: () => summary(Math.floor(p.clock.now / 1000), (s) => {
+      s.mcp.servers[0].kept_back = { at: s.generated_at - age, why: "answered 200 with text/html instead of JSON" };
+      return s;
+    }) });
+    await advance(p.clock, 0);
+    const texts = p.el("attention-list").children.map((li) => li.textContent).filter((t) => t.includes("text/html"));
+    check(texts.length === items && texts.every((t) => t.startsWith("Warning: ") && t.includes("agent-kit-mcp url docs")),
+      items ? "a response that the kit did not pass on in the last hour is a warning with its reason"
+        : "one that is older than an hour is not", JSON.stringify(texts));
+  }
   {
     const p = load({ answer: () => summary(Math.floor(p.clock.now / 1000), (s) => {
       s.mcp.servers[0].odd_names = { at: s.generated_at - 60, count: 2 };

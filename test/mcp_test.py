@@ -1244,6 +1244,10 @@ st, hs, data = request(PROXY, "POST", "/mcp/docs-shape", mcp_headers(), ping)
 check(st == 429 and hs.get("retry-after") == "7" and as_json(data) is None and "text/html" in data.decode(),
       "an error whose body stays behind keeps its status and Retry-After, and says why in plain text",
       f"{st} {json.dumps(hs)} {data[:200]!r}")
+row = server_row(summary(), "docs-shape")
+check("answered 201 without a Content-Type" in ((row.get("kept_back") or {}).get("why") or ""),
+      "the summary has the last response that was not passed on for its form, and not the errors of the server or the "
+      "answers to a GET", json.dumps(row.get("kept_back")))
 # A redirect would take the agent's next request past the kit.
 for method in ("POST", "GET"):
     set_answer(method, 307, None, "", Location="http://mcp:9100/mcp/json?key=MARK-7f1e")

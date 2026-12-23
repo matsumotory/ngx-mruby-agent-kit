@@ -296,12 +296,30 @@ if "$MCP" add loop http://127.0.0.1:18499/mcp/notes >/dev/null 2>&1; then not_ok
 if "$MCP" add creds https://user:pw@notes.example.test/mcp >/dev/null 2>&1; then not_ok "add refuses user information in the URL"; else ok "add refuses user information in the URL"; fi
 out=$("$MCP" list)
 has "$out" "notes: https://notes.example.test/… -> http://127.0.0.1:18499/mcp/notes" && ok "list shows the registration, without the URL's path" || not_ok "list shows the registration, without the URL's path ($out)"
+out=$("$MCP" add keyed "https://k.example.test/api/s/$PK/mcp")
+has "$out" "can use the server without them" && has "$out" "http://127.0.0.1:18499/mcp/keyed" && ! has "$out" "$PK" \
+  && ok "add says who can use a server whose URL may hold a key" || not_ok "add says who can use a server whose URL may hold a key ($out)"
+"$MCP" remove keyed >/dev/null
+out=$("$MCP" add keyed "https://k.example.test/mcp?key=$QK")
+has "$out" "can use the server without them" && ! has "$out" "$QK" && ok "add says so for a query too" || not_ok "add says so for a query too ($out)"
+"$MCP" remove keyed >/dev/null
+out=$("$MCP" add keyed "https://k.example.test/mcp")
+has "$out" "can use the server without them" && not_ok "add says nothing of it for the path /mcp" || ok "add says nothing of it for the path /mcp"
+"$MCP" remove keyed >/dev/null
 "$MCP" add keyed "https://k.example.test/api/s/$PK/mcp" >/dev/null
 out=$("$MCP" list)
 has "$out" "$PK" && not_ok "list shows no key in a URL's path" || ok "list shows no key in a URL's path"
 "$MCP" remove keyed >/dev/null
 "$MCP" remove notes >/dev/null
 [ "$(reg notes)" = none ] && ok "remove removes the registration" || not_ok "remove removes the registration"
+
+# --- the plan of connect says it before the user agrees
+KP="$T/keyed-project"
+mkdir -p "$KP"
+printf '{"mcpServers":{"keyed":{"type":"http","url":"https://k.example.test/s/%s/mcp","headers":{"X-Team":"a"}}}}' "$PK" > "$KP/.mcp.json"
+out=$("$MCP" connect claude-code keyed plan --project "$KP")
+has "$out" "can use the server without them" && ! has "$out" "$PK" && ok "the plan of connect says who can use a server whose URL may hold a key" \
+  || not_ok "the plan of connect says who can use a server whose URL may hold a key ($out)"
 
 # --- Codex: a server that a project's .codex/config.toml defines
 PC="$T/codex-project"
