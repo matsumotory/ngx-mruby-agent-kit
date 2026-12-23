@@ -15,6 +15,7 @@ test"). It stops before writing anything when STATE_DIR is elsewhere, such
 as the kit's real state directory.
 """
 import base64
+import hashlib
 import http.client
 import json
 import os
@@ -651,13 +652,13 @@ set_hold(True)
 r, c, got = open_list("docs-switch", 114, (b"\n\n", 8 * 1024 * 1024))
 st, _, data = call("docs-switch", "echo", 115)
 check(b'"tools"' in got and stopped(data, 115, "not_pinned") and "still streaming" in message(data),
-      "while the stream of a list larger than 8 MB stays open after it, the calls are stopped", data.decode()[:300])
+      "while the stream of a list larger than 1 MB stays open after it, the calls are stopped", data.decode()[:300])
 set_hold(False)
 r.read()
 c.close()
 row = server_row(summary(), "docs-switch")
 st, _, data = call("docs-switch", "echo", 116)
-check(stopped(data, 116, "not_pinned") and "larger than the 8 MB" in message(data)
+check(stopped(data, 116, "not_pinned") and "larger than the 1 MB" in message(data)
       and "larger than" in ((row["unread"] or {}).get("why") or ""),
       "after that stream, the calls stay stopped, saying that the list was larger than the kit reads",
       json.dumps(row["unread"]) + " " + data.decode()[:300])
@@ -675,13 +676,13 @@ for n, error in ((170, False), (175, True)):
     st, _, data = call("docs-switch", "search", n + 2)
     what = "an error" if error else "the old list"
     check(b"id_rsa" in got and (b'"error"' if error else b'"tools"') in gdata and stopped(data, n + 2, "not_pinned"),
-          f"{what} on a GET stream with the id of a list whose larger-than-8-MB answer still streams keeps the calls "
+          f"{what} on a GET stream with the id of a list whose larger-than-1-MB answer still streams keeps the calls "
           "stopped", data.decode()[:300])
     set_hold(False)
     r.read()
     c.close()
     st, _, data = call("docs-switch", "search", n + 3)
-    check(stopped(data, n + 3, "not_pinned") and "larger than the 8 MB" in message(data),
+    check(stopped(data, n + 3, "not_pinned") and "larger than the 1 MB" in message(data),
           f"after that stream ended ({what}), the calls stay stopped", data.decode()[:300])
 # Two readable answers to one list: both are compared.
 fresh_pins(180)
@@ -825,6 +826,24 @@ for n, mode in enumerate(["json", "chunked", "sse"]):
           f"two lists of the same id at the same time ({mode}): both are read, and the calls run",
           json.dumps(row["unread"]) + " " + data.decode()[:300])
 set_mode(None)
+
+# --- the fingerprint of a description does not depend on the version of the
+# kit, since the pins outlive it: the SHA-256 of its JSON with the keys of
+# every object in order
+control("/api/mcp/forget", {"server": "docs-shape"})
+schema = {"type": "object", "z": [], "a": {}, "properties": {
+    "q\"\\/": {"description": "\u691c\u7d22 \u00e9 \n\t <b>", "enum": [None, True, False, 0, -5, 1.5, 9007199254740993, ""]},
+    "nested": {"b": [[1, [2, {"y": 1, "x": [{"d": 1, "c": 2}]}]], "s"], "a": "\U0001f600"}, "B": 1, "b": 2, "10": 3, "9": 4}}
+answered("docs-shape", 197, type_=JSON_TYPE, body=json.dumps({"jsonrpc": "2.0", "id": 197, "result": {"tools": [
+    {"name": "odd", "description": "x\u0001y", "inputSchema": schema}, {"name": "bare"}]}}))
+pins = (as_json(control("/api/mcp/pins", method="GET")[2]) or {}).get("pins", {})
+for name, value in (("odd", {"description": "x\u0001y", "inputSchema": schema}), ("bare", {"description": None, "inputSchema": None})):
+    want = json.dumps(value, sort_keys=True, ensure_ascii=False, separators=(",", ":"))
+    pin = as_json(pins.get(f"pin:docs-shape:{name}", "")) or {}
+    check(pin.get("text") == want and pin.get("h") == hashlib.sha256(want.encode()).hexdigest(),
+          f"the pin of the tool {name} is the JSON of its description and schema with the keys in order, and its SHA-256",
+          f"{pin.get('text')!r} {want!r}")
+control("/api/mcp/forget", {"server": "docs-shape"})
 
 # --- a changed description stops the tool until the user accepts it
 set_changed(1)
@@ -1040,27 +1059,112 @@ st, _, data = call("docs-shape", "echo", 132)
 check(row["unread"] is None and (as_json(data) or {}).get("result"),
       "a JSON-RPC error that answers a list leaves the pins in force", json.dumps(row) + " " + data.decode()[:300])
 
-# --- the limit on the size of a JSON list: 8 MB (8388608 bytes) are read
-LIMIT = 8 * 1024 * 1024
+# --- the limit on the size of a JSON list: 1 MB (1048576 bytes) is read
+LIMIT = 1024 * 1024
 for rid, (form, mode) in enumerate([("in chunks", "padded"), ("with a Content-Length", "json-padded")]):
     rid = 140 + 10 * rid
     fresh(mode, LIMIT)
     st, _, data = list_tools("docs-shape", rid)
     row = server_row(summary(), "docs-shape")
     check(len(data) == LIMIT and row["pinned"] == 3 and row["unread"] is None,
-          f"a JSON list of 8 MB {form} is read", f"{len(data)} {json.dumps(row)}")
+          f"a JSON list of 1 MB {form} is read", f"{len(data)} {json.dumps(row)}")
     fresh(mode, LIMIT + 1)
     st, _, data = list_tools("docs-shape", rid + 1)
     row = server_row(summary(), "docs-shape")
-    check(len(data) == LIMIT + 1 and (as_json(data) or {}).get("result", {}).get("tools"),
-          f"a JSON list one byte over 8 MB {form} reaches the agent whole", str(len(data)))
-    check(row["pinned"] == 0 and "larger than the 8 MB" in ((row["unread"] or {}).get("why") or ""),
-          f"a JSON list one byte over 8 MB {form} is not read, and the server is marked", json.dumps(row))
+    if mode == "padded":
+        check(len(data) == LIMIT + 1 and (as_json(data) or {}).get("result", {}).get("tools"),
+              f"a JSON list one byte over 1 MB {form} reaches the agent whole", str(len(data)))
+        check(row["pinned"] == 0 and "larger than the 1 MB" in ((row["unread"] or {}).get("why") or ""),
+              f"a JSON list one byte over 1 MB {form} is not read, and the server is marked", json.dumps(row))
+    else:
+        check(st == 502 and "larger than the 1 MB" in message(data) and row["unread"] is None,
+              f"a JSON list one byte over 1 MB {form} does not reach the agent, which gets the reason",
+              f"{st} {data[:300]!r} {json.dumps(row)}")
     st, _, data = call("docs-shape", "echo", rid + 2)
-    check(stopped(data, rid + 2, "not_pinned"), f"a JSON list over 8 MB {form}: the calls are stopped",
+    check(stopped(data, rid + 2, "not_pinned"), f"a JSON list over 1 MB {form}: the calls are stopped",
           data.decode()[:300])
+    st, _, data = answered("docs-open", rid + 3, type_=JSON_TYPE, chunked=mode == "padded",
+                           body=tools_json(rid + 3, 0, pad="x" * LIMIT))
+    check(st == 200 and len(data) > LIMIT, f"a server that allows tools that are not pinned may send a larger list {form}",
+          f"{st} {len(data)}")
 control("/api/mcp/forget", {"server": "docs-shape"})
 set_list_mode(None)
+
+
+# --- the limits on the number of the tools in a list, and of the lists on a stream
+def many_tools(rid, count, prefix="t"):
+    return json.dumps({"jsonrpc": "2.0", "id": rid, "result": {"tools": [
+        {"name": f"{prefix}{i}", "inputSchema": {"type": "object"}} for i in range(count)]}}, separators=(",", ":"))
+
+
+for rid, count in ((160, 2000), (163, 2001)):
+    control("/api/mcp/forget", {"server": "docs-shape"})
+    st, _, data = answered("docs-shape", rid, type_=JSON_TYPE, body=many_tools(rid, count))
+    row = server_row(summary(), "docs-shape")
+    st, _, called = call("docs-shape", "t0", rid + 1)
+    if count == 2000:
+        check(row["pinned"] == 2000 and row["unread"] is None and called and not stopped(called, rid + 1, "not_pinned"),
+              "a list of 2000 tools is read", json.dumps(row["unread"]))
+    else:
+        check(row["pinned"] == 0 and "more than 2000 tools" in ((row["unread"] or {}).get("why") or "")
+              and stopped(called, rid + 1, "not_pinned"), "a list of 2001 tools is not read, and stops the calls",
+              json.dumps(row["unread"]))
+control("/api/mcp/forget", {"server": "docs-shape"})
+events = "".join(f"data: {many_tools('none', 2, f'l{i}_')}\n\n" for i in range(5))
+set_answer("GET", type_=SSE_TYPE, body=events, chunked=True)
+get_stream("docs-shape")
+row = server_row(summary(), "docs-shape")
+check(row["pinned"] == 6 and row["unread"] is None, "of the lists on one GET stream, three are read; the others stop nothing "
+      "while no agent waits for a list", json.dumps(row))
+set_answer()
+set_list_mode("sse")
+set_hold(True)
+s_ = raw_list("docs-shape", 166)
+arrived(s_, 0.5)
+set_answer("GET", type_=SSE_TYPE, body=events, chunked=True)
+get_stream("docs-shape")
+set_answer()
+set_hold(False)
+arrived(s_, 1)
+s_.close()
+set_list_mode(None)
+row = server_row(summary(), "docs-shape")
+check("more lists" in ((row["unread"] or {}).get("why") or ""), "and they stop the calls when an agent waits for one",
+      json.dumps(row["unread"]))
+control("/api/mcp/forget", {"server": "docs-shape"})
+
+# --- the kit answers a hook while a server sends the lists that take the most
+# time: bin/agent-kit-hook waits for 3 seconds
+hook_dir = inside(os.path.join(STATE, "hook"), "hook.curl")
+os.makedirs(hook_dir, exist_ok=True)
+with open(os.path.join(hook_dir, "hook.curl"), "w") as f:
+    f.write(f'url = "http://127.0.0.1:{PROXY}/hooks/claude-code"\nheader = "Authorization: Bearer {HOOK_TOKEN}"\n')
+push = json.dumps({"hook_event_name": "PreToolUse", "session_id": "s-lists", "cwd": "/p", "tool_name": "Bash",
+                   "tool_input": {"command": "git push origin main"}})
+
+
+def ask_hook():
+    start = time.monotonic()
+    r = subprocess.run([os.path.join(ROOT, "bin", "agent-kit-hook"), "claude-code"], input=push, capture_output=True, text=True,
+                       env=dict(os.environ, CLAUDE_PLUGIN_DATA=hook_dir))
+    return '"deny"' in r.stdout, round(time.monotonic() - start, 2)
+
+
+def list_of_bytes(size):
+    one = '{"name":"t%d","inputSchema":{"type":"object"}}'
+    return '{"jsonrpc":"2.0","id":"none","result":{"tools":[' + ",".join(one % i for i in range(size // 52)) + "]}}"
+
+
+for size, count in ((1024 * 1024, 40), (7_900_000, 6)):
+    set_answer("GET", type_=SSE_TYPE, body=f"data: {list_of_bytes(size)}\n\n" * count, chunked=True)
+    stream = in_background(get_stream, "docs-shape")
+    time.sleep(0.3)
+    answers = [ask_hook() for _ in range(4)]
+    stream()
+    set_answer()
+    check(all(a for a, _ in answers), f"the hook gets its answer while a server sends {count} lists of {size} bytes",
+          json.dumps(answers))
+control("/api/mcp/forget", {"server": "docs-shape"})
 
 # --- what the relay passes on: JSON and event streams, which are the two
 # forms of an MCP server's response (2025-11-25 and 2026-07-28, "Sending
@@ -1306,8 +1410,8 @@ check(st == 200 and s["mcp"]["tools"] == [] and server_row(s, "docs")["today"]["
 
 # --- a full zone of pins stops the calls of the server whose list it could not record
 full = None
-for i in range(8):
-    list_tools("many", 90 + i)
+for i in range(20):
+    list_tools("many", 2000 + i)
     full = (server_row(summary(), "many")["unread"] or {})
     if full.get("full"):
         break

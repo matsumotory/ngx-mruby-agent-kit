@@ -20,8 +20,8 @@ calls nothing else.
   {"mode": "chunked"} (or json, sse, big, text, resume) changes the form of
   /mcp while it runs. big answers tools/list as text/event-stream with one
   response event larger than --big-size bytes, then keeps the stream open
-  for --big-hold seconds (a server that sends a list larger than the 8 MB
-  that the kit reads, and does not close the stream); the other methods
+  for --big-hold seconds (a server that sends a list larger than the
+  kit reads, and does not close the stream); the other methods
   as json. text answers as JSON with a Content-Type of text/plain.
   These modes change only the answer to tools/list, which they send in
   chunks: bad-json (the JSON lacks its last two bytes), cut (the connection
@@ -447,7 +447,7 @@ def main():
     p.add_argument("--mode", choices=["json", "chunked", "sse"], default="json")
     p.add_argument("--sse-pause", type=float, default=1.0, help="seconds between the two events of an SSE response")
     p.add_argument("--changed-description", action="store_true", help="start with the changed description of search")
-    p.add_argument("--many-tools", type=int, default=200, help="/mcp/many: the tools of each list besides echo")
+    p.add_argument("--many-tools", type=int, default=60, help="/mcp/many: the tools of each list besides echo")
     p.add_argument("--many-size", type=int, default=14000, help="/mcp/many: the characters of each description")
     p.add_argument("--big-size", type=int, default=8 * 1024 * 1024 + 65536,
                    help="mode big: the bytes of padding in the response of tools/list")
