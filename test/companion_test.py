@@ -651,6 +651,66 @@ with tempfile.TemporaryDirectory() as data_dir:
     check(code == 2 and "did not answer" in err, "hook command: with hook-block-on-failure, it exits 2 to block",
           f"{code} {err!r}")
 
+# --- the rule no-push-to-main: the forms in which a shell command names main
+# as the branch to write, and commands that name it for something else.
+push_forms = [
+    ("Bash", "git push \\\n  origin main", True, "a line that goes on after a backslash"),
+    ("Bash", "git push origin \\\n  main", True, "the branch on the next line"),
+    ("Bash", "(git push origin main)", True, "a subshell"),
+    ("Bash", "(cd sub && git push origin main)", True, "the end of a subshell"),
+    ("Bash", "{ git push origin main; }", True, "a group"),
+    ("Bash", "echo $(git push origin main)", True, "a command substitution"),
+    ("Bash", "echo `git push origin main`", True, "a command substitution with backquotes"),
+    ("Bash", "/usr/bin/git push origin main", True, "git by its path"),
+    ("Bash", "'/opt/my tools/git' push origin main", True, "git by a path in quotes"),
+    ("Bash", "\\git push origin main", True, "git without an alias"),
+    ("Bash", "git push origin HEAD:heads/main", True, "heads/main"),
+    ("Bash", "git push origin 'HEAD':\"main\"", True, "quotes inside the refspec"),
+    ("Bash", "git push origin main&", True, "a command in the background"),
+    ("Bash", "git push origin main & wait", True, "a command in the background, before another"),
+    ("Bash", "git push origin main 2>&1 | tail -1", True, "a redirection after the branch"),
+    ("Bash", "git push 2>&1 origin main", True, "a redirection before the branch"),
+    ("Bash", "git push origin main>push.log", True, "a redirection without a space"),
+    ("Bash", "git push origin main &>push.log", True, "a redirection of both outputs"),
+    ("Bash", "git push -o ci.skip origin main", True, "an option with a value"),
+    ("Bash", "bash -c 'git push origin main'", True, "a command for another shell"),
+    ("Bash", "ssh host \"bash -c 'git push origin main'\"", True, "a command for a shell in another"),
+    ("Bash", "if true; then git push origin main; fi", True, "a condition"),
+    ("Bash", "true;\n" * 140000 + "git push origin main", True, "the end of a long command"),
+    ("PowerShell", "git push origin main", True, "PowerShell"),
+    ("PowerShell", "git.exe push origin main", True, "git.exe"),
+    ("PowerShell", "& 'C:\\Program Files\\Git\\cmd\\git.exe' push origin main", True, "git.exe by its path"),
+    ("PowerShell", "git push `\n  origin main", True, "a line that goes on after a backquote"),
+    ("PowerShell", "if ($ok) {git push origin main}", True, "a block"),
+    ("Monitor", "git push origin main", True, "a command that Monitor runs"),
+    ("Bash", "git push origin topic; git log main", False, "main in a later command"),
+    ("Bash", "git push origin topic & git log main", False, "main in a command after one in the background"),
+    ("Bash", "(git push origin topic) && git checkout main", False, "main after a subshell"),
+    ("Bash", "git push origin topic \\\n  && git checkout main", False, "main after a line that goes on"),
+    ("Bash", "git push origin topic > main", False, "main as the file of a redirection"),
+    ("Bash", "git push origin topic >main 2>&1", False, "main as the file of a redirection without a space"),
+    ("Bash", "git push origin main2>push.log", False, "a branch whose name starts with main, before a redirection"),
+    ("Bash", "git push origin 'HEAD@{1}:topic'", False, "a refspec with braces"),
+    ("Bash", "git pull origin main", False, "git pull"),
+    # README.md names these among what the rule does not see.
+    ("Bash", "git push", False, "git push without a branch"),
+    ("Bash", "B=main; git push origin $B", False, "a branch in a variable"),
+    ("Bash", "git push --all origin", False, "every branch"),
+]
+for tool, command, stop, name in push_forms:
+    st, answer = pre_tool("s-push", tool, {"command": command})
+    check(st == 200 and (denied(answer) if stop else answer == {}),
+          f"no-push-to-main: {name} {'is stopped' if stop else 'goes on'}", f"{st} {json.dumps(answer)}")
+for command, stop, name in (("git push `\n  origin main", True, "a line that goes on after a backquote, in the Bash of Codex on Windows"),
+                            ("x=`git remote`\ngit push origin main", True, "a push after a line that ends with a backquote"),
+                            ("x=`git remote`\ngit push origin topic", False, "a push of a topic branch after such a line")):
+    st, answer = codex_hook({"session_id": "s-push-codex", "cwd": "/work/cx", "hook_event_name": "PreToolUse",
+                             "tool_name": "Bash", "tool_use_id": "call_12", "tool_input": {"command": command}})
+    check(st == 200 and (denied(answer) if stop else answer == {}),
+          f"no-push-to-main: {name} {'is stopped' if stop else 'goes on'}", f"{st} {json.dumps(answer)}")
+st, answer = pre_tool("s-push", "Monitor", {"url": "wss://example.test/", "description": "watch"})
+check(st == 200 and answer == {}, "no-push-to-main: a Monitor call without a command goes on", json.dumps(answer))
+
 # --- an input that JSON allows and a Ruby value cannot hold in one place: a
 # surrogate escape without its pair, a name twice in one object, a string of
 # more than 7 MB. The rules judge by the fields that the kit could read.
