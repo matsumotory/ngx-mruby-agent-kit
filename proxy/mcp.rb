@@ -46,10 +46,14 @@
 #   a list streams in, the calls of the server are stopped (fly:), because
 #   an event that the filter does not show runs no Ruby.
 # - A text that holds a member "tools" and that the kit could not read marks
-#   the server, wherever it came. What the kit could not even search for that
-#   name (an event that the filter does not show, an answer of more than 8 MB)
-#   marks it when an agent waited for a list then (open: and wait:), or asks
-#   for one just after (unseen:): otherwise it is a list for no one.
+#   the server, wherever it came. What the kit cannot search for that name (an
+#   event or an answer that is too large) marks it when an agent waited for a
+#   list then (open: and wait:), or asks for one just after (unseen:):
+#   otherwise it is a list for no one.
+# - An event of a name that the kit does not know passes without the filter
+#   showing it. Clients pass over it as well, unless it gets the name "message"
+#   after its data. The kit looks for a list in such events when their stream
+#   ends. Until then the calls are stopped if an agent waited for a list.
 # - The keys of the open lists name the worker and the request, so that two
 #   lists of one id stay apart, and a worker that starts removes those of a
 #   worker that is gone and marks the servers whose list was streaming in.
@@ -116,6 +120,9 @@ module Kit
     # reach the kit whose answer that was: the agent sent the request before it
     # got the answer, over the loopback of the machine.
     UNSEEN_TTL = 10
+    # How often in a second the kit compares the number of the events of a
+    # stream with that of the events that it saw.
+    LOOKS = 20
     # The largest list that the kit reads, in one JSON response or in one
     # event, as nginx.conf gives it to the filters of the tools/list location
     # (max_size=1m), and its most tools. nginx has one worker, which answers
@@ -130,6 +137,10 @@ module Kit
     # such an object.
     NAMES_MAX = 500
     COLONS_MIN = 2000
+    # The largest event without a member "tools" that the kit looks at on the
+    # stream of a tools/list, for the end of the wait: an error, or an empty
+    # list.
+    ANSWER_BYTES = 4096
     # The parts of a JSON text that tell how many names each object has: the
     # strings, with the colon after a name, and the braces.
     JSON_PARTS = /"(?:[^"\\]++|\\.)*+"(?:\s*:)?|[{}]/
@@ -150,12 +161,21 @@ module Kit
     # their keys, and the number of each before a list is added.
     SERVER_BYTES = 2 * 1024 * 1024
     SERVER_ENTRIES = 4096
+    # The names of the events that the event filter shows (events= in
+    # nginx.conf), a line of a stream that names another, and an event of a
+    # stream with a line of its data.
+    EVENT_NAMES = %w[message ping heartbeat keepalive keep-alive endpoint error open close done end].freeze
+    OTHER_EVENT = Regexp.new("(?:\\A\ufeff?|[\r\n])event(?=[:\r\n]|\\z)(?!:? ?(?:#{EVENT_NAMES.join('|')})?(?:[\r\n]|\\z))")
+    EVENT = /(?:[^\r\n]++(?:\r\n|[\r\n]|\z))++/
+    DATA_LINE = /(?:\A\ufeff?|[\r\n])data(?=[:\r\n]|\z):?([^\r\n]*)/
     # Why a server was marked.
     NOT_READABLE = 'that is not one JSON text, or that gives a member twice where the kit reads it'
     TOO_LARGE = "larger than the #{LIST_MAX} that the kit reads"
     UNSEARCHED = 'that is too large for the kit to look for a list in it, while an agent waited for one'
     TOO_WIDE = "with more than #{NAMES_MAX} names in one object, which the kit does not read"
     TOO_MANY = "with more than #{TOOLS_MAX} tools, which the kit does not read"
+    OTHER_NAME = 'an event that had another name than message when its data came'
+    HALF_SEEN = 'an event of a name that the kit does not know, on a stream that it could not look through'
     MORE_LISTS = 'that came with more lists than the kit reads of one server in a short time'
     LEFT_OPEN = 'a response that was streaming in when a worker of nginx ended'
     PINS_FULL = "a list for which the kit's memory for pinned descriptions was full"
@@ -299,7 +319,8 @@ module Kit
       v.kit_mcp_server = name
       v.kit_mcp_kind = r.method == 'DELETE' ? 'delete' : 'get'
       r.store[:mcp] = name
-      r.store[:get] = r.method == 'GET'
+      # The end of the keys that belong to this request (open:, fly:, unseen:).
+      r.store[:key] = "#{name}:#{Process.pid}:#{v.request_id}"
       mark = Nginx::SharedDict[MARKS].get("oauth:#{name}")
       if mark
         r.store[:refused] = true
@@ -369,19 +390,23 @@ module Kit
       r.store[:list] = true
       # The id that the answer to this list carries.
       r.store[:id_key] = canonical(r.store[:id])
-      open_list(r, "#{name}:#{Process.pid}:#{v.request_id}")
+      open_list(r)
       Nginx.return Nginx::DECLINED
     end
 
     # An agent waits for a list from now on.
-    def open_list(r, key)
-      r.store[:open] = "open:#{key}"
-      r.store[:fly] = "fly:#{key}"
+    def open_list(r)
+      st = r.store
+      st[:open] = "open:#{st[:key]}"
       marks = Nginx::SharedDict[MARKS]
-      marks.set(r.store[:open], Time.now.to_i)
-      marks.incr("asked:#{r.store[:mcp]}", 1)
-      unseen = marks.get("unseen:#{r.store[:mcp]}")
-      unread(r, unseen) if unseen
+      marks.set(st[:open], Time.now.to_i)
+      marks.incr("asked:#{st[:mcp]}", 1)
+      marks.keys("unseen:#{st[:mcp]}:", 4096).each do |k|
+        why = marks.get(k)
+        next unless why
+
+        why.empty? ? marks.set("fly:#{k.split(':', 2)[1]}", Time.now.to_i) : unread(r, why)
+      end
     rescue Nginx::SharedDict::FullError
       unread(r, 'a list that the kit had no memory to follow')
     end
@@ -394,7 +419,6 @@ module Kit
       return unless st[:open]
 
       marks = Nginx::SharedDict[MARKS]
-      marks.delete(st[:fly])
       marks.delete(st[:open])
       st[:open] = nil
       marks.set("wait:#{st[:mcp]}", Time.now.to_i, WAIT_TTL) if st[:relayed] && !st[:answer]
@@ -414,18 +438,36 @@ module Kit
     end
 
     # True when an agent waited for a list at some time since this response
-    # began, or since count_events last looked.
+    # began, or since the look before the last one of count_events, which finds
+    # an event that the filter did not show only at the look after it.
     def awaited_since?(st)
+      st[:earlier] || awaited_lately?(st)
+    end
+
+    # The same since the last look.
+    def awaited_lately?(st)
       st[:was] || asked(st[:mcp]) != st[:asked] || awaited?(st[:mcp])
     end
 
-    # Something that the kit could not search for a list passed on.
-    def unsearched(r, why)
-      return unread(r, why) if awaited_since?(r.store)
+    # Something that the kit did not search for a list passed on: with a reason
+    # when it never can, without one when it can at the end of the stream.
+    def unsearched(r, why = nil)
+      st = r.store
+      marks = Nginx::SharedDict[MARKS]
+      return marks.set("unseen:#{st[:key]}", why.to_s, UNSEEN_TTL) unless awaited_since?(st)
 
-      Nginx::SharedDict[MARKS].set("unseen:#{r.store[:mcp]}", why, UNSEEN_TTL)
+      why ? unread(r, why) : marks.set("fly:#{st[:key]}", Time.now.to_i)
     rescue Nginx::SharedDict::FullError
-      unread(r, why)
+      unread(r, why || HALF_SEEN)
+    end
+
+    # The kit has looked at all that this response brought so far, and no call
+    # waits for it any more.
+    def release(r)
+      marks = Nginx::SharedDict[MARKS]
+      key = r.store[:key]
+      marks.delete("fly:#{key}")
+      marks.delete("unseen:#{key}") if marks.get("unseen:#{key}") == ''
     end
 
     # True for a request that a page or an address bar makes a browser send:
@@ -693,9 +735,10 @@ module Kit
                               "server in every session that uses it, and then run agent-kit-mcp clear #{name}. #{later}"]
       end
       unless Nginx::SharedDict[MARKS].keys("fly:#{name}:", 1).empty?
-        return ['not_pinned', "a tools/list response of #{name} is still streaming and the kit has not read it yet, so " \
-                              "it cannot tell whether the description of #{text} is still the one it pinned. Call " \
-                              "again when the list has arrived. #{later}"]
+        return ['not_pinned', "a response of #{name} that may hold a list of tools is still streaming, and the kit has " \
+                              "not looked through it yet, so it cannot tell whether the description of #{text} is still " \
+                              "the one it pinned. Call again when it has ended; if it stays open, the user can reconnect " \
+                              "the server in the sessions that use it. #{later}"]
       end
       if (code_points(tool) || [0]).any? { |c| odd_character?(c) }
         return ['not_pinned', "the name #{text} holds control characters, so the kit does not pin that tool of #{name}: a " \
@@ -773,7 +816,7 @@ module Kit
       length = v.sent_http_content_length.to_s
       return if !st[:stream] && length =~ /\A[0-9]+\z/ && length.to_i <= LIST_BYTES
 
-      Nginx::SharedDict[MARKS].set(st[:fly], Time.now.to_i)
+      Nginx::SharedDict[MARKS].set("fly:#{st[:key]}", Time.now.to_i)
     rescue StandardError => e
       Nginx.errlogger Nginx::LOG_ERR, "agent kit: the MCP header filter raised #{e.class}"
       unread(r, 'a response that the kit could not follow') if r.store[:list]
@@ -823,19 +866,58 @@ module Kit
     rescue StandardError => e
       unread(r, "a JSON response that the kit could not read (#{e.class})")
     ensure
-      close_list(r) if r.store[:body_read]
+      if r.store[:body_read]
+        close_list(r)
+        release(r)
+      end
     end
 
-    # The end of a stream: an event that no empty line ends is none for a
-    # client that follows the HTML Standard, and the event filter does not
-    # show it; a client that takes it anyway may have a list.
+    # The end of a stream: the kit looks for a list in the events that the
+    # event filter did not show. One is an event that no empty line ends. It is
+    # none for a client that follows the HTML Standard, but a client may take
+    # it. The others are those of a name that the kit does not know. When the
+    # stream is too long for that, record goes by the number of the events.
     def read_tail(r, body)
-      return if body.truncated?
+      return if body.truncated? || (text = body.data).nil?
 
-      data = body.data.to_s
-      ends = ["\n\n", "\r\n\r\n", "\r\r"].map { |blank| (i = data.rindex(blank)) ? i + blank.length : 0 }
-      lines = data[ends.max..-1].to_s.split(/\r\n|\r|\n/).select { |line| line.start_with?('data:') }
-      unread(r, 'an event that its stream did not end') if list_in?(lines.map { |line| line[5..-1] }.join("\n"))
+      ends = ["\n\n", "\r\n\r\n", "\r\r"].map { |blank| (i = text.rindex(blank)) ? i + blank.length : 0 }
+      unread(r, 'an event that its stream did not end') if list_in?(data_of(text[ends.max..-1].to_s))
+      if text =~ OTHER_EVENT
+        return unless may_read?(r.store[:mcp], text.bytesize)
+
+        unread(r, OTHER_NAME) if hidden_list?(text)
+      end
+      r.store[:searched] = true
+      close_list(r)
+      release(r)
+    end
+
+    # The end of a stream that the kit did not look through, because it broke
+    # off or is too long, and that had an event which the filter did not show.
+    # The event counts when the calls wait for the stream, or when an agent asks
+    # for a list just after the event.
+    def leave_hidden(r)
+      marks = Nginx::SharedDict[MARKS]
+      key = r.store[:key]
+      return unread(r, HALF_SEEN) if marks.get("fly:#{key}")
+
+      marks.set("unseen:#{key}", HALF_SEEN, UNSEEN_TTL) if marks.get("unseen:#{key}") == ''
+    rescue Nginx::SharedDict::FullError
+      unread(r, HALF_SEEN)
+    end
+
+    # The data of an event.
+    def data_of(event)
+      data = ''
+      event.scan(DATA_LINE) { |line| data << line[0] << "\n" }
+      data
+    end
+
+    # True when an event of another name than those that the filter shows, at
+    # any point of it, may hold a list.
+    def hidden_list?(text)
+      text.scan(EVENT) { |event| return true if event =~ OTHER_EVENT && list_in?(data_of(event)) }
+      false
     end
 
     # True when a text may hold a list. A NUL is in no JSON text of UTF-8, and
@@ -844,8 +926,8 @@ module Kit
       !(text =~ TOOLS_NAME).nil? || text.include?("\0")
     end
 
-    # The event filter of both locations: reads each event without a name, or
-    # named "message".
+    # The event filter of both locations: reads each event that it shows, also
+    # one with another name than "message", which clients pass over.
     def read_event(r)
       st = r.store
       return unless st[:mcp]
@@ -853,16 +935,14 @@ module Kit
       st[:seen] = st[:seen].to_i + 1
       count_events(r)
       e = Nginx::Filter::Event.new
-      # An event with empty data (the priming event of a 2025-11-25 server)
-      # is not dispatched to the client (HTML Standard, "dispatch the
-      # event"), so it answers nothing.
-      data = e.name == 'message' ? e.data.to_s : ''
-      why = data.empty? ? nil : read_answer(r, e, data, 'an event')
+      st[:message] = e.name == 'message'
+      why = read_answer(r, e, e.data.to_s, 'an event')
       unread(r, why) if why
       # The kit read the answer, and every event before it.
-      if st[:answer] && !st[:answered] && st[:count] == st[:seen] + st[:gap].to_i
+      if st[:answer] && !st[:answered] && !st[:hidden] && st[:count] == st[:seen] + st[:gap].to_i
         st[:answered] = true
         close_list(r)
+        release(r)
       end
     rescue StandardError => e
       unread(r, "an event that the kit could not read (#{e.class})")
@@ -870,19 +950,23 @@ module Kit
 
     # Compares the number of the events that the filter counted with that of
     # the events that it showed. It passes an event on without running Ruby
-    # when its data is larger than the kit reads, or when it gets its name
-    # after its data; the next read of the stream, or its end, tells. The
+    # when its data is larger than the kit reads, or when it had a name that
+    # the kit does not know; the next read of the stream, or its end, tells. The
     # count is a variable of nginx, each read of which takes memory until the
-    # request ends, so a stream that no list is waited for is looked at once
-    # per second.
+    # request ends, so the kit looks at a stream that no list is waited for
+    # LOOKS times per second at most.
     def count_events(r, ended = false)
       st = r.store
-      now = Time.now.to_i
-      waits = awaited?(st[:mcp])
-      return unless ended || waits || st[:was] || st[:at] != now
+      return if st[:searched]
 
+      now = Time.now.to_i
+      st[:looks] = 0 if st[:at] != now
+      return unless ended || st[:looks] < LOOKS || awaited_since?(st)
+
+      st[:looks] += 1
       v = Nginx::Var.new
       count = v.mruby_event_count.to_i
+      st[:at] = now
       return if !ended && count == st[:count]
 
       # The events of the reads before this one, and how many of them were
@@ -891,15 +975,16 @@ module Kit
       shown = ended ? st[:seen].to_i : st[:seen] - 1
       if before - shown > st[:gap].to_i
         st[:gap] = before - shown
-        unsearched(r, if v.mruby_event_oversize.to_s.empty?
-                        'an event that got its name after its data'
-                      else
-                        "an event #{st[:list] ? TOO_LARGE : UNSEARCHED}"
-                      end)
+        if v.mruby_event_oversize.to_s.empty?
+          st[:hidden] = true
+          unsearched(r)
+        else
+          unsearched(r, "an event #{st[:list] ? TOO_LARGE : UNSEARCHED}")
+        end
       end
       st[:count] = count
-      st[:at] = now
-      st[:was] = waits
+      st[:earlier] = awaited_lately?(st)
+      st[:was] = awaited?(st[:mcp])
       st[:asked] = asked(st[:mcp])
     end
 
@@ -911,16 +996,17 @@ module Kit
       st = r.store
       whole = st[:list] && !st[:stream]
       list = whole || list_in?(text)
-      return nil unless list || st[:list]
+      return nil unless list || (st[:list] && text.bytesize <= ANSWER_BYTES)
       return list ? "#{what} #{TOO_LARGE}" : nil if text.bytesize > LIST_BYTES
       return "#{what} #{MORE_LISTS}" if list && !may_read?(st[:mcp], text.bytesize)
       return list ? "#{what} #{TOO_WIDE}" : nil if too_wide?(text)
 
       unless reader.json('jsonrpc') == '2.0'
+        return nil unless list
         # Some clients take the messages of a JSON array one by one.
         return "#{what} that is a JSON array" if text.lstrip.start_with?('[')
 
-        return list ? "#{what} that is not a JSON-RPC message" : nil
+        return "#{what} that is not a JSON-RPC message"
       end
 
       error = !(reader.json('error', 'code').nil? && reader.json('error', 'message').nil?)
@@ -933,11 +1019,13 @@ module Kit
       elsif whole && !error
         return "#{what} with neither a list of tools nor an error"
       end
-      id = canonical(reader.json('id'))
-      st[:answer] = true if st[:list] && (id == st[:id_key] || (error && id == 'null'))
+      if st[:list] && (whole || st[:message])
+        id = canonical(reader.json('id'))
+        st[:answer] = true if id == st[:id_key] || (error && id == 'null')
+      end
       nil
     rescue Nginx::JSONError
-      list || st[:list] ? "#{what} #{NOT_READABLE}" : nil
+      list ? "#{what} #{NOT_READABLE}" : nil
     end
 
     # True when the worker may read this many bytes more of the lists of a
@@ -1127,7 +1215,10 @@ module Kit
 
       v = Nginx::Var.new
       status = v.status.to_i
-      count_events(r, true) if st[:stream]
+      if st[:stream] && !st[:searched]
+        count_events(r, true)
+        leave_hidden(r) if st[:hidden]
+      end
       if st[:list]
         # nginx passes on what it holds of a response whose connection
         # broke, and the body reader does not run.
@@ -1136,6 +1227,7 @@ module Kit
         end
         close_list(r)
       end
+      release(r)
       ms = (v.request_time.to_f * 1000).round
       day = Kit.today
       dict = Nginx::SharedDict[DICT]
@@ -1307,7 +1399,8 @@ module Kit
           newest = { 'h' => entry['h'], 'at' => entry['at'], 'text' => entry['text'] }
           entry['past'] ? pins.delete(k) : pins.set(k, JSON.generate(newest))
         end
-        %w[unread wait unseen].each { |m| marks.delete("#{m}:#{name}") }
+        %w[unread wait].each { |m| marks.delete("#{m}:#{name}") }
+        forget_unseen(name)
         @unrecorded.delete("unread:#{name}")
         return answer(r, 200, { 'cleared' => cleared })
       end
@@ -1317,9 +1410,15 @@ module Kit
         done << m if marks.delete("#{m}:#{name}")
         @unrecorded.delete("#{m}:#{name}")
       end
-      %w[wait unseen].each { |m| marks.delete("#{m}:#{name}") }
+      marks.delete("wait:#{name}")
+      forget_unseen(name)
       marks.delete('full')
       answer(r, 200, { 'forgotten' => done.length })
+    end
+
+    def forget_unseen(name)
+      marks = Nginx::SharedDict[MARKS]
+      marks.keys("unseen:#{name}:", 4096).each { |k| marks.delete(k) }
     end
 
     # Removes the records of the calls (POST /api/reset); the pins stay.

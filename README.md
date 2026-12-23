@@ -826,7 +826,7 @@ is before the kit has seen the request:
 | a list that the kit reads: with any status of success, whole or one page of it, as the answer to the `tools/list`, on a `GET` stream (where a 2025-11-25 server sends an answer again when the agent resumes with `Last-Event-ID`), or on the stream of another request | the list | a tool that is new is pinned; a tool with another description or schema than its pin is stopped until you accept the change |
 | a response whose headers show that the kit cannot read a list in it: another type (see "The relay"), a `Content-Encoding`, although the request accepts none, or a length of more than 1 MB | an error with the reason | nothing changes |
 | a list that the kit passed on and could not read (below) | the list | every call to the server is stopped until you run `clear` |
-| a list that is on its way: in chunks, or in a stream of events | the events as they come; a JSON list once the kit has read it | every call to the server is stopped until the list has come; the error says to call again |
+| a list that is on its way: in chunks, or in a stream of events | the events as they come; a JSON list once the kit has read it | every call to the server is stopped until the list has come, or until the stream has ended when it has an event whose name the kit does not know; the error says to call again |
 | nothing of a list, because the agent or the server closed the connection first, or the stream ended without one | nothing | nothing changes |
 
 The kit cannot read a list that is larger than 1 MB, that has more than 2000
@@ -835,16 +835,23 @@ more lists in a short time than the kit reads (above), that is not one JSON
 text (one that breaks off, that has a byte order mark or invalid UTF-8, or
 that nests deeper than 100 levels), that gives a name twice on the way to
 the tools or inside a tool, that comes in a JSON array, or whose answer
-holds neither tools nor an error; nor one in an event that gets its name
-after its data, or that the stream does not end with an empty line. A JSON
-list that breaks off after a part of it reached the agent counts as well,
-and so does one that was streaming in when the worker of nginx ended.
+holds neither tools nor an error; nor one in an event that has another name
+than `message` when its data comes, or that the stream does not end with an
+empty line. A JSON list that breaks off after a part of it reached the agent
+counts as well, and so does one that was streaming in when the worker of
+nginx ended.
 
-After such a list a session of the agent may hold descriptions that the kit
-did not compare, and the kit cannot tell the sessions apart: the revision
-2026-07-28 has none, and in 2025-11-25 the server chooses the session's id.
-A list that some session gets later says nothing about the one that holds
-the unread list, so it does not let the calls run again; you do:
+What a client passes over stops nothing: an event of another name beside the
+list (`event: status`), or a message that is not JSON (`ping`, `[DONE]`). The
+kit looks through the events whose name it does not know when the stream has
+ended, and the calls wait until then.
+
+After a list that the kit could not read, a session of the agent may hold
+descriptions that the kit did not compare, and the kit cannot tell the
+sessions apart: the revision 2026-07-28 has none, and in 2025-11-25 the
+server chooses the session's id. A list that some session gets later says
+nothing about the one that holds the unread list, so it does not let the
+calls run again; you do:
 
 1. Reconnect the server in every session of the agent that uses it (`/mcp`
    in Claude Code), or end those sessions.
@@ -856,20 +863,22 @@ allow the tools that are not pinned for it (below), or do not use it.
 
 One case is left that the image cannot close. The event filter shows an
 event to the kit when it is complete, and not at all when it is larger than
-the kit reads (1 MB on the stream of a `tools/list`, 8 MB on another) or
-gets its name after its data; the kit learns of such an event from
-the count of the events, at the next read of the stream or at its end, and
-it cannot search it for a list. On
+the kit reads (1 MB on the stream of a `tools/list`, 8 MB on another) or when
+it has a name that the kit does not know while its data comes; such an event
+may still get the name `message` after that. The kit learns of it from the
+count of the events, at one of the next events of the stream or at its end. On
 the stream of a `tools/list` the calls are stopped meanwhile. On a `GET`
-stream, or on the stream of another request, such an event stops the calls
-when an agent waits for a list or asks for one within ten seconds, but the
-calls run until the kit learns of it: a server
+stream, or on the stream of another request, they run until then: a server
 that sends the answer to a list there, in an event of this kind, and the
-old list on the list's own stream, decides itself how long. The 2025-11-25
-revision forbids a server to send a response on a `GET` stream unless the
-agent resumes. Closing it needs a filter that holds each event until the
-kit has read it, which the image does not have yet (`change` of
-`mruby_output_event_filter` on the development branch of ngx_mruby).
+old list on the list's own stream, decides itself how long. Then such an event
+stops the calls when an agent waited for a list: one that is too large until
+you run `clear`, also when an agent asks for a list within ten seconds after
+it, and one with a name of its own until its stream has ended and the kit has
+looked through it for a list. The 2025-11-25 revision forbids a server to send
+a response on a `GET` stream unless the agent resumes. Closing the case needs
+a filter that holds each event until the kit has read it, which the image does
+not have yet (`change` of `mruby_output_event_filter` on the development
+branch of ngx_mruby).
 
 A tool that the kit has not seen in a list since it started is stopped as
 well, and so is one that it does not pin for its name: a name longer than
