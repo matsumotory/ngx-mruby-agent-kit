@@ -788,9 +788,10 @@ ngx_mruby (3.0.0-rc.4) has: the event filter for a `text/event-stream`
 response, and the body reader (`mruby_output_body_reader`) for an
 `application/json` response, with a `Content-Length` or in chunks. A list
 is read up to 1 MB (1048576 bytes) and 2000 tools, far more than a model
-has room for, and at most three lists on one stream: one worker of nginx
-reads them and answers the agents' hooks and model requests as well, so a
-server must not be able to keep it busy. For each tool it keeps the
+has room for, and the kit reads 3 MB of the lists of one server at once and
+256 KB more each second, counting 16 KB for a smaller list: one worker of
+nginx reads them and answers the agents' hooks and model requests as well, so
+a server must not be able to keep it busy. For each tool it keeps the
 SHA-256 of its description and input schema (as JSON with the keys in
 order), and their text when it is up to 16 KB: the pin. When a later list gives a tool another description
 or schema, the kit stops the calls of that tool, also when the server
@@ -829,7 +830,8 @@ is before the kit has seen the request:
 | nothing of a list, because the agent or the server closed the connection first, or the stream ended without one | nothing | nothing changes |
 
 The kit cannot read a list that is larger than 1 MB, that has more than 2000
-tools or more than 500 names in one object, that comes after three others on one stream, that is not one JSON
+tools or more than 500 names in one object, that comes when the server sent
+more lists in a short time than the kit reads (above), that is not one JSON
 text (one that breaks off, that has a byte order mark or invalid UTF-8, or
 that nests deeper than 100 levels), that gives a name twice on the way to
 the tools or inside a tool, that comes in a JSON array, or whose answer

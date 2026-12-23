@@ -136,9 +136,14 @@ module Kit
     # The name "tools" in a JSON text, each letter as it is or as an escape.
     # A text without it holds no list.
     TOOLS_NAME = /"(?:t|\\u0074)(?:o|\\u006f){2}(?:l|\\u006c)(?:s|\\u0073)"\s*:/i
-    # The most lists that the kit reads on one stream. An answer to a list
-    # is one; a GET stream may carry it again.
-    STREAM_LISTS = 3
+    # How much the kit reads of the lists of one server: READ_BYTES at once,
+    # and READ_RATE more each second. A list counts with READ_LEAST bytes at
+    # least. The time to read a list of LIST_BYTES depends on what is in it, up
+    # to about half a second, and a server may send one after the other, on
+    # every stream that is open.
+    READ_BYTES = 3 * 1024 * 1024
+    READ_RATE = 256 * 1024
+    READ_LEAST = 16 * 1024
     # The room of one server in the zone of the pins (nginx.conf gives it
     # 8 MB), so that a server that names its tools anew on each list does not
     # take the room of the others: the bytes of its pins and changes with
@@ -151,7 +156,7 @@ module Kit
     UNSEARCHED = 'that is too large for the kit to look for a list in it, while an agent waited for one'
     TOO_WIDE = "with more than #{NAMES_MAX} names in one object, which the kit does not read"
     TOO_MANY = "with more than #{TOOLS_MAX} tools, which the kit does not read"
-    MORE_LISTS = "after #{STREAM_LISTS} on its stream: more lists than the kit reads there"
+    MORE_LISTS = 'that came with more lists than the kit reads of one server in a short time'
     LEFT_OPEN = 'a response that was streaming in when a worker of nginx ended'
     PINS_FULL = "a list for which the kit's memory for pinned descriptions was full"
 
@@ -160,6 +165,9 @@ module Kit
     @saved = {}
     # The marks that the zone had no room for, so that one is never lost.
     @unrecorded = {}
+    # For each server, how many bytes of its lists the worker may still read,
+    # and when it had that many.
+    @left_to_read = {}
 
     module_function
 
@@ -905,6 +913,7 @@ module Kit
       list = whole || list_in?(text)
       return nil unless list || st[:list]
       return list ? "#{what} #{TOO_LARGE}" : nil if text.bytesize > LIST_BYTES
+      return "#{what} #{MORE_LISTS}" if list && !may_read?(st[:mcp], text.bytesize)
       return list ? "#{what} #{TOO_WIDE}" : nil if too_wide?(text)
 
       unless reader.json('jsonrpc') == '2.0'
@@ -915,13 +924,8 @@ module Kit
       end
 
       error = !(reader.json('error', 'code').nil? && reader.json('error', 'message').nil?)
-      if st[:lists].to_i >= STREAM_LISTS && !reader.json('result', 'tools', 0, 'name').nil?
-        return "#{what} #{MORE_LISTS}"
-      end
-
       tools = reader.json('result', 'tools')
       if tools.is_a?(Array)
-        st[:lists] = st[:lists].to_i + 1
         return "#{what} #{TOO_MANY}" if tools.length > TOOLS_MAX
 
         full = compare(st[:mcp], tools)
@@ -934,6 +938,18 @@ module Kit
       nil
     rescue Nginx::JSONError
       list || st[:list] ? "#{what} #{NOT_READABLE}" : nil
+    end
+
+    # True when the worker may read this many bytes more of the lists of a
+    # server now, which then count (READ_BYTES).
+    def may_read?(name, bytes)
+      now = Time.now.to_f
+      left, at = @left_to_read[name] || [READ_BYTES, now]
+      left = [left + [now - at, 0].max * READ_RATE, READ_BYTES].min
+      bytes = READ_LEAST if bytes < READ_LEAST
+      enough = bytes <= left
+      @left_to_read[name] = [enough ? left - bytes : left, now]
+      enough
     end
 
     # True when an object of the JSON text has more names than NAMES_MAX.
@@ -1240,6 +1256,7 @@ module Kit
     # changes that a newer one replaced. The pins and the newest changes stay.
     # POST /api/mcp/forget with {"server": ...}: removes the pins, the
     # changes and the marks of the server, which the next list pins again.
+    # After both, the kit reads as much of the server's lists as at the start.
     def control(r)
       v = Nginx::Var.new
       v.kit_api = 'control'
@@ -1279,6 +1296,7 @@ module Kit
         return answer(r, 200, { 'accepted' => [tool], 'waiting' => !left.nil? })
       end
       marks = Nginx::SharedDict[MARKS]
+      @left_to_read.delete(name)
       if r.uri.end_with?('/clear')
         cleared = !unread_mark(name).nil?
         entries('chg', name).each do |k|
