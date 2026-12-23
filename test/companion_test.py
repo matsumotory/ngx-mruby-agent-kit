@@ -871,7 +871,7 @@ after = summary()["telemetry"]
 check(after["day"].get("input_unread", 0) - before["day"].get("input_unread", 0) == 18
       and after["codex_day"].get("input_unread") == 1,
       "unread input: the day counts the calls whose input the kit could not read in full", json.dumps(after["day"]))
-check(after["day"].get("input_unjudged") == 5 and after["day"].get("input_unjudged_at")
+check(after["day"].get("input_unjudged", 0) - before["day"].get("input_unjudged", 0) == 5 and after["day"].get("input_unjudged_at")
       and after["codex_day"].get("input_unjudged") == 0,
       "unread input: the day counts the calls that a rule could not judge", json.dumps(after["day"]))
 with tempfile.TemporaryDirectory() as data_dir:
@@ -895,6 +895,56 @@ with tempfile.TemporaryDirectory() as data_dir:
     code, out, _ = run_unread({"command": "ls", "description": HALF})
     check(code == 0 and as_json(out) == {}, "unread input: a call that the rules could judge goes on, also when set to block",
           f"{code} {out!r}")
+
+# An input of which the kit can read nothing: its arrays are nested more than
+# 100 deep, or it is larger than the 32 MB that nginx.conf allows. No rule
+# judges the call, so the answer is an error, and the day counts it.
+def deep_input(agent, depth):
+    nest = "[" * depth + "]" * depth
+    body = json.dumps({"session_id": "s-unread", "cwd": "/work/app", "hook_event_name": "PreToolUse",
+                       "tool_name": "mcp__other__run", "tool_input": {"q": "@nest@"}}).replace('"@nest@"', nest)
+    st, _, data = request("POST", f"/hooks/{agent}", {"content-type": "application/json",
+                                                      "authorization": f"Bearer {HOOK_TOKEN}"}, body.encode())
+    return st, as_json(data)
+
+
+def large_input(agent, token):
+    """The status for the header of a request with a body of 33 MB."""
+    c = http.client.HTTPConnection("127.0.0.1", PROXY, timeout=30)
+    c.putrequest("POST", f"/hooks/{agent}", skip_host=True, skip_accept_encoding=True)
+    c.putheader("Host", f"127.0.0.1:{PROXY}")
+    c.putheader("Content-Type", "application/json")
+    c.putheader("Authorization", f"Bearer {token}")
+    c.putheader("Content-Length", str(33 << 20))
+    c.endheaders()
+    status = c.getresponse().status
+    c.close()
+    return status
+
+
+def unread_counts():
+    t = summary()["telemetry"]
+    return [t[day].get(f, 0) for day in ("day", "codex_day") for f in ("input_unread", "input_unjudged")]
+
+
+def added(before):
+    return [a - b for a, b in zip(unread_counts(), before)]
+
+
+counts = unread_counts()
+st, answer = deep_input("claude-code", 90)
+check(st == 200 and denied(answer) and added(counts) == [0, 0, 0, 0],
+      "unread input: a rule reads a call with arrays nested 90 deep", f"{st} {json.dumps(answer)} {added(counts)}")
+st, answer = deep_input("claude-code", 120)
+check(st == 400 and added(counts) == [1, 1, 0, 0],
+      "unread input: a call with arrays nested 120 deep is answered with an error, and the day counts it", f"{st} {added(counts)}")
+st, answer = deep_input("codex", 120)
+check(st == 400 and added(counts) == [1, 1, 1, 1], "unread input: Codex's day counts such a call of Codex", f"{st} {added(counts)}")
+st = large_input("claude-code", HOOK_TOKEN)
+check(st == 413 and added(counts) == [2, 2, 1, 1], "unread input: a call with an input of 33 MB is refused, and the day counts it",
+      f"{st} {added(counts)}")
+st = large_input("claude-code", WRONG_TOKEN)
+check(added(counts) == [2, 2, 1, 1], "unread input: the day counts no request without the hook token", f"{st} {added(counts)}")
 
 # --- the dashboard names the estimate as such
 st, _, page = request("GET", "/")

@@ -371,8 +371,19 @@ check(st == 400 and "could not read" in (answer or {}).get("error", ""),
 st, answer = pre_tool("s-unread", HALF, {"CommandLine": "git push origin main"})
 check(st == 400, "unread input: when the kit could not read the tool's name, the answer is an error", f"{st} {json.dumps(answer)}")
 day = summary()["antigravity"]["day"]
-check(day.get("input_unread") == 5 and day.get("input_unjudged") == 2 and day.get("input_unjudged_at")
+check(day.get("input_unread", 0) - before.get("input_unread", 0) == 5
+      and day.get("input_unjudged", 0) - before.get("input_unjudged", 0) == 2 and day.get("input_unjudged_at")
       and day["calls"] - before["calls"] == 5, "unread input: the day counts these calls", json.dumps(day))
+
+# An input nested more than 100 deep, of which the kit can read nothing.
+body = json.dumps({"toolCall": {"id": "t9", "name": "run_command", "args": {"CommandLine": "git push origin main", "x": "@nest@"}},
+                   "hookEventName": "PreToolUse", "cwd": "/workspace/project", "conversationId": "s-unread"})
+st, _, _ = request(PROXY, "POST", "/hooks/antigravity", {"content-type": "application/json", "authorization": f"Bearer {HOOK_TOKEN}"},
+                   body.replace('"@nest@"', "[" * 120 + "]" * 120).encode())
+day = summary()["antigravity"]["day"]
+check(st == 400 and day.get("input_unread", 0) - before.get("input_unread", 0) == 6
+      and day.get("input_unjudged", 0) - before.get("input_unjudged", 0) == 3,
+      "unread input: the day counts a call with arrays nested 120 deep, which is answered with an error", f"{st} {json.dumps(day)}")
 
 # --- bin/agent-kit-hook antigravity, as the plugin's hooks.json runs it
 HOOK = os.path.join(ROOT, "bin", "agent-kit-hook")
