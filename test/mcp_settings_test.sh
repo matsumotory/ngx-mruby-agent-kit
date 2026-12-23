@@ -384,6 +384,31 @@ v=$(find "$AGENT_KIT_STATE_DIR/records" "$AGENT_KIT_STATE_DIR/mcp" -type f ! -pe
 same "$P9/.mcp.json" "$T/before.mcp.json" "undo gives .mcp.json back byte for byte beside such a link"
 same "$T/kept.txt" "$T/kept.before" "undo leaves the file that the link points to"
 
+# --- a project's .mcp.json whose real place is outside the project
+P10="$T/project10"
+mkdir -p "$P10" "$T/shared"
+cp "$T/before.mcp.json" "$T/shared/mcp.json"
+ln -s ../shared/mcp.json "$P10/.mcp.json"
+for action in plan "apply --yes"; do
+  if out=$("$MCP" connect claude-code docs $action --project "$P10" 2>&1); then not_ok "$action stops at a .mcp.json that is a link out of the project"; else
+    has "$out" "$T/shared/mcp.json" && has "$out" "--outside-project" && ok "$action stops at a .mcp.json that is a link out of the project, and names the file" || not_ok "$action stops at a .mcp.json that is a link out of the project, and names the file ($out)"
+  fi
+  same "$T/shared/mcp.json" "$T/before.mcp.json" "that file stays as it was"
+  [ "$(reg docs)" = none ] && ok "$action registers nothing then" || not_ok "$action registers nothing then"
+done
+out=$("$MCP" connect claude-code docs plan --outside-project --project "$P10" 2>&1) || true
+has "$out" "$T/shared/mcp.json" && ok "plan --outside-project names the file" || not_ok "plan --outside-project names the file"
+"$MCP" connect claude-code docs apply --yes --outside-project --project "$P10" >/dev/null 2>&1 || true
+[ -L "$P10/.mcp.json" ] && grep -q 127.0.0.1:18499/mcp/docs "$T/shared/mcp.json" && ok "apply --outside-project writes that file and keeps the link" || not_ok "apply --outside-project writes that file and keeps the link"
+mkdir -p "$T/elsewhere"
+cp "$T/shared/mcp.json" "$T/elsewhere/mcp.json"
+ln -sf ../elsewhere/mcp.json "$P10/.mcp.json"
+if "$MCP" connect claude-code docs undo --project "$P10" >/dev/null 2>&1; then not_ok "undo stops when the link leads out of the project to another file than at apply"; else ok "undo stops when the link leads out of the project to another file than at apply"; fi
+same "$T/elsewhere/mcp.json" "$T/shared/mcp.json" "that other file stays as it was"
+ln -sf ../shared/mcp.json "$P10/.mcp.json"
+"$MCP" connect claude-code docs undo --project "$P10" >/dev/null 2>&1 || true
+same "$T/shared/mcp.json" "$T/before.mcp.json" "undo gives the file that apply wrote back byte for byte"
+
 # The scripts write no bytecode beside them (it would hold this path).
 [ ! -e "$ROOT/scripts/__pycache__" ] && ok "no __pycache__ is written into scripts/" || not_ok "no __pycache__ is written into scripts/ (remove it, and run python3 with -B)"
 

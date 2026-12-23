@@ -605,5 +605,57 @@ w=$(find "$AGENT_KIT_STATE_DIR/records" -type f ! -perm 600 | wc -l | tr -d ' ')
 "$CONNECT" claude-code undo --project "$P2" >/dev/null
 [ "$v $w" = "0 0" ] && ok "the records of the setups have mode 600" || not_ok "the records of the setups have mode 600 ($v $w)"
 
+# --- a project's settings file whose real place is outside the project: the
+# plan names that place and stops, and only --outside-project goes on
+R=$(cd "$T" && pwd -P)
+mkdir -p "$T/shared" "$T/project5/.claude" "$T/project6" "$T/project7/.claude" "$T/project7/conf"
+printf '{"model": "m"}' > "$T/shared/settings.local.json"
+cp "$T/shared/settings.local.json" "$T/shared.before"
+ln -s "../../shared/settings.local.json" "$T/project5/.claude/settings.local.json"
+ln -s "../shared" "$T/project6/.claude"
+printf '{"model": "m"}' > "$T/project7/conf/own.json"
+ln -s "../conf/own.json" "$T/project7/.claude/settings.local.json"
+for n in 5 6; do
+  D="$T/project$n"
+  what=$([ $n = 5 ] && echo "a settings file that is a link out of the project" || echo "a .claude that is a link out of the project")
+  if out=$("$CONNECT" claude-code plan --project "$D" 2>&1); then not_ok "plan stops at $what"; else
+    case $out in *"$R/shared/settings.local.json"*"--outside-project"*) ok "plan stops at $what, and names the file" ;; *) not_ok "plan stops at $what, and names the file ($out)" ;; esac
+  fi
+  if "$CONNECT" claude-code apply --yes --project "$D" >/dev/null 2>&1; then not_ok "apply stops at $what"; else ok "apply stops at $what"; fi
+  same "$T/shared/settings.local.json" "$T/shared.before" "that file stays as it was"
+done
+D="$T/project5"
+out=$("$CONNECT" claude-code plan --outside-project --project "$D" 2>&1) || true
+case $out in *"ANTHROPIC_BASE_URL"*"$R/shared/settings.local.json"*) ok "plan --outside-project shows the lines and the file that they go into" ;; *) not_ok "plan --outside-project shows the lines and the file that they go into ($out)" ;; esac
+"$CONNECT" claude-code apply --yes --outside-project --project "$D" >/dev/null 2>&1 || true
+[ -L "$D/.claude/settings.local.json" ] && grep -q ANTHROPIC_BASE_URL "$T/shared/settings.local.json" && ok "apply --outside-project writes that file and keeps the link" || not_ok "apply --outside-project writes that file and keeps the link"
+# After apply, the link leads to another file: undo does not touch it.
+mkdir -p "$T/elsewhere"
+printf 'kept\n' > "$T/elsewhere/other"
+cp "$T/elsewhere/other" "$T/other.before"
+ln -sf "../../elsewhere/other" "$D/.claude/settings.local.json"
+for f in "" --force; do
+  if "$CONNECT" claude-code undo $f --project "$D" >/dev/null 2>&1; then not_ok "undo${f:+ $f} stops when the link leads out of the project to another file than at apply"; else ok "undo${f:+ $f} stops when the link leads out of the project to another file than at apply"; fi
+  same "$T/elsewhere/other" "$T/other.before" "that other file stays as it was"
+done
+ln -sf "../../shared/settings.local.json" "$D/.claude/settings.local.json"
+"$CONNECT" claude-code undo --project "$D" >/dev/null 2>&1 || true
+same "$T/shared/settings.local.json" "$T/shared.before" "undo gives the file that apply wrote back byte for byte"
+# A link inside the project is followed, and the plan names the file.
+out=$("$CONNECT" claude-code plan --project "$T/project7" 2>&1) || true
+case $out in *"$R/project7/conf/own.json"*) ok "plan names the file of the project that a link leads to" ;; *) not_ok "plan names the file of the project that a link leads to ($out)" ;; esac
+"$CONNECT" claude-code apply --yes --project "$T/project7" >/dev/null 2>&1 || true
+[ -L "$T/project7/.claude/settings.local.json" ] && grep -q ANTHROPIC_BASE_URL "$T/project7/conf/own.json" && ok "apply follows a link inside the project" || not_ok "apply follows a link inside the project"
+"$CONNECT" claude-code undo --project "$T/project7" >/dev/null 2>&1 || true
+same "$T/project7/conf/own.json" "$T/shared.before" "undo follows a link inside the project"
+# The user's own files may be links to anywhere: the plan names the place.
+mkdir -p "$CODEX_HOME" "$T/dotfiles2"
+printf 'model = "m"\n' > "$T/dotfiles2/config.toml"
+rm -f "$CODEX_HOME/config.toml"
+ln -s "$T/dotfiles2/config.toml" "$CODEX_HOME/config.toml"
+out=$("$CONNECT" codex plan)
+case $out in *"$R/dotfiles2/config.toml"*) ok "codex plan names the file that config.toml links to" ;; *) not_ok "codex plan names the file that config.toml links to" ;; esac
+rm -f "$CODEX_HOME/config.toml"
+
 echo "settings_test: $fails failure(s)"
 [ "$fails" -eq 0 ]
