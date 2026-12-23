@@ -160,7 +160,7 @@ module Kit
     end
 
     define 'mcp-allow-list',
-           'Stops an MCP tool whose server or tool is not in AGENT_KIT_MCP_ALLOW (Claude Code)' do |call|
+           'Stops an MCP tool whose server or tool is not in AGENT_KIT_MCP_ALLOW (Claude Code and Codex)' do |call|
       next nil unless call.mcp?
 
       allowed = setting('AGENT_KIT_MCP_ALLOW').split(',').map(&:strip).reject(&:empty?)

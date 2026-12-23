@@ -733,6 +733,11 @@ for tool, server, stop, name in mcp_cases:
     st, answer = pre_tool("s-mcp", tool, {"q": 1}, **({"mcp_server": server} if server else {}))
     check(st == 200 and (denied(answer) if stop else answer == {}),
           f"mcp-allow-list: {name} {'is stopped' if stop else 'goes on'}", f"{st} {json.dumps(answer)}")
+for tool, stop in (("mcp__docs__search", False), ("mcp__other__x", True)):
+    st, answer = codex_hook({"session_id": "s-mcp-codex", "cwd": "/work/cx", "hook_event_name": "PreToolUse", "tool_name": tool,
+                             "tool_use_id": "call_11", "tool_input": {}})
+    check(st == 200 and (denied(answer) if stop else answer == {}),
+          f"mcp-allow-list: Codex's {tool} {'is stopped' if stop else 'goes on'}", f"{st} {json.dumps(answer)}")
 st, answer = pre_tool("s-mcp", "mcp__docs__extra__run", {"q": 1})
 reason = ((answer or {}).get("hookSpecificOutput") or {}).get("permissionDecisionReason", "")
 check("docs__extra__run" in reason and "AGENT_KIT_MCP_ALLOW" in reason, "mcp-allow-list: the reason names the entry for the list", reason)

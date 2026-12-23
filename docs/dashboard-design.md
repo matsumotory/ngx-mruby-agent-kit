@@ -352,8 +352,8 @@ In order, each section shown only when it has something to show:
      rule, and the reason that the agent got, as Claude Code's list; the
      recent stops are in "Needs attention" as warnings;
    - the rules in force, each with its summary. Not every rule checks both
-     agents: `mcp-allow-list` and `no-write-outside-project` read Claude
-     Code's tool names only, and a rule of the rules directory decides for
+     agents: `mcp-allow-list` and `no-write-outside-project` do not know
+     the tool names of Antigravity CLI, and a rule of the rules directory decides for
      itself; the summary of a built-in rule names the agents it checks.
    It has its own tables and does not share those of Claude Code: the
    counts come from a hook, not from telemetry, and the two agents name

@@ -118,9 +118,9 @@ module Kit
         look(name, @input[name])
       end
 
-      # True for an MCP tool of Claude Code (mcp__<server>__<tool>). The kit
-      # does not know how Antigravity CLI names an MCP tool in its hook
-      # input, so it is false there.
+      # True for an MCP tool of Claude Code or Codex (mcp__<server>__<tool>,
+      # on the hooks pages of both). The kit does not know how Antigravity
+      # CLI names an MCP tool in its hook input, so it is false there.
       def mcp?
         !antigravity? && @tool.start_with?('mcp__')
       end

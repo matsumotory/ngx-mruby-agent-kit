@@ -333,12 +333,13 @@ The block gets the call (`tool`, `input`, `command`, `file_path`, `cwd`,
 decide the calls of Antigravity CLI (below), whose tools have other names:
 `shell?` is true for Claude Code's `Bash`, `PowerShell` and `Monitor` (since
 0.2.0) and for Antigravity CLI's `run_command`, and `command` reads the
-command of either.
-`mcp-allow-list` and `no-write-outside-project` look at Claude Code's tool
-names only. The reason is shown on the dashboard, so it should not copy
-the command or the file. A file that does not load is skipped and listed
-under "Needs attention"; a rule that raises lets the call go on. Each tool
-call waits for the rules, so a rule must not wait for anything.
+command of either. `mcp-allow-list` looks at the MCP tools of Claude Code and
+Codex, `no-write-outside-project` at the file tools of Claude Code, and
+neither at those of Antigravity CLI. The reason is shown on the dashboard, so
+it should not copy the command or the file. A file that does not load is
+skipped and listed under "Needs attention"; a rule that raises lets the call
+go on. Each tool call waits for the rules, so a rule must not wait for
+anything.
 
 JSON allows inputs that the kit cannot read whole: half of a surrogate
 pair in an escape (an emoji that was cut in two), a name twice in one

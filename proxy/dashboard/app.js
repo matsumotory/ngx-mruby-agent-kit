@@ -820,8 +820,8 @@ function renderAgDay(a, b) {
 
 // The rules in force, each with its summary, which names the agents whose
 // calls a built-in rule checks: not every rule checks Antigravity CLI's
-// calls (mcp-allow-list and no-write-outside-project read Claude Code's
-// tool names only), and a rule of the rules directory decides for itself.
+// calls (mcp-allow-list and no-write-outside-project do not know its tool
+// names), and a rule of the rules directory decides for itself.
 function renderAgRules(t) {
   const list = document.getElementById("ag-rule-list");
   list.replaceChildren();
