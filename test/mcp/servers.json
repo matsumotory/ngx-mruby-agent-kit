@@ -14,6 +14,7 @@
     "limited": {"url": "http://mcp:9100/mcp/json?team=a&key=@AGENT_KIT_TEST_QUERY_KEY@", "allow": ["echo", "search"]},
     "signin": {"url": "http://mcp:9100/oauth/mcp"},
     "gone": {"url": "http://mcp:9199/mcp/json?key=@AGENT_KIT_TEST_QUERY_KEY@", "allow_unpinned": true},
+    "broken-tls": {"url": "https://mcp:9443/s/@AGENT_KIT_TEST_QUERY_KEY@/mcp?key=@AGENT_KIT_TEST_QUERY_KEY@"},
     "bad name": {"url": "http://mcp:9100/mcp/json"},
     "with-user": {"url": "http://user:pass@mcp:9100/mcp/json"}
   }

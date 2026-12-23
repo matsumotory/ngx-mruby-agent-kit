@@ -339,7 +339,7 @@ set_mode(None)
 # --- the registration
 s = summary()
 names = [x["name"] for x in s["mcp"]["servers"]]
-check(names == ["accel", "docs", "docs-chunked", "docs-open", "docs-resume", "docs-shape", "docs-sse",
+check(names == ["accel", "broken-tls", "docs", "docs-chunked", "docs-open", "docs-resume", "docs-shape", "docs-sse",
                "docs-switch", "docs-text", "gone", "limited", "limited-chunked", "many", "signin"],
       "servers.json: the valid servers are loaded", json.dumps(names))
 errors = " ".join(s["mcp"]["load_errors"])
@@ -1296,6 +1296,13 @@ st, _, data = call("gone", "echo", 38)
 check(st == 502 and (as_json(data) or {}).get("id") == 38 and "did not answer" in message(data),
       "a server that does not answer gives 502, with the reason", f"{st} {data[:300]!r}")
 
+# --- a server whose TLS handshake fails: the log of the proxy, read below,
+# has no path and no query of its URL
+for method, body in (("POST", rpc(43, "ping")), ("GET", None)):
+    st, _, data = request(PROXY, method, "/mcp/broken-tls", mcp_headers(), body)
+    check(st == 502 and QUERY_SECRET.encode() not in data, f"a server whose TLS handshake fails gives 502 to a {method}",
+          f"{st} {data[:300]!r}")
+
 # --- Host, Origin, unknown names
 before = last_at_mock()
 st, _, _ = request(PROXY, "POST", "/mcp/docs", mcp_headers("tools/list"), rpc(34, "tools/list"), host="evil.example")
@@ -1364,7 +1371,7 @@ check(len(s["mcp"]["stopped_calls"]) == 20 and s["mcp"]["stopped_calls"][0]["too
 # a container goes with it).
 log = subprocess.run(LOG_COMMAND, shell=True, capture_output=True, text=True).stdout
 check(TOKEN not in log and OAUTH_TOKEN not in log and ARG_MARKER not in log and QUERY_SECRET not in log,
-      "the proxy's log has no token, no argument, no result and no query of a registered URL")
+      "the proxy's log has no token, no argument, no result, and no path or query of a registered URL")
 lines = [json.loads(line) for line in log.splitlines() if line.startswith("{") and '"mcp_server":"docs"' in line]
 check(any(x["mcp_method"] == "tools/call" and x["mcp_tool"] == "echo" for x in lines),
       "the log line of a call names the server, the method and the tool")

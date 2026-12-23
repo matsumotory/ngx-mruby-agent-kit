@@ -57,6 +57,9 @@ calls nothing else.
 - /mcp/many answers tools/list as json with echo and --many-tools other
   tools of --many-size characters of description each, named anew on each
   list, so that a few lists fill a store of pins.
+- With --broken-tls-port, another port answers a TLS handshake with a
+  ServerHello that names a cipher which no client offered, so that the
+  handshake fails.
 - With --token, a request without "Authorization: Bearer <token>" gets 401
   without a WWW-Authenticate challenge, as a server that takes a header
   token answers.
@@ -74,6 +77,7 @@ calls nothing else.
 """
 import argparse
 import json
+import socket
 import threading
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -438,6 +442,25 @@ class Handler(BaseHTTPRequestHandler):
         self.chunk(b"")
 
 
+def broken_tls(bind, port):
+    """Answers each connection with a ServerHello of TLS 1.2 whose cipher
+    (0xfffe) the client did not offer, then closes it."""
+    hello = b"\x03\x03" + b"\x22" * 32 + b"\x00" + b"\xff\xfe" + b"\x00"
+    handshake = b"\x02" + len(hello).to_bytes(3, "big") + hello
+    record = b"\x16\x03\x03" + len(handshake).to_bytes(2, "big") + handshake
+    with socket.create_server((bind, port)) as listener:
+        while True:
+            c, _ = listener.accept()
+            with c:
+                try:
+                    c.recv(4096)
+                    c.sendall(record)
+                    c.settimeout(1)
+                    c.recv(4096)
+                except OSError:
+                    pass
+
+
 def main():
     global OPTS
     p = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
@@ -453,10 +476,13 @@ def main():
                    help="mode big: the bytes of padding in the response of tools/list")
     p.add_argument("--big-hold", type=float, default=3.0,
                    help="mode big: the seconds that the stream stays open after that response")
+    p.add_argument("--broken-tls-port", type=int, default=0, help="a port whose TLS handshake fails; 0 for none")
     OPTS = p.parse_args()
     STATE["changed"] = 1 if OPTS.changed_description else 0
     server = ThreadingHTTPServer((OPTS.bind, OPTS.port), Handler)
     server.daemon_threads = True
+    if OPTS.broken_tls_port:
+        threading.Thread(target=broken_tls, args=(OPTS.bind, OPTS.broken_tls_port), daemon=True).start()
     print(f"mock-mcp: listening on {OPTS.bind}:{OPTS.port}, mode {OPTS.mode}", flush=True)
     server.serve_forever()
 

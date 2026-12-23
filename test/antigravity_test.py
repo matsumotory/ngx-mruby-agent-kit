@@ -203,6 +203,16 @@ g = row(summary()["sessions"], "gemini-without-session")
 check(g is not None and g["requests"] == 2 and g["forwarded"] == 2 and g["total_tokens"] == 160,
       "generateContent: a response without a stream counts as a request without tokens", json.dumps(g))
 
+# --- a request over the limit of 32 MB, with a key in its query: nginx
+# answers 413 before the proxy looks at the query, and the log, read below,
+# has no key
+c = http.client.HTTPConnection("127.0.0.1", PROXY, timeout=30)
+c.putrequest("POST", f"{UNARY}?key={SECOND_KEY}")
+c.putheader("Content-Length", str(33 * 1024 * 1024))
+c.endheaders()
+check(c.getresponse().status == 413, "a request over 32 MB is refused with 413")
+c.close()
+
 # --- every request without a Gemini API key alone is refused with 401
 refusals = [
     ("no credential", STREAM, gemini_headers(key=None), "none"),
