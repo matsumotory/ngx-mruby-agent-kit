@@ -11,16 +11,25 @@ session, MCP-Protocol-Version, Mcp-Method and Mcp-Name on each POST). It
 calls nothing else.
 
 - POST /mcp answers in the form of --mode: application/json with a
-  Content-Length (json), application/json without one, in chunks (chunked),
-  or text/event-stream (sse: a progress notification, a pause of
+  Content-Length (json), application/json without one, in CHUNKS chunks
+  (chunked; while a hold is on, the chunk that ends the answer to
+  tools/list waits for its release), or text/event-stream (sse: a progress notification, a pause of
   --sse-pause seconds, then the response). /mcp/json, /mcp/chunked and
-  /mcp/sse answer in that form whatever --mode is. POST /__mock/mode with
+  /mcp/sse answer in that form whatever --mode is, and /mcp/text as text. POST /__mock/mode with
   {"mode": "chunked"} (or json, sse, big, text, resume) changes the form of
   /mcp while it runs. big answers tools/list as text/event-stream with one
   response event larger than --big-size bytes, then keeps the stream open
   for --big-hold seconds (a server that sends a list larger than the 8 MB
   that the kit reads, and does not close the stream); the other methods
   as json. text answers as JSON with a Content-Type of text/plain.
+  These modes change only the answer to tools/list, which they send in
+  chunks: bad-json (the JSON lacks its last two bytes), cut (the connection
+  closes before the chunk that ends the response), dup (the result has the
+  member tools twice, the second empty), no-tools (a result without tools),
+  list-error (a JSON-RPC error), other-id (the list, with an id that is not
+  the request's), and padded (the answer is padded to the
+  "size" bytes that the request of the mode gives; json-padded sends the
+  same with a Content-Length).
 - POST /__mock/hold with {"hold": true} makes a stream of sse or big
   that reaches its pause (the --sse-pause between the two events of sse,
   the --big-hold after the event of big) wait there until {"hold": false},
@@ -62,10 +71,14 @@ import threading
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-STATE = {"changed": 0, "last": None, "mode": None, "resume": {}, "seq": 0, "batch": 0, "push": [], "hold": None}
+STATE = {"changed": 0, "last": None, "mode": None, "size": 0, "resume": {}, "seq": 0, "batch": 0, "push": [], "hold": None}
 # The longest wait of a held stream, so that a test that stops before it
 # releases the stream does not keep the mock's thread forever.
 HOLD_MAX = 120
+# The chunks of a chunked answer.
+CHUNKS = 8
+# The modes that change only the answer to tools/list.
+LIST_MODES = ("bad-json", "cut", "dup", "no-tools", "list-error", "other-id", "padded", "json-padded")
 LOCK = threading.Lock()
 
 
@@ -163,7 +176,7 @@ class Handler(BaseHTTPRequestHandler):
 
     def mode(self):
         path = self.path.split("?", 1)[0]
-        for m in ("json", "chunked", "sse", "resume", "accel", "many"):
+        for m in ("json", "chunked", "sse", "resume", "accel", "many", "text"):
             if path == f"/mcp/{m}":
                 return m
         return STATE["mode"] or OPTS.mode
@@ -171,7 +184,7 @@ class Handler(BaseHTTPRequestHandler):
     def mcp_path(self):
         path = self.path.split("?", 1)[0]
         return path in ("/mcp", "/mcp/json", "/mcp/chunked", "/mcp/sse", "/mcp/resume", "/mcp/accel", "/mcp/many",
-                        "/oauth/mcp")
+                        "/mcp/text", "/oauth/mcp")
 
     def authorized(self):
         if self.path.startswith("/oauth/"):
@@ -233,14 +246,57 @@ class Handler(BaseHTTPRequestHandler):
         self.wfile.write(f"{len(data):x}\r\n".encode() + data + b"\r\n")
         self.wfile.flush()
 
+    def chunked_json(self, headers, data, end=True, hold=True):
+        """An application/json answer without a Content-Length, in CHUNKS
+        chunks that are sent one by one. While a hold is on, the chunk that
+        ends the response of a list (hold) waits. With end False, the connection closes
+        without that chunk."""
+        self.send_response(200)
+        for k, v in headers + [("Content-Type", "application/json"), ("Transfer-Encoding", "chunked")]:
+            self.send_header(k, v)
+        self.end_headers()
+        step = max(1, -(-len(data) // CHUNKS))
+        for i in range(0, len(data), step):
+            self.chunk(data[i:i + step])
+            time.sleep(0.01)
+        if hold:
+            pause(0)
+        if end:
+            self.chunk(b"")
+        else:
+            self.close_connection = True
+
+    def list_answer(self, mode, headers, response):
+        compact = {"separators": (",", ":")}
+        if mode == "no-tools":
+            response["result"] = {}
+        elif mode == "list-error":
+            response = {"jsonrpc": "2.0", "id": response["id"], "error": {"code": -32603, "message": "Internal error"}}
+        elif mode == "other-id":
+            response["id"] = "other"
+        elif mode in ("padded", "json-padded"):
+            response["result"]["_meta"] = {"pad": ""}
+            pad = STATE["size"] - len(json.dumps(response, **compact))
+            response["result"]["_meta"] = {"pad": "x" * pad}
+        data = json.dumps(response, **compact).encode()
+        if mode == "json-padded":
+            return self.send(200, headers + [("Content-Type", "application/json")], data)
+        if mode == "bad-json":
+            data = data[:-2]
+        elif mode == "dup":
+            data = data[:-2] + b',"tools":[]}}'
+        self.chunked_json(headers, data, end=mode != "cut")
+
     def do_POST(self):
         body = self.json_body()
         if self.path == "/__mock/description":
             STATE["changed"] = int(json.loads(body or b"{}").get("changed") or 0)
             return self.send(200, [("Content-Type", "application/json")], json.dumps({"changed": STATE["changed"]}).encode())
         if self.path == "/__mock/mode":
-            mode = json.loads(body or b"{}").get("mode")
-            STATE["mode"] = mode if mode in ("json", "chunked", "sse", "big", "text", "resume") else None
+            req = json.loads(body or b"{}")
+            mode = req.get("mode")
+            STATE["size"] = int(req.get("size") or 0)
+            STATE["mode"] = mode if mode in ("json", "chunked", "sse", "big", "text", "resume") + LIST_MODES else None
             return self.send(200, [("Content-Type", "application/json")], json.dumps({"mode": self.mode()}).encode())
         if self.path == "/__mock/hold":
             with LOCK:
@@ -295,21 +351,17 @@ class Handler(BaseHTTPRequestHandler):
             pause(OPTS.big_hold)
             self.chunk(b"")
             return
+        if mode in LIST_MODES:
+            if msg.get("method") == "tools/list":
+                return self.list_answer(mode, headers, response)
+            mode = "json"
         data = json.dumps(response, separators=(",", ":")).encode()
         if mode == "text":
             return self.send(200, headers + [("Content-Type", "text/plain")], data)
         if mode in ("json", "many", "big"):
             return self.send(200, headers + [("Content-Type", "application/json")], data)
         if mode == "chunked":
-            self.send_response(200)
-            for k, v in headers + [("Content-Type", "application/json"), ("Transfer-Encoding", "chunked")]:
-                self.send_header(k, v)
-            self.end_headers()
-            half = len(data) // 2
-            self.chunk(data[:half])
-            self.chunk(data[half:])
-            self.chunk(b"")
-            return
+            return self.chunked_json(headers, data, hold=msg.get("method") == "tools/list")
         if mode == "resume":
             # A priming event, then the end of the stream; the response
             # waits for the GET stream with this Last-Event-ID.

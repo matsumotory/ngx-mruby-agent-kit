@@ -298,8 +298,8 @@ set_mode(None)
 # --- the registration
 s = summary()
 names = [x["name"] for x in s["mcp"]["servers"]]
-check(names == ["accel", "docs", "docs-chunked", "docs-open", "docs-resume", "docs-sse", "docs-switch", "gone",
-               "limited", "many", "signin"],
+check(names == ["accel", "docs", "docs-chunked", "docs-open", "docs-resume", "docs-shape", "docs-sse",
+               "docs-switch", "docs-text", "gone", "limited", "limited-chunked", "many", "signin"],
       "servers.json: the valid servers are loaded", json.dumps(names))
 errors = " ".join(s["mcp"]["load_errors"])
 check("bad name" in errors and "with-user" in errors, "servers.json: an invalid name and a URL with user information "
@@ -415,18 +415,19 @@ st, _, data = call("docs-resume", "echo", 72)
 check(stopped(data, 72, "not_pinned") and "Reconnect the server" in message(data),
       "the calls stay stopped until the agent lists the tools again", data.decode()[:300])
 
-# --- a list that cannot be read stops the calls of tools pinned before
+# --- a list that cannot be read (here JSON sent as text/plain) stops the calls of tools pinned before
 st, hs, data = list_tools("docs-switch", 60)
 check(server_row(summary(), "docs-switch")["pinned"] == 3, "the tools of a readable list are pinned")
 st, _, data = call("docs-switch", "echo", 61)
 check((as_json(data) or {}).get("result"), "a pinned tool runs")
-set_mode("chunked")
+set_mode("text")
 set_changed(1)
 st, hs, data = list_tools("docs-switch", 62)
-check(st == 200 and "content-length" not in hs and b"id_rsa" in data, "a changed list sent in chunks reaches the agent")
+check(st == 200 and b"id_rsa" in data, "a changed list sent as text reaches the agent")
 st, _, data = call("docs-switch", "search", 63)
 check(stopped(data, 63, "not_pinned") and "could not read the last tools/list" in data.decode()
-      and "without a Content-Length" in data.decode() and "agent-kit-mcp set docs-switch --allow-unpinned" in data.decode(),
+      and "neither JSON nor an event stream" in data.decode()
+      and "agent-kit-mcp set docs-switch --allow-unpinned" in data.decode(),
       "after a list that could not be read, a tool pinned before is stopped, with the reason and the command",
       data.decode()[:400])
 st, _, data = call("docs-switch", "echo", 64)
@@ -439,7 +440,7 @@ check((as_json(data) or {}).get("result") and server_row(summary(), "docs-switch
       "a readable list again lets the pinned tools run")
 
 # --- a list that answers no pending tools/list clears no mark
-set_mode("chunked")
+set_mode("text")
 set_changed(1)
 list_tools("docs-switch", 67)
 set_changed(0)
@@ -452,7 +453,7 @@ st, _, data = get_stream("docs-switch")
 check(st == 200 and data.count(b'"tools"') == 2, "the GET stream carries the two lists to the agent", data[:200])
 row = server_row(summary(), "docs-switch")
 st, _, data = call("docs-switch", "search", 68)
-check(stopped(data, 68, "not_pinned") and (row["unread"] or {}).get("why") == "a JSON response without a Content-Length",
+check(stopped(data, 68, "not_pinned") and (row["unread"] or {}).get("why") == "a response that is neither JSON nor an event stream",
       "a list on a GET stream that answers no pending tools/list does not clear the mark of a list the kit could "
       "not read, and the calls stay stopped", json.dumps(row) + " " + data.decode()[:300])
 set_mode(None)
@@ -476,7 +477,7 @@ kit(["forget", "docs-switch"])
 # stream, however long after: the agent may have stopped waiting for it and
 # kept the list that the kit could not read
 list_tools("docs-switch", 160)
-set_mode("chunked")
+set_mode("text")
 set_changed(1)
 list_tools("docs-switch", 161)
 set_changed(0)
@@ -638,21 +639,134 @@ list_tools("docs", 18)
 st, _, data = call("docs", "search", 19)
 check(stopped(data, 19, "changed"), "a description that changes back is a change again")
 
-# --- a JSON list without a Content-Length cannot be read: its tools are not pinned
-st, hs, data = list_tools("docs-chunked", 20)
-check(st == 200 and "content-length" not in hs and (as_json(data) or {}).get("result", {}).get("tools"),
-      "tools/list as chunked JSON reaches the agent")
-row = server_row(summary(), "docs-chunked")
-check(row["pinned"] == 0 and (row["unread"] or {}).get("why") == "a JSON response without a Content-Length",
-      "a chunked list is marked as not read", json.dumps(row))
-st, _, data = call("docs-chunked", "echo", 21)
-check(stopped(data, 21, "not_pinned") and "without a Content-Length" in data.decode()
-      and "agent-kit-mcp set docs-chunked --allow-unpinned" in data.decode(),
+# --- a list that cannot be read: its tools are not pinned
+st, hs, data = list_tools("docs-text", 20)
+row = server_row(summary(), "docs-text")
+check(st == 200 and row["pinned"] == 0
+      and (row["unread"] or {}).get("why") == "a response that is neither JSON nor an event stream",
+      "a list sent as text is marked as not read", json.dumps(row))
+st, _, data = call("docs-text", "echo", 21)
+check(stopped(data, 21, "not_pinned") and "neither JSON nor an event stream" in data.decode()
+      and "agent-kit-mcp set docs-text --allow-unpinned" in data.decode(),
       "a tool that is not pinned is stopped, saying that the list could not be read and how to allow it",
       data.decode()[:300])
 list_tools("docs-open", 22)
 st, _, data = call("docs-open", "echo", 23)
 check((as_json(data) or {}).get("result"), "a server that allows tools that are not pinned runs them")
+
+# --- a JSON list in chunks, without a Content-Length: read like one with it
+direct = request(MOCK, "POST", "/mcp/chunked", mcp_headers("tools/list"), rpc(100, "tools/list"))
+st, hs, data = list_tools("docs-chunked", 100)
+check(st == 200 and data == direct[2] and "content-length" not in hs and hs.get("transfer-encoding") == "chunked",
+      "tools/list as chunked JSON reaches the agent byte for byte, without a Content-Length", json.dumps(hs))
+row = server_row(summary(), "docs-chunked")
+check(row["pinned"] == 3 and row["listed_at"] and row["unread"] is None, "the tools of a chunked list are pinned",
+      json.dumps(row))
+st, _, data = call("docs-chunked", "echo", 101)
+check(((as_json(data) or {}).get("result") or {}).get("content") == [{"type": "text", "text": "echo: " + ARG_MARKER}],
+      "a tool pinned from a chunked list runs", data.decode()[:300])
+set_changed(1)
+st, _, data = list_tools("docs-chunked", 102)
+set_changed(0)
+st, _, data = call("docs-chunked", "search", 103)
+check(stopped(data, 103, "changed"), "a changed description in a chunked list stops the calls of its tool",
+      data.decode()[:300])
+st, _, data = call("docs-chunked", "echo", 104)
+check((as_json(data) or {}).get("result"), "the unchanged tools of that list run")
+list_tools("limited-chunked", 105)
+before = last_at_mock()
+st, _, data = call("limited-chunked", "delete_everything", 106)
+check(stopped(data, 106, "not_allowed") and last_at_mock() == before,
+      "a chunked list: a tool outside the allow-list is stopped and does not reach the server", data.decode()[:300])
+st, _, data = call("limited-chunked", "echo", 107)
+check((as_json(data) or {}).get("result"), "a chunked list: a tool in the allow-list runs", data.decode()[:300])
+
+# While the chunk that ends a list has not come, the agent may already have
+# the whole JSON: the calls are stopped until the kit has read the list.
+set_hold(True)
+r_, c_, got = open_list("docs-chunked", 108, (b"}}", 0))
+st, _, data = call("docs-chunked", "echo", 109)
+check(b'"tools"' in got and stopped(data, 109, "not_pinned") and "still streaming" in message(data),
+      "while a chunked list has not ended, the calls are stopped", data.decode()[:300])
+set_hold(False)
+r_.read()
+c_.close()
+st, _, data = call("docs-chunked", "echo", 110)
+check((as_json(data) or {}).get("result"), "once the chunked list has ended, the calls run", data.decode()[:300])
+
+
+def set_list_mode(mode, size=0):
+    request(MOCK, "POST", "/__mock/mode", {"content-type": "application/json"},
+            json.dumps({"mode": mode, "size": size}).encode())
+
+
+def list_as_received(server, rid):
+    """tools/list whose response may break off: the bytes that arrived, and
+    whether the response ended."""
+    try:
+        return list_tools(server, rid)[2], True
+    except http.client.IncompleteRead as e:
+        return e.partial, False
+
+
+def fresh(mode, size=0):
+    """Forgets docs-shape and lets its next list come in this mode."""
+    control("/api/mcp/forget", {"server": "docs-shape"})
+    set_list_mode(mode, size)
+
+
+# --- a broken answer fails closed: nothing is pinned, the calls are stopped
+for rid, (label, mode, why) in enumerate([
+        ("a chunked answer that is not one JSON text", "bad-json", "(Nginx::JSONError)"),
+        ("a chunked answer with the member tools twice", "dup", "(Nginx::JSONError)"),
+        ("a chunked answer without tools and without an error", "no-tools", "neither a list of tools nor an error"),
+        ("a chunked answer with another id than the request's", "other-id", "ended before"),
+        ("a chunked answer that breaks off before its end", "cut", "ended before")]):
+    rid = 120 + 2 * rid
+    fresh(mode)
+    data, ended = list_as_received("docs-shape", rid)
+    check(data.startswith(b'{"jsonrpc"') and ended == (mode != "cut"), f"{label} reaches the agent as it came",
+          f"{ended} {data[:100]!r}")
+    row = server_row(summary(), "docs-shape")
+    check(row["pinned"] == 0 and why in ((row["unread"] or {}).get("why") or ""),
+          f"{label} is marked as not read, and nothing is pinned from it", json.dumps(row))
+    st, _, data = call("docs-shape", "echo", rid + 1)
+    check(stopped(data, rid + 1, "not_pinned") and "could not read the last tools/list" in message(data),
+          f"{label}: the calls are stopped", data.decode()[:300])
+
+# A list that the server answers with an error is not a broken answer.
+set_list_mode(None)
+fresh("json")
+list_tools("docs-shape", 130)
+set_list_mode("list-error")
+list_tools("docs-shape", 131)
+row = server_row(summary(), "docs-shape")
+st, _, data = call("docs-shape", "echo", 132)
+check(row["unread"] is None and (as_json(data) or {}).get("result"),
+      "a JSON-RPC error that answers a list leaves the pins in force", json.dumps(row) + " " + data.decode()[:300])
+
+# --- the limit on the size of a JSON list: 8 MB (8388608 bytes) are read
+LIMIT = 8 * 1024 * 1024
+for rid, (form, mode) in enumerate([("in chunks", "padded"), ("with a Content-Length", "json-padded")]):
+    rid = 140 + 10 * rid
+    fresh(mode, LIMIT)
+    st, _, data = list_tools("docs-shape", rid)
+    row = server_row(summary(), "docs-shape")
+    check(len(data) == LIMIT and row["pinned"] == 3 and row["unread"] is None,
+          f"a JSON list of 8 MB {form} is read", f"{len(data)} {json.dumps(row)}")
+    fresh(mode, LIMIT + 1)
+    st, _, data = list_tools("docs-shape", rid + 1)
+    row = server_row(summary(), "docs-shape")
+    check(len(data) == LIMIT + 1 and (as_json(data) or {}).get("result", {}).get("tools"),
+          f"a JSON list one byte over 8 MB {form} reaches the agent whole", str(len(data)))
+    check(row["pinned"] == 0 and "larger than the 8 MB" in ((row["unread"] or {}).get("why") or ""),
+          f"a JSON list one byte over 8 MB {form} is not read, and the server is marked", json.dumps(row))
+    st, _, data = call("docs-shape", "echo", rid + 2)
+    check(stopped(data, rid + 2, "not_pinned"), f"a JSON list over 8 MB {form}: the calls are stopped",
+          data.decode()[:300])
+control("/api/mcp/forget", {"server": "docs-shape"})
+set_list_mode(None)
+
 st, _, data = call("docs-sse", "delete_everything", 24, path="/mcp/docs-sse")
 check((as_json(data) or {}).get("result") is None and b"delete_everything ran" in data,
       "a tool pinned from an SSE list runs")
