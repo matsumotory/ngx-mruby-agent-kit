@@ -826,8 +826,8 @@ that answers the last `tools/list`:
 | a list that is on its way: in chunks, or in a stream of events | the events as they come; a JSON list once the kit has read it | every call to the server is stopped until the list has come; the error says to call again |
 | nothing of a list, because the agent or the server closed the connection first, or the stream ended without one | nothing | nothing changes |
 
-The kit cannot read a list that is larger than 1 MB or has more than 2000
-tools, that comes after three others on one stream, that is not one JSON
+The kit cannot read a list that is larger than 1 MB, that has more than 2000
+tools or more than 500 names in one object, that comes after three others on one stream, that is not one JSON
 text (one that breaks off, that has a byte order mark or invalid UTF-8, or
 that nests deeper than 100 levels), that gives a name twice on the way to
 the tools or inside a tool, that comes in a JSON array, or whose answer

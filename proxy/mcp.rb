@@ -117,6 +117,17 @@ module Kit
     LIST_BYTES = 1024 * 1024
     LIST_MAX = '1 MB'
     TOOLS_MAX = 2000
+    # The most names in one object of a list: an object with more takes long
+    # to read. A text with fewer colons than COLONS_MIN is not searched for
+    # such an object.
+    NAMES_MAX = 500
+    COLONS_MIN = 2000
+    # The parts of a JSON text that tell how many names each object has: the
+    # strings, with the colon after a name, and the braces.
+    JSON_PARTS = /"(?:[^"\\]++|\\.)*+"(?:\s*:)?|[{}]/
+    # The name "tools" in a JSON text, each letter as it is or as an escape.
+    # A text without it holds no list.
+    TOOLS_NAME = /"(?:t|\\u0074)(?:o|\\u006f){2}(?:l|\\u006c)(?:s|\\u0073)"\s*:/i
     # The most lists that the kit reads on one stream. An answer to a list
     # is one; a GET stream may carry it again.
     STREAM_LISTS = 3
@@ -130,6 +141,7 @@ module Kit
     NOT_READABLE = 'that is not one JSON text, or that gives a member twice where the kit reads it'
     TOO_LARGE = "larger than the #{LIST_MAX} that the kit reads"
     UNSEARCHED = 'that is too large for the kit to look for a list in it, while an agent waited for one'
+    TOO_WIDE = "with more than #{NAMES_MAX} names in one object, which the kit does not read"
     TOO_MANY = "with more than #{TOOLS_MAX} tools, which the kit does not read"
     MORE_LISTS = "after #{STREAM_LISTS} on its stream: more lists than the kit reads there"
     LEFT_OPEN = 'a response that was streaming in when a worker of nginx ended'
@@ -777,7 +789,7 @@ module Kit
       why = if body.truncated?
               "a JSON response #{st[:list] ? TOO_LARGE : UNSEARCHED}"
             elsif body.content_encoding.nil?
-              read_answer(r, body, body.size, 'a JSON response')
+              read_answer(r, body, body.data.to_s, 'a JSON response')
             end
       unread(r, why) if why
     rescue Nginx::JSONError
@@ -818,7 +830,7 @@ module Kit
       # is not dispatched to the client (HTML Standard, "dispatch the
       # event"), so it answers nothing.
       data = e.name == 'message' ? e.data.to_s : ''
-      why = data.empty? ? nil : read_answer(r, e, data.bytesize, 'an event')
+      why = data.empty? ? nil : read_answer(r, e, data, 'an event')
       # A list that could not be recorded counts wherever it came.
       unread(r, why) if why && (why.start_with?('a list ') || awaited_since?(st))
       # The kit read the answer, and every event before it.
@@ -872,24 +884,30 @@ module Kit
 
     # Reads one JSON text, the data of an event or a whole body, for the
     # pins. Returns nil, or why an agent may have a list that the kit has not
-    # read.
-    def read_answer(r, reader, size, what)
+    # read. The methods json of the reader make Ruby objects of what they
+    # return, so the bounds come first.
+    def read_answer(r, reader, text, what)
       st = r.store
       whole = st[:list] && !st[:stream]
+      # A NUL is in no JSON text of UTF-8, and in every one of UTF-16.
+      list = text =~ TOOLS_NAME || text.include?("\0")
+      return nil unless list || st[:list]
+      return list ? "#{what} #{TOO_LARGE}" : nil if text.bytesize > LIST_BYTES
+      return list || whole ? "#{what} #{TOO_WIDE}" : nil if too_wide?(text)
+
       unless reader.json('jsonrpc') == '2.0'
         # Some clients take the messages of a JSON array one by one.
-        return "#{what} that is a JSON array" if reader.data.to_s.lstrip.start_with?('[')
+        return "#{what} that is a JSON array" if text.lstrip.start_with?('[')
 
         return whole ? "#{what} that is not a JSON-RPC message" : nil
       end
-      return "#{what} #{TOO_LARGE}" if size > LIST_BYTES && !reader.json('result', 'tools', 0, 'name').nil?
 
       error = !(reader.json('error', 'code').nil? && reader.json('error', 'message').nil?)
-      if size <= LIST_BYTES && st[:lists].to_i >= STREAM_LISTS && !reader.json('result', 'tools', 0, 'name').nil?
+      if st[:lists].to_i >= STREAM_LISTS && !reader.json('result', 'tools', 0, 'name').nil?
         return "#{what} #{MORE_LISTS}"
       end
 
-      tools = size > LIST_BYTES ? nil : reader.json('result', 'tools')
+      tools = reader.json('result', 'tools')
       if tools.is_a?(Array)
         st[:lists] = st[:lists].to_i + 1
         return "#{what} #{TOO_MANY}" if tools.length > TOOLS_MAX
@@ -902,6 +920,25 @@ module Kit
       id = canonical(reader.json('id'))
       st[:answer] = true if st[:list] && (id == st[:id_key] || (error && id == 'null'))
       nil
+    end
+
+    # True when an object of the JSON text has more names than NAMES_MAX.
+    def too_wide?(text)
+      return false if text.count(':') < COLONS_MIN
+
+      open = []
+      text.scan(JSON_PARTS) do |part|
+        case part
+        when '{' then open << 0
+        when '}' then open.pop
+        else
+          next if open.empty? || !part.end_with?(':')
+
+          open[-1] += 1
+          return true if open[-1] > NAMES_MAX
+        end
+      end
+      false
     end
 
     # Pins the description and the input schema of each tool the first time
