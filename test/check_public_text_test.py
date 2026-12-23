@@ -166,6 +166,19 @@ class EmailTest(Case):
             with self.subTest(s=s):
                 self.assertEqual(kinds(s), [], s)
 
+    def test_dependabot_trailer(self):
+        address = j("support", "@", "github.com")
+        self.assertEqual(kinds(j("Signed-off-by: dependabot[bot] <", address, ">")), [])
+        for s in [
+            j("write to ", address),
+            j("Signed-off-by: alice <", address, ">"),
+            j("Signed-off-by: dependabot[bot] <", "alice", "@", "corp.org", ">"),
+            j("see Signed-off-by: dependabot[bot] <", address, ">"),
+            j("Signed-off-by: dependabot[bot] <", address, "> ", "alice", "@", "corp.org"),
+        ]:
+            with self.subTest(s=s):
+                self.assertEqual(kinds(s), ["e-mail address"], s)
+
 
 class WhoDecidedTest(Case):
     def test_found(self):
