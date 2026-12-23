@@ -1520,6 +1520,13 @@ st, hs, data = request(PROXY, "POST", "/mcp/docs-shape", mcp_headers(), ping)
 check(st == 429 and hs.get("retry-after") == "7" and as_json(data) is None and "text/html" in data.decode(),
       "an error whose body stays behind keeps its status and Retry-After, and says why in plain text",
       f"{st} {json.dumps(hs)} {data[:200]!r}")
+# The statuses that the kit uses itself are the server's when it gave them.
+for status in (502, 503, 504):
+    set_answer("POST", status, "text/html", MARK)
+    st, hs, data = request(PROXY, "POST", "/mcp/docs-shape", mcp_headers("tools/list"), rpc(301, "tools/list"))
+    check(st == status and hs.get("content-type") == "text/plain" and f"answered {status} with text/html" in data.decode()
+          and b"MARK-7f1e" not in data, f"an error page of the server with {status} keeps its status, and the agent gets the "
+          "reason in plain text", f"{st} {json.dumps(hs)} {data[:200]!r}")
 row = server_row(summary(), "docs-shape")
 check("answered 201 without a Content-Type" in ((row.get("kept_back") or {}).get("why") or ""),
       "the summary has the last response that was not passed on for its form, and not the errors of the server or the "
