@@ -36,7 +36,8 @@ The reader is the developer who runs the agent. They open the page:
    of Claude Code, Codex or Antigravity CLI stopped by a rule, an MCP tool
    whose description changed, an MCP server that asks for OAuth, an MCP
    server whose list of tools the kit could not read, a full store of
-   pinned descriptions, an MCP tool call that the kit stopped);
+   pinned descriptions, a response of an MCP server that the kit did not
+   pass on, an MCP tool call that the kit stopped);
 2. to see what today's work used: requests, tokens, and for the
    subscription track the estimated cost and, for Claude Code, the used
    share of the plan's windows;
@@ -352,8 +353,8 @@ In order, each section shown only when it has something to show:
 6. **MCP servers behind the kit**:
    - servers: where each relays to (the scheme and host of its URL only,
      since a path or a query may hold a key), the allowed tools, the state
-     of the pins (how many, which changed, a list that could not be read,
-     OAuth), and today's requests, calls, stopped calls and errors, with
+     of the pins (how many, which changed, how many tools are not pinned
+     for their name, a list that could not be read, OAuth), and today's requests, calls, stopped calls and errors, with
      the span of the day in the heading;
    - tool calls of the day per server and tool: calls, stopped calls with
      their reasons, errors, total and longest time in milliseconds, last

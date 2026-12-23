@@ -942,6 +942,11 @@ function mcpAttention(m) {
       s.unread.at));
     }
   }
+  for (const s of m.servers.filter((x) => x.kept_back && x.kept_back.at >= Date.now() / 1000 - 3600)) {
+    items.push(item("warning", `The kit did not pass on a response of the MCP server ${s.name} at ${when(s.kept_back.at)}: the ` +
+      `server ${s.kept_back.why}.`, "The agent got an error with this reason. Check the URL that the kit has for the server, " +
+      `which agent-kit-mcp url ${s.name} prints.`, s.kept_back.at));
+  }
   const unread = new Set(m.servers.filter((s) => s.unread && !s.allow_unpinned).map((s) => s.name));
   // A change and a list that could not be read have an item of their own.
   const stops = (m.stopped_calls || []).filter((c) => c.kind !== "changed" && !(c.kind === "not_pinned" && unread.has(c.server)));

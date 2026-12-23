@@ -508,8 +508,9 @@ module Kit
       v = Nginx::Var.new
       status = v.upstream_http_x_kit_status.to_i
       status = 502 if status < 400 || status > 599
-      why = "ngx-mruby-agent-kit did not pass on a response of the MCP server #{r.store[:mcp]}: the server " \
-            "#{v.upstream_http_x_kit_why}."
+      reason = v.upstream_http_x_kit_why.to_s
+      kept_back(r.store[:mcp], reason) if status == 502 && reason != 'did not answer'
+      why = "ngx-mruby-agent-kit did not pass on a response of the MCP server #{r.store[:mcp]}: the server #{reason}."
       out = r.headers_out
       KEPT_HEADERS.each do |header, var|
         value = v.send(var).to_s
@@ -522,6 +523,14 @@ module Kit
       r.content_type = 'text/plain'
       Nginx.rputs why + "\n"
       Nginx.return status
+    end
+
+    # The last success of a server that did not pass on for its form, which
+    # the dashboard shows: the server's own errors reach the agent as such.
+    def kept_back(name, why)
+      Nginx::SharedDict[DICT].set("back:#{name}", JSON.generate({ 'at' => Time.now.to_i, 'why' => why }), Kit::SESSION_TTL)
+    rescue Nginx::SharedDict::FullError => e
+      Nginx.errlogger Nginx::LOG_ERR, "agent kit: the MCP dictionary is full: #{e.message}"
     end
 
     # [method, id, params.name] of the body, or 'invalid' (not JSON, or a
@@ -1113,7 +1122,7 @@ module Kit
           'changed' => changed.sort { |a, b| a['tool'] <=> b['tool'] },
           'listed_at' => marks.get("listed:#{name}"),
           'oauth' => parse(marks.get("oauth:#{name}")), 'unread' => unread_mark(name),
-          'odd_names' => parse(marks.get("odd:#{name}")),
+          'odd_names' => parse(marks.get("odd:#{name}")), 'kept_back' => parse(dict.get("back:#{name}")),
           'today' => today, 'last' => dict.get("last:#{name}")
         }
       end
@@ -1237,7 +1246,7 @@ module Kit
     def reset
       removed = 0
       dict = Nginx::SharedDict[DICT]
-      %w[d: t: ti: st: last: x:].each do |prefix|
+      %w[d: t: ti: st: last: back: x:].each do |prefix|
         loop do
           keys = dict.keys(prefix, 1024)
           break if keys.empty?

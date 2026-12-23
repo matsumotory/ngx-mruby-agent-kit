@@ -915,8 +915,9 @@ The dashboard's section "MCP servers behind the kit" lists the servers
 the day, and the calls that the kit stopped, with the reason that the
 agent got. "Needs attention" lists a changed description, a server that
 asked for OAuth, a list that could not be read, a full zone of pins, and
-the calls stopped in the last hour (one item per server, tool and reason,
-with their count), each with what to do and the command
+a response that the kit did not pass on in the last hour, and the calls
+stopped in that hour (one item per server, tool and reason, with their
+count), each with what to do and the command
 for it (reconnecting a server is done in the agent, `/mcp` in Claude
 Code).
 
@@ -1094,7 +1095,14 @@ control token for `/api/reset` and the hook token for `/hooks/claude-code`,
 The relay of an MCP server needs no token of the kit: it passes the
 agent's own header, the `Host` and `Origin` checks and the refusal of a
 page that a browser opens keep web pages out, and no page of a server
-passes on.
+passes on. A server that takes its key in a header stays closed to whoever
+does not have the key. One whose URL holds the key in its path or query does
+not: the kit adds the registered URL to every request, so whoever reaches
+the port, another user of the machine, a container or a program, can use the
+server and its tools without the key. `agent-kit-mcp add` and the plan of
+`connect` say so for a URL that may hold one; prefer the header where the
+server takes both, and do not put such a server behind the kit on a machine
+that you share.
 `/api/mcp/pins`, `/api/mcp/accept` and `/api/mcp/forget` need the control
 token. The telemetry receiver needs no token: a token there would have to be
 written into `~/.claude/settings.json` or Codex's `config.toml` in clear text, and the `Host` and

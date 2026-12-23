@@ -72,6 +72,7 @@ import stat
 import sys
 import time
 import urllib.error
+import urllib.parse
 import urllib.request
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
@@ -110,6 +111,19 @@ def shown(url):
         return "<a URL that is not valid>"
     rest = m.group(3) or ""
     return f"{m.group(1)}://{m.group(2)}" + ("/…" if rest not in ("", "/") else "")
+
+
+def reach_note(name, url):
+    """Who can use a server whose URL may hold a key: the kit adds the path
+    and the query to every request, so the key is no longer needed. Empty
+    for a URL without a query whose path is one short word, as /mcp."""
+    parts = urllib.parse.urlsplit(url)
+    segments = [s for s in parts.path.split("/") if s]
+    if not parts.query and (not segments or (len(segments) == 1 and len(segments[0]) <= 16)):
+        return ""
+    return (f"The kit adds the path and the query of this URL to every request for {name}. If they hold a key, whoever "
+            f"reaches {kit_url(name)} on this machine can use the server without them: another user of the machine, a "
+            "container, a program. A server that also takes the key in a header is safer behind the kit that way.")
 
 
 def load_servers():
@@ -453,6 +467,8 @@ def claude_printed(a, project, scope, entry):
           + ":\n")
     for line in commands(a.name, scope, project if scope == "local" else None, kit_url(a.name), headers, helper):
         print("  " + line)
+    if reach_note(a.name, url):
+        print("\n" + reach_note(a.name, url))
     if a.action == "plan" or not a.yes:
         if a.action == "apply":
             sys.exit("\napply needs --yes, after the user has agreed to the plan above")
@@ -606,6 +622,8 @@ def url_swap(a, path, entry, fmt, header_keys):
           + (", tools that are not pinned allowed." if a.allow_unpinned else "."))
     print("The headers of the server stay as they are, and the agent sends them to the kit, which passes them on "
           "unchanged and never stores or shows them.")
+    if reach_note(a.name, url):
+        print(reach_note(a.name, url))
     if a.action == "plan" or not a.yes:
         if a.action == "apply":
             sys.exit("\napply needs --yes, after the user has agreed to the plan above")
@@ -700,6 +718,9 @@ def main():
         e = register(a.name, a.url, allow_list(a.allow), a.allow_unpinned)
         print(f"{servers_path()}: {a.name} registered ({describe(e)}). Run agent-kit-start to load it, and point the "
               f"agent at {kit_url(a.name)}.")
+        note = reach_note(a.name, a.url)
+        if note:
+            print(note)
     elif a.cmd == "set":
         e = change(a.name, allow_list(a.allow), allow_list(a.allow_more), a.every_tool, a.unpinned)
         print(f"{servers_path()}: {a.name} {describe(e)}. Run agent-kit-start to load it.")
