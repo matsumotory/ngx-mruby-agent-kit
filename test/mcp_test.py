@@ -297,8 +297,8 @@ def in_background(f, *args):
     t = threading.Thread(target=lambda: box.append(f(*args)), daemon=True)
     t.start()
 
-    def wait():
-        t.join(60)
+    def wait(seconds=60):
+        t.join(seconds)
         return box[0] if box else None
     return wait
 
@@ -653,8 +653,7 @@ for i, place in enumerate(("the stream of a call", "the JSON answer to a call", 
         st, _, data = ahead(place, n, form(tools_json(n + 2, 1)))
         old = list_tools("docs-switch", n + 2)[2]
         st2, _, called = call("docs-switch", "search", n + 3)
-        kinds = [want] if "three" not in place else ["changed", "not_pinned"]
-        check(st == 200 and b"id_rsa" in data and b"id_rsa" not in old and any(stopped(called, n + 3, k) for k in kinds),
+        check(st == 200 and b"id_rsa" in data and b"id_rsa" not in old and stopped(called, n + 3, want),
               f"{['a changed list', 'one that gives tools twice', 'one that is not a JSON-RPC message'][j]} on {place}, ahead of "
               f"the request that it answers, stops the calls ({want})", called.decode()[:300])
 # What the kit cannot look into may hold the answer to the tools/list that an
@@ -1267,14 +1266,27 @@ for rid, count in ((170, 500), (173, 501)):
                   f"one with 501 properties is not read ({form})", json.dumps(row))
             control("/api/mcp/forget", {"server": "docs-shape"})
 control("/api/mcp/forget", {"server": "docs-shape"})
-for count in (3, 4):
-    control("/api/mcp/forget", {"server": "docs-shape"})
-    streamed_get("docs-shape", *[many_tools("none", 2, f"l{i}_") for i in range(count)])
-    row = server_row(summary(), "docs-shape")
-    check(row["pinned"] == 6 and ("more lists" in ((row["unread"] or {}).get("why") or "")) == (count > 3),
-          f"of {count} lists on one GET stream, three are read" + (", and the other one stops the calls" if count > 3 else ""),
-          json.dumps(row))
+# How much the kit reads of the lists of one server in a short time is bounded,
+# whatever streams they come on.
 control("/api/mcp/forget", {"server": "docs-shape"})
+streamed_get("docs-shape", *[many_tools("none", 2, f"l{i}_") for i in range(20)])
+row = server_row(summary(), "docs-shape")
+check(row["pinned"] == 40 and row["unread"] is None, "twenty small lists on one GET stream are read", json.dumps(row))
+big = [many_tools("none", 1, f"b{i}_").replace('"inputSchema"', f'"description":"{"d" * 1000000}","inputSchema"') for i in range(4)]
+control("/api/mcp/forget", {"server": "docs-shape"})
+for texts in (big[:2], big[2:]):
+    streamed_get("docs-shape", *texts)
+row = server_row(summary(), "docs-shape")
+st, _, data = call("docs-shape", "b0_0", 176)
+check(row["pinned"] == 3 and "more lists" in ((row["unread"] or {}).get("why") or "") and stopped(data, 176, "not_pinned"),
+      "of four lists of 1 MB on two streams, the kit reads three, and the last one stops the calls", json.dumps(row))
+for command in ("clear", "forget"):
+    kit([command, "docs-shape"])
+    streamed_get("docs-shape", *big[1:])
+    row = server_row(summary(), "docs-shape")
+    check(row["pinned"] == (4 if command == "clear" else 3) and row["unread"] is None,
+          f"after agent-kit-mcp {command}, the kit reads lists again", json.dumps(row))
+kit(["forget", "docs-shape"])
 
 # --- the kit answers a hook while a server sends the lists that take the most
 # time: bin/agent-kit-hook waits for 3 seconds
@@ -1307,6 +1319,21 @@ for size, count in ((1024 * 1024, 40), (7_900_000, 6)):
     set_answer()
     check(all(a for a, _ in answers), f"the hook gets its answer while a server sends {count} lists of {size} bytes",
           json.dumps(answers))
+# Lists of many small objects, on five streams at a time.
+control("/api/mcp/forget", {"server": "docs-shape"})
+small = '{"jsonrpc":"2.0","id":"none","result":{"tools":[{"name":"t"}],"a":[' + '{"b":1},' * 2100 + "{}," * 340_000 + "0]}}"
+set_answer("GET", type_=SSE_TYPE, body=events(small) * 10, chunked=True)
+start = time.monotonic()
+streams = [in_background(get_stream, "docs-shape") for _ in range(5)]
+time.sleep(0.3)
+answers = [ask_hook()]
+while time.monotonic() - start < 60 and not all(w(0) for w in streams):
+    answers.append(ask_hook())
+set_answer()
+row = server_row(summary(), "docs-shape")
+check(all(a for a, _ in answers) and "more lists" in ((row["unread"] or {}).get("why") or ""),
+      "the hook gets its answer while a server sends lists of many small objects on five streams, most of which stay unread",
+      f"{len(answers)} answers in {time.monotonic() - start:.1f}s, the slowest {max(t for _, t in answers)}s {json.dumps(row['unread'])}")
 control("/api/mcp/forget", {"server": "docs-shape"})
 
 # --- what the relay passes on: JSON and event streams, which are the two
