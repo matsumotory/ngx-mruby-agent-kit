@@ -8,7 +8,7 @@
 # an env file of the kit's settings (README.md lists them).
 services:
   proxy:
-    image: ghcr.io/matsumotory/ngx_mruby:3.0.0-beta.1-nginx1.31.10
+    image: ghcr.io/matsumotory/ngx_mruby:3.0.0-rc.4-nginx1.31.11
     ports:
       - "127.0.0.1:${AGENT_KIT_PORT:-18420}:8080"
     volumes:
