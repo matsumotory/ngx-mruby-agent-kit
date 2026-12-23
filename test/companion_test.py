@@ -6,7 +6,7 @@ starts the proxy).
 
 The proxy runs with the settings that test/run.sh exports: the control
 and hook tokens that it makes for the run, every built-in rule in force,
-AGENT_KIT_MCP_ALLOW=docs,tracker__read_issue, a warning at 5000 tokens of
+AGENT_KIT_MCP_ALLOW=docs,tracker__read_issue,plugin_p_db, a warning at 5000 tokens of
 the day and a stop at an estimated 0.5 USD, a warning at 70% and a stop at
 90% of the plan usage, and the user rules of test/rules/. The events and
 hook inputs of Claude Code follow the examples and field lists of its
@@ -711,6 +711,32 @@ for command, stop, name in (("git push `\n  origin main", True, "a line that goe
 st, answer = pre_tool("s-push", "Monitor", {"url": "wss://example.test/", "description": "watch"})
 check(st == 200 and answer == {}, "no-push-to-main: a Monitor call without a command goes on", json.dumps(answer))
 
+# --- the rule mcp-allow-list, with docs, tracker__read_issue and plugin_p_db
+# in the list.
+# Claude Code 2.1.274 and later name the server of a tool in mcp_server.
+mcp_cases = [
+    ("mcp__docs__search", {"name": "docs", "source": "user"}, False, "a tool of the server docs"),
+    ("mcp__docs__get__page", {"name": "docs", "source": "user"}, False, "a tool of the server docs whose name has __"),
+    ("mcp__docs__extra__run", {"name": "docs__extra", "source": "project"}, True, "a tool of another server whose name starts with docs__"),
+    ("mcp__docs__run", {"name": "other", "source": "project"}, True, "a tool whose server has another name than its prefix"),
+    ("mcp__tracker__read_issue", {"name": "tracker", "source": "user"}, False, "a tool in the list"),
+    ("mcp__tracker__read_issue__all", {"name": "tracker", "source": "user"}, True, "a tool whose name starts with one in the list"),
+    # The server db of the plugin p: its name in the tool's name has "_" for
+    # each other character (Claude Code's MCP page).
+    ("mcp__plugin_p_db__query", {"name": "plugin:p:db", "source": "plugin"}, False, "a tool of a plugin's server"),
+    # An older version, and Codex, send no mcp_server: the name alone does
+    # not say where the server's name ends.
+    ("mcp__docs__search", None, False, "without the server's name, a tool of docs"),
+    ("mcp__docs__extra__run", None, True, "without the server's name, a tool name that may be of another server"),
+]
+for tool, server, stop, name in mcp_cases:
+    st, answer = pre_tool("s-mcp", tool, {"q": 1}, **({"mcp_server": server} if server else {}))
+    check(st == 200 and (denied(answer) if stop else answer == {}),
+          f"mcp-allow-list: {name} {'is stopped' if stop else 'goes on'}", f"{st} {json.dumps(answer)}")
+st, answer = pre_tool("s-mcp", "mcp__docs__extra__run", {"q": 1})
+reason = ((answer or {}).get("hookSpecificOutput") or {}).get("permissionDecisionReason", "")
+check("docs__extra__run" in reason and "AGENT_KIT_MCP_ALLOW" in reason, "mcp-allow-list: the reason names the entry for the list", reason)
+
 # --- an input that JSON allows and a Ruby value cannot hold in one place: a
 # surrogate escape without its pair, a name twice in one object, a string of
 # more than 7 MB. The rules judge by the fields that the kit could read.
@@ -764,6 +790,7 @@ for tool, tool_input, fields, name in [
         ("Bash", {"command": f"echo {HALF}; {PUSH}"}, {}, "the command"),
         ("InputTest", {"note": "stop", "x": HALF}, {}, "a field that a rule of the user looks for in the input"),
         ("CwdTest", {}, {"cwd": HALF}, "the working directory that a rule of the user looks at"),
+        ("mcp__docs__search", {}, {"mcp_server": {"name": HALF}}, "the name of the MCP server"),
         ("Bash", {"command": PUSH}, {"tool_name": HALF}, "the name of the tool")]:
     st, answer = unread_input(tool, tool_input, **fields)
     check(st == 400 and "could not read" in (answer or {}).get("error", ""),
@@ -771,10 +798,10 @@ for tool, tool_input, fields, name in [
 st, answer = unread_input("InputTest", {"note": "stop"})
 check(st == 200 and denied(answer), "unread input: the same rule stops a call that the kit could read", json.dumps(answer))
 after = summary()["telemetry"]
-check(after["day"].get("input_unread", 0) - before["day"].get("input_unread", 0) == 17
+check(after["day"].get("input_unread", 0) - before["day"].get("input_unread", 0) == 18
       and after["codex_day"].get("input_unread") == 1,
       "unread input: the day counts the calls whose input the kit could not read in full", json.dumps(after["day"]))
-check(after["day"].get("input_unjudged") == 4 and after["day"].get("input_unjudged_at")
+check(after["day"].get("input_unjudged") == 5 and after["day"].get("input_unjudged_at")
       and after["codex_day"].get("input_unjudged") == 0,
       "unread input: the day counts the calls that a rule could not judge", json.dumps(after["day"]))
 with tempfile.TemporaryDirectory() as data_dir:
