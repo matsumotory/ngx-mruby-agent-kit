@@ -155,6 +155,18 @@ pull request lists the pages that it read, with the date.
   and why, and the repository's owner is asked instead of merging. The
   commit on `main` takes the pull request's title as its subject and its
   description as its body.
+- A pull request that changes what the plugins install raises `version`,
+  in the form X.Y.Z, in the three manifests (`.claude-plugin/plugin.json`,
+  `.codex-plugin/plugin.json` and `.antigravity-plugin/plugin.json`), to
+  the same number. What they install is `bin/`, `proxy/`, `scripts/`,
+  `claude-code/`, `codex/`, `antigravity/`, `hooks.json`, `compose.yaml`
+  and the manifests; documents, tests and workflows need no new version.
+  Raise the last number for a fix, and the middle one when the pull
+  request changes something that a user set up, calls or reads (a setting,
+  a command, a rule, an answer of the proxy). An agent keeps the copy that
+  it installed until the version changes, so without a new one a fix does
+  not reach who has the plugin already. `test/check_version.py` fails when
+  it is missing.
 - Commit messages: the subject says what changed. The body says what
   changed, why, and what was checked. The pull request's description says
   the same, so that the squashed commit keeps it. Commits that a workflow
@@ -242,6 +254,10 @@ stops when a path that it would write is outside that directory. The
 environment of a session may name a real configuration directory (Claude
 Code sets `CLAUDE_CONFIG_DIR` for its own configuration, for example), and
 a test that only changes `HOME` then writes the machine's settings.
+
+The check of the plugins' version compares the last commit with
+`origin/main`: fetch it first, and commit before you run. Where the base
+has another name, name it in `AGENT_KIT_TEST_BASE`.
 
 Tests make their credentials when they run. No file of the repository
 holds a string that looks like a key or a token: not a test, not a

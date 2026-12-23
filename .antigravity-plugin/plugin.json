@@ -1,7 +1,7 @@
 {
   "name": "ngx-mruby-agent-kit",
   "displayName": "ngx-mruby agent kit",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "Early prototype. Tool rules in Ruby and a record of tool calls through a local ngx_mruby, and, with your own Gemini API key, a local proxy for the CLI's model requests with tokens per session. A Google sign-in is never relayed.",
   "author": {
     "name": "matsumotory",

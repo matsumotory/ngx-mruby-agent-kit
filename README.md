@@ -120,6 +120,41 @@ pulls on the first start. An API key of the provider: an Anthropic API key
 for Claude Code, an OpenAI API key for Codex, a Gemini API key for
 Antigravity CLI.
 
+## Updating
+
+An agent keeps the copy of the plugin that it installed until you update
+it, and the local ngx_mruby keeps running on the files and the image of
+that copy until you start it again. So an update has two steps.
+
+1. Update the plugin:
+   - Claude Code: in your shell, run
+
+     ```sh
+     claude plugin marketplace update ngx-mruby-agent-kit
+     claude plugin update ngx-mruby-agent-kit@ngx-mruby-agent-kit
+     ```
+
+     then start a new session, or run `/reload-plugins` in an open one.
+     Claude Code does not update plugins of a marketplace like this one by
+     itself unless you turn that on
+     ([Keep plugins updated](https://code.claude.com/docs/en/plugins/install#keep-plugins-updated),
+     read on 2026-12-24).
+   - Codex: run `codex plugin marketplace upgrade ngx-mruby-agent-kit`
+     ([Build plugins](https://developers.openai.com/plugins/build/plugins),
+     read on 2026-12-24). Codex asks you to review the hooks again when
+     they changed.
+   - Antigravity CLI: its pages name no command that updates a plugin
+     installed from a URL; install it again with the command below, and
+     compare the version that `agy plugin list` shows.
+2. Run `bin/agent-kit-start` of the updated plugin. It starts ngx_mruby
+   again with the new files, saves the pins of the MCP tools first and
+   takes them back; the records of the sessions start again from zero.
+   The setup skills show the full path of `bin`, and running one of them
+   again also starts ngx_mruby.
+
+The update has been checked by reading these pages, not by running it with
+the agents.
+
 ## Claude Code
 
 ```text
@@ -1140,9 +1175,9 @@ sh test/run.sh
 
 runs every check: the tracked files (`test/check_files.py`) and the tests
 of the check of what a pull request publishes
-(`test/check_public_text_test.py`), the settings' setup and undo in a
-temporary home, the
-plugin manifests (`claude plugin validate` when the `claude` CLI is
+(`test/check_public_text_test.py`), the plugins' version
+(`test/check_version.py`: a change of what they install raises it), the
+settings' setup and undo in a temporary home, the plugin manifests (`claude plugin validate` when the `claude` CLI is
 installed), the proxy against mock providers in Docker
 (`test/mock_upstream.rb`), and the subscription track
 (`test/companion_test.py`) with the telemetry events and hook inputs of
