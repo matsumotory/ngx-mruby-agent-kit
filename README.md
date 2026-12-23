@@ -716,6 +716,32 @@ server on your own machine is at `host.docker.internal`, not at
   hour without a byte. The kit holds no response back to read it; of a
   `tools/list` answer it keeps a copy of up to 8 MB in memory until the
   answer ends.
+- Only the responses that the specification gives an MCP server pass on
+  (2025-11-25 and 2026-07-28, "Streamable HTTP"): `application/json` or
+  `text/event-stream` for a request, `text/event-stream` for a `GET`, and
+  `text/plain` as well for an error (a status of 400 or more). A response
+  of another type, or without one, stays behind with its body:
+
+  | The server's answer | What the agent gets |
+  |---|---|
+  | a request, 2xx, another type | 502 with a JSON-RPC error that names the type |
+  | a `GET`, 2xx, not an event stream | 405, the answer of a server without such a stream |
+  | a message without an id (a notification), 2xx, another type | 202, without a body |
+  | a `DELETE`, 2xx, another type | 204 |
+  | an error, another type | the same status and `Retry-After`, with a reason in plain text |
+  | a redirect | 502 with a reason that names the scheme and host where it leads; register the URL that answers |
+  | no answer, or none in time | 502 or 504 with a JSON-RPC error |
+
+  The kit serves its dashboard at the same address, and an agent has no use
+  for a page. For the same reason the headers of a server that act on a
+  whole address in a browser (`Set-Cookie`, `Service-Worker-Allowed`,
+  `Clear-Site-Data`, `Refresh`) are removed, a response carries
+  `X-Content-Type-Options: nosniff` and a `Content-Security-Policy` that
+  runs nothing, and a page that a browser opens under `/mcp/` is refused
+  with 403. If you opened such a page with an earlier version of the kit,
+  remove what it may have stored: in the browser's developer tools, on
+  `http://127.0.0.1:18420/`, clear the site data and unregister the
+  service workers.
 - The kit decides by the body, not by the headers: a request whose
   `Mcp-Method` or `Mcp-Name` says something else than its body is refused
   with 400 and `HeaderMismatch` (`-32020`), as the specification asks of a
@@ -778,8 +804,8 @@ pins the change only while it still has that hash: a description that
 changed again after you read the diff is not accepted unseen, and you run
 `diff` again. Each change is accepted on its own.
 
-The kit does not read some lists: a compressed list; a list that is
-neither JSON nor an event stream; a JSON answer larger than 8 MB, or one
+The kit does not read some lists: a compressed list; a JSON answer larger
+than 8 MB, or one
 that is not one JSON text, gives a name such as `tools` twice where the
 kit reads it, or holds neither a list of tools nor an error; a JSON answer
 that breaks off before its end; a list in an event larger than 8 MB,
@@ -886,8 +912,9 @@ are `echo`, `search` and `delete_everything`; start it with
 `--changed-description`, or post `{"changed": true}` (or `2`, for a third
 text) to `/__mock/description`, to change the description of `search`.
 Post `{"mode": "chunked"}` to `/__mock/mode` to send the next lists in
-chunks, which the kit reads like the others; `{"mode": "text"}` sends
-them in a form that it does not read. The docstring of `test/mock_mcp.py` lists its other paths.
+chunks, which the kit reads like the others; `{"mode": "padded", "size":
+8388609}` sends one that is a byte larger than it reads, which stops the
+calls. The docstring of `test/mock_mcp.py` lists its other paths.
 
 Not in this step: matching a `tool_use` of the model's stream with the
 `tools/call` that follows (the proposal keeps it for later).
@@ -1043,7 +1070,9 @@ not `127.0.0.1`, `localhost` or `[::1]` (421), and a request whose
 control token for `/api/reset` and the hook token for `/hooks/claude-code`,
 `/hooks/codex`, `/hooks/antigravity` and `/hooks/claude-code/plan-usage`.
 The relay of an MCP server needs no token of the kit: it passes the
-agent's own header, and the `Host` and `Origin` checks keep web pages out.
+agent's own header, the `Host` and `Origin` checks and the refusal of a
+page that a browser opens keep web pages out, and no page of a server
+passes on.
 `/api/mcp/pins`, `/api/mcp/accept` and `/api/mcp/forget` need the control
 token. The telemetry receiver needs no token: a token there would have to be
 written into `~/.claude/settings.json` or Codex's `config.toml` in clear text, and the `Host` and

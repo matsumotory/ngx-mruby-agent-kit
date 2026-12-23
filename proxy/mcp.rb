@@ -8,6 +8,12 @@
 #   (removed, so that the kit can read a list of tools). The response comes
 #   back as it arrives, as JSON or as a stream of events, unchanged. The kit
 #   never stores, logs or shows the token.
+# - Only the responses that an MCP server gives pass on: JSON, an event
+#   stream (the one form for a GET), the plain text of an error, and the
+#   status of an answer without a body. The gate at the inner server block
+#   of nginx.conf turns every other one, and a redirect, into an error that
+#   says why, so that a browser finds no page of a server at the address of
+#   the dashboard, and an agent no address past the kit.
 # - The kit relays a POST only when its body is one JSON-RPC message (an
 #   object with "jsonrpc": "2.0"); a batch or any other body is refused.
 # - A tools/call of a tool outside the server's allow-list, of a tool whose
@@ -66,6 +72,9 @@ module Kit
     DIR = '/etc/nginx/kit-mcp'
     NAME = /\A[A-Za-z0-9_-]{1,64}\z/
     URL = %r{\A(https?)://([^/?#\s@]+)(/[^#\s]*)?\z}
+    # The headers of a response that stay when the kit answers in its place.
+    KEPT_HEADERS = { 'Retry-After' => :upstream_http_retry_after, 'WWW-Authenticate' => :upstream_http_www_authenticate,
+                     'Mcp-Session-Id' => :upstream_http_mcp_session_id }.freeze
     # A pin keeps the text of the description and the schema up to this
     # size, so that the user can see what changed; a longer one keeps its
     # hash only.
@@ -201,13 +210,17 @@ module Kit
     def admit(r)
       v = Nginx::Var.new
       v.kit_api = 'mcp'
+      if from_a_page?(r.headers_in)
+        return answer(r, 403, error_body(nil, -32_600, 'this is the address of an MCP server behind ngx-mruby-agent-kit, ' \
+                                                       'for agents; a browser gets nothing here'))
+      end
       name = r.uri[5..-1].to_s
       server = @servers[name]
       return answer(r, 404, error_body(nil, -32_601, "no MCP server is registered in the kit as #{name[0, 64]}")) unless server
 
       v.kit_mcp_server = name
+      v.kit_mcp_kind = r.method == 'DELETE' ? 'delete' : 'get'
       r.store[:mcp] = name
-      route(v, server)
       mark = Nginx::SharedDict[MARKS].get("oauth:#{name}")
       if mark
         r.store[:refused] = true
@@ -230,7 +243,11 @@ module Kit
 
       method, id, tool = msg
       v.kit_mcp_method = method.to_s[0, 64] if method.is_a?(String)
+      # A message without an id waits for no response: a notification, or
+      # the agent's own response to a request of the server.
+      v.kit_mcp_kind = id.nil? || !method.is_a?(String) ? 'notice' : 'request'
       r.store[:method] = method
+      r.store[:id] = id
       mismatch = header_mismatch(r.headers_in, method, tool)
       if mismatch
         r.store[:refused] = true
@@ -264,11 +281,11 @@ module Kit
       v = Nginx::Var.new
       v.kit_api = 'mcp'
       name = r.uri.split('/').last.to_s
-      server = @servers[name]
-      return answer(r, 404, error_body(nil, -32_601, 'no such server')) unless server
+      return answer(r, 404, error_body(nil, -32_601, 'no such server')) unless @servers.key?(name)
 
       v.kit_mcp_server = name
       v.kit_mcp_method = 'tools/list'
+      v.kit_mcp_kind = 'request'
       r.store[:mcp] = name
       r.store[:method] = 'tools/list'
       r.store[:list] = true
@@ -291,7 +308,6 @@ module Kit
       rescue Nginx::SharedDict::FullError => e
         Nginx.errlogger Nginx::LOG_ERR, "agent kit: the MCP marks dictionary is full: #{e.message}"
       end
-      route(v, server)
       Nginx.return Nginx::DECLINED
     end
 
@@ -354,10 +370,120 @@ module Kit
       end
     end
 
-    def route(v, server)
+    # True for a request that a page or an address bar makes a browser send:
+    # a navigation, a script, an image, a worker. The fetch of a script has
+    # Sec-Fetch-Dest: empty, and that of Node.js, which agents use, sends
+    # Sec-Fetch-Mode: cors alone.
+    def from_a_page?(h)
+      dest = Kit.header(h, 'Sec-Fetch-Dest').strip.downcase
+      Kit.header(h, 'Sec-Fetch-Mode').strip.downcase == 'navigate' || !(dest.empty? || dest == 'empty') ||
+        !Kit.header(h, 'Service-Worker').empty?
+    end
+
+    # The access handler of the inner server block, which faces the servers:
+    # the URL that servers.json registers for the name.
+    def forward(r)
+      server = @servers[r.uri.split('/').last.to_s]
+      return Nginx.return(Nginx::HTTP_BAD_GATEWAY) unless server
+
+      v = Nginx::Var.new
       v.kit_mcp_url = server['url']
       v.kit_mcp_host = server['host']
       v.kit_mcp_sni = server['sni']
+      Nginx.return Nginx::DECLINED
+    end
+
+    # The header filter of the inner server block: lets a response go on, or
+    # names in X-Accel-Redirect the location of the outer block that answers
+    # in its place; nginx then drops the response's body. What an agent waits
+    # for (X-Kit-Mcp-Kind, which admit set) decides what counts as an answer:
+    #
+    # - a request: JSON or an event stream;
+    # - a GET: an event stream; anything else is what a server without one
+    #   answers, 405;
+    # - a message without an id, and a DELETE: the status alone;
+    # - an error (400 and up): JSON, an event stream or plain text. The
+    #   status of any other error stays, with a reason in plain text, since
+    #   a client takes a JSON-RPC error in it for the server's own words
+    #   about the revision that it speaks (2026-07-28, "Backward
+    #   Compatibility").
+    def gate(r)
+      v = Nginx::Var.new
+      h = r.headers_out
+      status = v.status.to_i
+      type = r.content_type.to_s.split(';')[0].to_s.strip.downcase
+      kind = v.http_x_kit_mcp_kind.to_s
+      challenge = Kit.header(h, 'WWW-Authenticate')
+      if status == 401 && challenge.downcase.include?('resource_metadata')
+        mark(r.uri.split('/').last.to_s, 'oauth', { 'at' => Time.now.to_i })
+        # The agent would start an OAuth sign-in through the kit; the
+        # challenge is not passed on, so that no OAuth token is sent here.
+        h.delete('WWW-Authenticate')
+      end
+      h['X-Accel-Buffering'] = 'no'
+      return refuse(h, status == 504 ? 504 : 502, 'did not answer') unless v.upstream_header_time.to_s =~ /[0-9]\z/
+
+      if status >= 300 && status < 400
+        return refuse(h, 502, "redirects to #{redirect_target(v.upstream_http_location.to_s)}. Register the URL that it " \
+                              'answers at (agent-kit-mcp remove, then add, or connect again)')
+      end
+      sse = type == 'text/event-stream'
+      return if sse || (type == 'application/json' && (kind != 'get' || status >= 400))
+      return if status == 204 && kind != 'get'
+      return if status >= 400 && (type == 'text/plain' || (type.empty? && v.sent_http_content_length.to_s == '0'))
+
+      named = type.empty? ? 'without a Content-Type' : "with #{type.gsub(%r{[^a-z0-9.+/_-]}, '?')[0, 80]}"
+      if status >= 400
+        refuse(h, status, "answered #{status} #{named}")
+      elsif kind == 'get'
+        refuse(h, 405, "answered a GET #{named} instead of an event stream")
+      elsif kind == 'delete'
+        h['X-Accel-Redirect'] = '@kit_mcp_deleted'
+      elsif kind == 'notice' || status == 202
+        h['X-Accel-Redirect'] = '@kit_mcp_accepted'
+      else
+        refuse(h, 502, "answered #{status} #{named} instead of JSON or an event stream")
+      end
+    rescue StandardError => e
+      Nginx.errlogger Nginx::LOG_ERR, "agent kit: the MCP gate raised #{e.class}"
+      refuse(r.headers_out, 502, 'sent a response that the kit could not judge')
+    end
+
+    def refuse(h, status, why)
+      h['X-Accel-Redirect'] = '@kit_mcp_refused'
+      h['X-Kit-Status'] = status.to_s
+      h['X-Kit-Why'] = why
+    end
+
+    # Where a redirect leads, by scheme and host: the path or the query may
+    # hold a key.
+    def redirect_target(location)
+      m = location =~ %r{\Ahttps?://[A-Za-z0-9.:\[\]-]{1,255}(/|\?|#|\z)} ? URL.match(location.split('#')[0]) : nil
+      return "#{m[1]}://#{m[2]}" if m
+
+      location.start_with?('/') && !location.start_with?('//') ? 'another path of the same server' : 'another address'
+    end
+
+    # The content handler of @kit_mcp_refused: what the agent gets for a
+    # response that the gate did not let through.
+    def refused(r)
+      v = Nginx::Var.new
+      status = v.upstream_http_x_kit_status.to_i
+      status = 502 if status < 400 || status > 599
+      why = "ngx-mruby-agent-kit did not pass on a response of the MCP server #{r.store[:mcp]}: the server " \
+            "#{v.upstream_http_x_kit_why}."
+      out = r.headers_out
+      KEPT_HEADERS.each do |header, var|
+        value = v.send(var).to_s
+        out[header] = value unless value.empty?
+      end
+      # The kit's own statuses carry a JSON-RPC error for the request.
+      return answer(r, status, error_body(r.store[:id], -32_603, why)) if status == 502 || status == 504
+
+      out['Allow'] = 'POST, DELETE' if status == 405
+      r.content_type = 'text/plain'
+      Nginx.rputs why + "\n"
+      Nginx.return status
     end
 
     # [method, id, params.name] of the body, or 'invalid' (not JSON, or a
@@ -487,37 +613,23 @@ module Kit
       Nginx.errlogger Nginx::LOG_ERR, "agent kit: the MCP dictionary is full: #{e.message}"
     end
 
-    # The header filter of both locations: marks a server that asks for an
-    # OAuth sign-in, and a list of tools that the kit cannot read.
+    # The header filter of both locations: marks a server whose list of tools
+    # the kit cannot read.
     def header_filter(r)
       name = r.store[:mcp]
       return unless name
 
       v = Nginx::Var.new
       h = r.headers_out
-      status = v.status.to_i
-      challenge = Kit.header(h, 'WWW-Authenticate')
-      if status == 401 && challenge.downcase.include?('resource_metadata')
-        mark(name, 'oauth', { 'at' => Time.now.to_i })
-        # The agent would start an OAuth sign-in through the kit; the
-        # challenge is not passed on, so that no OAuth token is sent here.
-        h.delete('WWW-Authenticate')
-      end
-      return unless status == 200
+      return unless v.status.to_i == 200
 
       type = r.content_type.to_s.downcase
       encoding = Kit.header(h, 'Content-Encoding').strip.downcase
       compressed = !encoding.empty? && encoding != 'identity'
       sse = type.start_with?('text/event-stream')
       if r.store[:list]
-        json = type.start_with?('application/json')
-        why = if compressed
-                'a compressed response'
-              elsif !json && !sse
-                'a response that is neither JSON nor an event stream'
-              end
-        if why
-          unread(r, why)
+        if compressed
+          unread(r, 'a compressed response')
           # The agent gets this response: no later list with its id counts.
           drop_own_list(r)
         else
