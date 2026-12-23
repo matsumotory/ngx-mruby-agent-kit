@@ -115,7 +115,7 @@ The design and the reasons for it are in
 
 Docker with the Compose plugin, `curl` and `python3`. The proxy runs on
 the image that ngx_mruby publishes,
-`ghcr.io/matsumotory/ngx_mruby:3.0.0-beta.1-nginx1.31.10`, which Docker
+`ghcr.io/matsumotory/ngx_mruby:3.0.0-rc.4-nginx1.31.11`, which Docker
 pulls on the first start. An API key of the provider: an Anthropic API key
 for Claude Code, an OpenAI API key for Codex, a Gemini API key for
 Antigravity CLI.
@@ -754,7 +754,7 @@ in Claude Code.
 ### Pinned descriptions
 
 The kit reads each `tools/list` response with what the published image
-of ngx_mruby (3.0.0-beta.1) has: the SSE event filter for a
+of ngx_mruby (3.0.0-rc.4) has: the SSE event filter for a
 `text/event-stream` response, and `mruby_output_body_filter` for an
 `application/json` response with a `Content-Length`. The event filter
 also reads the `GET` streams of a server, where a 2025-11-25 server may
