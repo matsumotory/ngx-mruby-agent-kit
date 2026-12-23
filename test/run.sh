@@ -250,7 +250,7 @@ printf '%s\n' "$AGENT_KIT_CONTROL_TOKEN" "$AGENT_KIT_HOOK_TOKEN" "$AGENT_KIT_TES
 # allowed, and thresholds of the day and of the plan usage that
 # test/companion_test.py reaches.
 AGENT_KIT_RULES=no-push-to-main,mcp-allow-list,no-write-outside-project
-AGENT_KIT_MCP_ALLOW=docs,tracker__read_issue,plugin_p_db
+AGENT_KIT_MCP_ALLOW=docs,tracker__read_issue,plugin_p_db,claude_ai_Docs_Team
 AGENT_KIT_DAY_WARN_TOKENS=5000
 AGENT_KIT_DAY_STOP_COST_USD=0.5
 AGENT_KIT_PLAN_WARN_PERCENT=70

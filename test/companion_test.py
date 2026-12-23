@@ -6,9 +6,10 @@ starts the proxy).
 
 The proxy runs with the settings that test/run.sh exports: the control
 and hook tokens that it makes for the run, every built-in rule in force,
-AGENT_KIT_MCP_ALLOW=docs,tracker__read_issue,plugin_p_db, a warning at 5000 tokens of
-the day and a stop at an estimated 0.5 USD, a warning at 70% and a stop at
-90% of the plan usage, and the user rules of test/rules/. The events and
+AGENT_KIT_MCP_ALLOW=docs,tracker__read_issue,plugin_p_db,claude_ai_Docs_Team,
+a warning at 5000 tokens of the day and a stop at an estimated 0.5 USD, a
+warning at 70% and a stop at 90% of the plan usage, and the user rules of
+test/rules/. The events and
 hook inputs of Claude Code follow the examples and field lists of its
 documentation (monitoring-usage, hooks and statusline, read on
 2026-12-09); those of Codex follow the source of openai/codex at commit
@@ -748,8 +749,8 @@ for command, stop, name in (("git push `\n  origin main", True, "a line that goe
 st, answer = pre_tool("s-push", "Monitor", {"url": "wss://example.test/", "description": "watch"})
 check(st == 200 and answer == {}, "no-push-to-main: a Monitor call without a command goes on", json.dumps(answer))
 
-# --- the rule mcp-allow-list, with docs, tracker__read_issue and plugin_p_db
-# in the list.
+# --- the rule mcp-allow-list, with docs, tracker__read_issue, plugin_p_db
+# and claude_ai_Docs_Team in the list.
 # Claude Code 2.1.274 and later name the server of a tool in mcp_server.
 mcp_cases = [
     ("mcp__docs__search", {"name": "docs", "source": "user"}, False, "a tool of the server docs"),
@@ -761,6 +762,17 @@ mcp_cases = [
     # The server db of the plugin p: its name in the tool's name has "_" for
     # each other character (Claude Code's MCP page).
     ("mcp__plugin_p_db__query", {"name": "plugin:p:db", "source": "plugin"}, False, "a tool of a plugin's server"),
+    # A name with several other characters together: the pages of Claude Code
+    # say "_" for each. The list has one "_", and allows the server whether
+    # its tools have one or several there.
+    ("mcp__claude_ai_Docs_Team__search", {"name": "claude.ai Docs (Team)", "source": "claudeai"}, False,
+     "a tool of a connector whose name has a space and a bracket"),
+    ("mcp__claude_ai_Docs__Team___search", {"name": "claude.ai Docs (Team)", "source": "claudeai"}, False,
+     "the same tool with _ for each of them"),
+    ("mcp__claude_ai_Docs_Team_B__search", {"name": "claude.ai Docs (Team B)", "source": "claudeai"}, True,
+     "a tool of a connector whose name goes on"),
+    ("mcp__claude_ai_Docs__Team__search", {"name": "claude_ai_Docs", "source": "project"}, True,
+     "a tool whose name completes the name of another server"),
     # An older version, and Codex, send no mcp_server: the name alone does
     # not say where the server's name ends.
     ("mcp__docs__search", None, False, "without the server's name, a tool of docs"),
