@@ -173,8 +173,7 @@ def write_file(path, data, mode):
     try:
         with open(fd, "wb") as f:
             f.write(data)
-            f.flush()
-            os.fchmod(f.fileno(), mode)
+        os.chmod(tmp, mode)
         os.replace(tmp, target)
     except BaseException:
         if os.path.lexists(tmp):
