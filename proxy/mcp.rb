@@ -168,6 +168,8 @@ module Kit
     OTHER_EVENT = Regexp.new("(?:\\A\ufeff?|[\r\n])event(?=[:\r\n]|\\z)(?!:? ?(?:#{EVENT_NAMES.join('|')})?(?:[\r\n]|\\z))")
     EVENT = /(?:[^\r\n]++(?:\r\n|[\r\n]|\z))++/
     DATA_LINE = /(?:\A\ufeff?|[\r\n])data(?=[:\r\n]|\z):?([^\r\n]*)/
+    # Why the kit answers in the place of a server that did not.
+    NO_ANSWER = 'did not answer'
     # Why a server was marked.
     NOT_READABLE = 'that is not one JSON text, or that gives a member twice where the kit reads it'
     TOO_LARGE = "larger than the #{LIST_MAX} that the kit reads"
@@ -526,7 +528,7 @@ module Kit
       # The outer block holds a JSON list until its end (nginx.conf).
       list = r.uri.start_with?('/__kit/mcp-list/')
       h['X-Accel-Buffering'] = list && type == 'application/json' ? 'yes' : 'no'
-      return refuse(h, id, status == 504 ? 504 : 502, 'did not answer') unless v.upstream_header_time.to_s =~ /[0-9]\z/
+      return refuse(h, id, status == 504 ? 504 : 502, NO_ANSWER) unless v.upstream_header_time.to_s =~ /[0-9]\z/
 
       if status >= 300 && status < 400
         return refuse(h, id, 502, "redirects to #{redirect_target(v.upstream_http_location.to_s)}. Register the URL that it " \
@@ -585,10 +587,12 @@ module Kit
     end
 
     # The status and the reason go through the shared memory and not in
-    # headers, which nginx could mix with those of the server.
+    # headers, which nginx could mix with those of the server. A status of
+    # the kit's own is one that the server did not give.
     def refuse(h, id, status, why)
+      own = why == NO_ANSWER || Nginx::Var.new.status.to_i != status
       h['X-Accel-Redirect'] = '@kit_mcp_refused'
-      Nginx::SharedDict[DICT].set("why:#{id}", JSON.generate([status, why]), 60)
+      Nginx::SharedDict[DICT].set("why:#{id}", JSON.generate([status, why, own]), 60)
     rescue Nginx::SharedDict::FullError => e
       Nginx.errlogger Nginx::LOG_ERR, "agent kit: the MCP dictionary is full: #{e.message}"
     end
@@ -607,17 +611,17 @@ module Kit
     def refused(r)
       v = Nginx::Var.new
       key = "why:#{v.request_id}"
-      status, reason = parse(Nginx::SharedDict[DICT].get(key)) || [502, 'sent a response that the kit did not pass on']
+      status, reason, own = parse(Nginx::SharedDict[DICT].get(key)) || [502, 'sent a response that the kit did not pass on', true]
       Nginx::SharedDict[DICT].delete(key)
-      kept_back(r.store[:mcp], reason) if status == 502 && reason != 'did not answer'
+      kept_back(r.store[:mcp], reason) if own && status == 502 && reason != NO_ANSWER
       why = "ngx-mruby-agent-kit did not pass on a response of the MCP server #{r.store[:mcp]}: the server #{reason}."
       out = r.headers_out
       KEPT_HEADERS.each do |header, var|
         value = v.send(var).to_s
         out[header] = value unless value.empty?
       end
-      # The kit's own statuses carry a JSON-RPC error for the request.
-      return answer(r, status, error_body(r.store[:id], -32_603, why)) if status == 502 || status == 504
+      # The kit's own 502 and 504 carry a JSON-RPC error for the request.
+      return answer(r, status, error_body(r.store[:id], -32_603, why)) if own && (status == 502 || status == 504)
 
       out['Allow'] = 'POST, DELETE' if status == 405
       r.content_type = 'text/plain'
