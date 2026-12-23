@@ -845,6 +845,29 @@ for name, value in (("odd", {"description": "x\u0001y", "inputSchema": schema}),
           f"{pin.get('text')!r} {want!r}")
 control("/api/mcp/forget", {"server": "docs-shape"})
 
+# --- a tool whose name holds characters that a terminal acts on is not
+# pinned, and the kit shows the name with their codes
+odd_names = ["search\u001b[2K\u001b[8m", "echo\nx", "a\u202eb", "c\u0085d"]
+names_ = odd_names + ["\u691c\u7d22" * 60, "plain"]
+control("/api/mcp/forget", {"server": "docs-shape"})
+answered("docs-shape", 198, type_=JSON_TYPE, body=json.dumps(
+    {"jsonrpc": "2.0", "id": 198, "result": {"tools": [{"name": x, "inputSchema": {}} for x in names_]}}))
+row = server_row(summary(), "docs-shape")
+pins = (as_json(control("/api/mcp/pins", method="GET")[2]) or {}).get("pins", {})
+check(sorted(k.split(":", 2)[2] for k in pins if k.startswith("pin:docs-shape:")) == sorted(names_[4:]) and row["unread"] is None,
+      "of a list, the tools whose names hold control characters are not pinned, and a name of 120 characters is",
+      json.dumps(row))
+check((row.get("odd_names") or {}).get("count") == 4, "the summary counts them", json.dumps(row.get("odd_names")))
+for x, code in zip(odd_names, ("\\u001b", "\\u000a", "\\u202e", "\\u0085")):
+    st, _, data = call("docs-shape", x, 199, **{"mcp-name": "=?base64?" + base64.b64encode(x.encode()).decode() + "?="})
+    stops = [c for c in summary()["mcp"]["stopped_calls"] if c["server"] == "docs-shape"]
+    check(stopped(data, 199, "not_pinned") and "control characters" in message(data) and code in message(data)
+          and all(c.isprintable() for c in message(data)) and all(c.isprintable() for c in stops[0]["tool"]),
+          f"a call of such a tool is stopped, and the reason shows {code} for the character", message(data)[:300])
+r = kit(["pins", "docs-shape"])
+check(r.returncode == 0 and "docs-shape plain: pinned" in r.stdout, "agent-kit-mcp pins lists the others", r.stdout + r.stderr)
+control("/api/mcp/forget", {"server": "docs-shape"})
+
 # --- a changed description stops the tool until the user accepts it
 set_changed(1)
 st, _, data = list_tools("docs", 14)

@@ -342,8 +342,19 @@ const fixture = (p) => p.clock && summary(Math.floor(p.clock.now / 1000));
     check(texts.length === 1 && texts[0].startsWith("Error: ") && texts[0].includes("an event larger than the kit reads")
       && texts[0].includes("agent-kit-mcp clear docs") && texts[0].includes("every session"),
       "a list that the kit could not read is an error that names the command that ends the stop", JSON.stringify(texts));
+    check(!p.el("mcp-rows").children[0].textContent.includes("control characters"), "no word of names without control characters");
     check(p.el("mcp-rows").children[0].textContent.includes("every call stopped until agent-kit-mcp clear docs"),
       "the server's row says until when its calls are stopped", p.el("mcp-rows").children[0].textContent);
+  }
+
+  {
+    const p = load({ answer: () => summary(Math.floor(p.clock.now / 1000), (s) => {
+      s.mcp.servers[0].odd_names = { at: s.generated_at - 60, count: 2 };
+      return s;
+    }) });
+    await advance(p.clock, 0);
+    check(p.el("mcp-rows").children[0].textContent.includes("2 not pinned: control characters in the name"),
+      "the server's row counts the tools that are not pinned for their name", p.el("mcp-rows").children[0].textContent);
   }
 
   // --- Records: newest first, ten at most, and what /api/summary has

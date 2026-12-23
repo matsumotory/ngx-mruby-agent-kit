@@ -314,6 +314,39 @@ same "$CODEX_HOME/config.toml" "$T/before.toml" "the refused codex apply leaves 
 out=$("$MCP" connect codex docs plan --project "$T")
 has "$out" "-> http://127.0.0.1:18499/mcp/docs" && ok "codex: a project without its own config file is set up as before" || not_ok "codex: a project without its own config file is set up as before ($out)"
 
+# --- pins and diff show a name that holds control characters with their
+# codes. The proxy pins no such tool, but an earlier version of it did.
+out=$(python3 -I -B - "$ROOT/scripts" <<'END' | LC_ALL=C od -An -c
+import json
+import sys
+sys.path.insert(0, sys.argv[1])
+import mcp_settings as m
+names = ["search\x1b[2K\x1b[8m", "search\ndocs: no change waits for accept", "a\u202eb", "plain"]
+entry = {"h": "b" * 64, "at": 2, "text": '{"description":"changed \\u001b[31m","inputSchema":{}}'}
+data = {"pins": {"pin:docs:" + n: json.dumps({"h": "a" * 64, "at": 1, "text": '{"description":"first","inputSchema":{}}'})
+                 for n in names},
+        "changes": {"chg:docs:" + n: json.dumps(entry) for n in names}}
+m.control = lambda method, path, body=None: data
+m.diff("docs", None)
+m.show_pins("docs")
+END
+)
+if has "$out" "033" || has "$out" "342 200 256"; then not_ok "diff and pins print no control character of a tool's name"; else ok "diff and pins print no control character of a tool's name"; fi
+out=$(python3 -I -B - "$ROOT/scripts" <<'END'
+import json
+import sys
+sys.path.insert(0, sys.argv[1])
+import mcp_settings as m
+data = {"pins": {"pin:docs:x\ny": json.dumps({"h": "a" * 64, "at": 1, "text": "{}"})},
+        "changes": {"chg:docs:x\ny": json.dumps({"h": "b" * 64, "at": 2, "text": '{"a":1}'})}}
+m.control = lambda method, path, body=None: data
+m.diff("docs", None)
+END
+)
+has "$out" '== docs "x\ny"' && ! has "$out" "accept docs" && has "$out" "forget docs" \
+  && ok "diff names no accept command for such a tool, and says how to remove it" \
+  || not_ok "diff names no accept command for such a tool, and says how to remove it ($out)"
+
 # The scripts write no bytecode beside them (it would hold this path).
 [ ! -e "$ROOT/scripts/__pycache__" ] && ok "no __pycache__ is written into scripts/" || not_ok "no __pycache__ is written into scripts/ (remove it, and run python3 with -B)"
 
