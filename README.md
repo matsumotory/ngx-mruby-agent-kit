@@ -815,8 +815,10 @@ earlier ones as well, or have reconnected the server in every session that
 uses it and run `clear`.
 
 A description counts as the agent's when the agent may have got it, so the
-kit compares every list that comes from the server, and not only the one
-that answers the last `tools/list`:
+kit compares every list that comes from the server, wherever and whenever it
+comes, and not only the one that answers the last `tools/list`. An agent takes
+the first answer to its request on whatever stream it comes, also when that
+is before the kit has seen the request:
 
 | What comes from the server | What the agent gets | What happens to the calls |
 |---|---|---|
@@ -854,9 +856,12 @@ One case is left that the image cannot close. The event filter shows an
 event to the kit when it is complete, and not at all when it is larger than
 the kit reads (1 MB on the stream of a `tools/list`, 8 MB on another) or
 gets its name after its data; the kit learns of such an event from
-the count of the events, at the next read of the stream or at its end. On
+the count of the events, at the next read of the stream or at its end, and
+it cannot search it for a list. On
 the stream of a `tools/list` the calls are stopped meanwhile. On a `GET`
-stream, or on the stream of another request, they run until then: a server
+stream, or on the stream of another request, such an event stops the calls
+when an agent waits for a list or asks for one within ten seconds, but the
+calls run until the kit learns of it: a server
 that sends the answer to a list there, in an event of this kind, and the
 old list on the list's own stream, decides itself how long. The 2025-11-25
 revision forbids a server to send a response on a `GET` stream unless the

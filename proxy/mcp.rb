@@ -22,13 +22,15 @@
 #   list which the kit could not read (unless the server allows tools that
 #   are not pinned) is answered by the kit with a JSON-RPC error that says
 #   why, and does not reach the server.
-# - The kit compares every list of tools that an agent can get, wherever it
-#   comes: as the answer to a tools/list, as JSON or in an event, on a GET
-#   stream (where a 2025-11-25 server sends an answer again when the agent
-#   resumes), or on the stream of another request. An agent takes the first
-#   response with the id that it waits for, on whatever stream it comes, so
-#   the kit does not go by the ids. The first description of a tool is its
-#   pin, and every other one is a change, which stops the tool.
+# - The kit compares every list of tools that an agent can get, wherever and
+#   whenever it comes: as the answer to a tools/list, as JSON or in an event,
+#   on a GET stream (where a 2025-11-25 server sends an answer again when the
+#   agent resumes), or on the stream of another request. An agent takes the
+#   first response with the id that it waits for, on whatever stream it comes,
+#   so the kit does not go by the ids. Nor does it go by the requests that it
+#   has seen: a list may reach the agent while its tools/list is still on the
+#   way to the kit. The first description of a tool is its pin, and every
+#   other one is a change, which stops the tool.
 # - What is left are the lists that the kit cannot read: larger than
 #   LIST_MAX, not one JSON text, an event that the event filter does not
 #   show. The gate keeps one back when its headers show it. One that was
@@ -43,9 +45,11 @@
 #   LIST_MAX. The events of a stream go on as they come; while the answer to
 #   a list streams in, the calls of the server are stopped (fly:), because
 #   an event that the filter does not show runs no Ruby.
-# - An answer to another request, or an event on another stream, that the kit
-#   could not read marks the server only when an agent waited for a list
-#   then (open: and wait:): otherwise it is a list for no one.
+# - A text that holds a member "tools" and that the kit could not read marks
+#   the server, wherever it came. What the kit could not even search for that
+#   name (an event that the filter does not show, an answer of more than 8 MB)
+#   marks it when an agent waited for a list then (open: and wait:), or asks
+#   for one just after (unseen:): otherwise it is a list for no one.
 # - The keys of the open lists name the worker and the request, so that two
 #   lists of one id stay apart, and a worker that starts removes those of a
 #   worker that is gone and marks the servers whose list was streaming in.
@@ -108,6 +112,10 @@ module Kit
     # TypeScript SDK of MCP), and the relay ends a stream after an hour
     # without a byte.
     WAIT_TTL = 3660
+    # How long after something that the kit could not search a tools/list may
+    # reach the kit whose answer that was: the agent sent the request before it
+    # got the answer, over the loopback of the machine.
+    UNSEEN_TTL = 10
     # The largest list that the kit reads, in one JSON response or in one
     # event, as nginx.conf gives it to the filters of the tools/list location
     # (max_size=1m), and its most tools. nginx has one worker, which answers
@@ -364,6 +372,8 @@ module Kit
       marks = Nginx::SharedDict[MARKS]
       marks.set(r.store[:open], Time.now.to_i)
       marks.incr("asked:#{r.store[:mcp]}", 1)
+      unseen = marks.get("unseen:#{r.store[:mcp]}")
+      unread(r, unseen) if unseen
     rescue Nginx::SharedDict::FullError
       unread(r, 'a list that the kit had no memory to follow')
     end
@@ -399,6 +409,15 @@ module Kit
     # began, or since count_events last looked.
     def awaited_since?(st)
       st[:was] || asked(st[:mcp]) != st[:asked] || awaited?(st[:mcp])
+    end
+
+    # Something that the kit could not search for a list passed on.
+    def unsearched(r, why)
+      return unread(r, why) if awaited_since?(r.store)
+
+      Nginx::SharedDict[MARKS].set("unseen:#{r.store[:mcp]}", why, UNSEEN_TTL)
+    rescue Nginx::SharedDict::FullError
+      unread(r, why)
     end
 
     # True for a request that a page or an address bar makes a browser send:
@@ -771,8 +790,7 @@ module Kit
 
     # The body reader of both locations: reads a JSON response, with a
     # Content-Length or in chunks, once it has ended and before its last
-    # bytes go on. It does not change the response. The answer to another
-    # request is read only when an agent waited for a list meanwhile.
+    # bytes go on. It does not change the response.
     # Nginx::Filter::Body#json refuses a body that is not one JSON text and a
     # name on its path that is given twice, as the event filter does for the
     # data of an event.
@@ -784,16 +802,16 @@ module Kit
       return read_tail(r, body) if st[:stream]
 
       st[:body_read] = true
-      return unless st[:list] || (body.size > 0 && awaited_since?(st))
+      return unless st[:list] || body.size > 0
 
-      why = if body.truncated?
-              "a JSON response #{st[:list] ? TOO_LARGE : UNSEARCHED}"
-            elsif body.content_encoding.nil?
-              read_answer(r, body, body.data.to_s, 'a JSON response')
-            end
+      if body.truncated?
+        # The part that the reader kept tells whether the answer to another
+        # request, of more than 8 MB, holds a list.
+        list = st[:list] || list_in?(body.data.to_s)
+        return list ? unread(r, "a JSON response #{TOO_LARGE}") : unsearched(r, "a JSON response #{UNSEARCHED}")
+      end
+      why = read_answer(r, body, body.data.to_s, 'a JSON response') if body.content_encoding.nil?
       unread(r, why) if why
-    rescue Nginx::JSONError
-      unread(r, "a JSON response #{NOT_READABLE}")
     rescue StandardError => e
       unread(r, "a JSON response that the kit could not read (#{e.class})")
     ensure
@@ -804,26 +822,27 @@ module Kit
     # client that follows the HTML Standard, and the event filter does not
     # show it; a client that takes it anyway may have a list.
     def read_tail(r, body)
-      return if body.truncated? || !awaited_since?(r.store)
+      return if body.truncated?
 
       data = body.data.to_s
       ends = ["\n\n", "\r\n\r\n", "\r\r"].map { |blank| (i = data.rindex(blank)) ? i + blank.length : 0 }
-      rest = data[ends.max..-1].to_s
-      unread(r, 'an event that its stream did not end') if rest.include?('data') && rest.rstrip.end_with?('}', ']')
+      lines = data[ends.max..-1].to_s.split(/\r\n|\r|\n/).select { |line| line.start_with?('data:') }
+      unread(r, 'an event that its stream did not end') if list_in?(lines.map { |line| line[5..-1] }.join("\n"))
+    end
+
+    # True when a text may hold a list. A NUL is in no JSON text of UTF-8, and
+    # in every one of UTF-16.
+    def list_in?(text)
+      !(text =~ TOOLS_NAME).nil? || text.include?("\0")
     end
 
     # The event filter of both locations: reads each event without a name, or
-    # named "message", of a stream that may carry a list: that of a
-    # tools/list, a GET stream, and that of another request while an agent
-    # waits for a list.
+    # named "message".
     def read_event(r)
       st = r.store
-      name = st[:mcp]
-      return unless name
+      return unless st[:mcp]
 
       st[:seen] = st[:seen].to_i + 1
-      return unless (st[:list] && !st[:answered]) || st[:get] || awaited?(name)
-
       count_events(r)
       e = Nginx::Filter::Event.new
       # An event with empty data (the priming event of a 2025-11-25 server)
@@ -831,24 +850,20 @@ module Kit
       # event"), so it answers nothing.
       data = e.name == 'message' ? e.data.to_s : ''
       why = data.empty? ? nil : read_answer(r, e, data, 'an event')
-      # A list that could not be recorded counts wherever it came.
-      unread(r, why) if why && (why.start_with?('a list ') || awaited_since?(st))
+      unread(r, why) if why
       # The kit read the answer, and every event before it.
       if st[:answer] && !st[:answered] && st[:count] == st[:seen] + st[:gap].to_i
         st[:answered] = true
         close_list(r)
       end
-    rescue Nginx::JSONError
-      unread(r, "an event #{NOT_READABLE}") if awaited_since?(r.store)
     rescue StandardError => e
-      unread(r, "an event that the kit could not read (#{e.class})") if awaited_since?(r.store)
+      unread(r, "an event that the kit could not read (#{e.class})")
     end
 
     # Compares the number of the events that the filter counted with that of
     # the events that it showed. It passes an event on without running Ruby
     # when its data is larger than the kit reads, or when it gets its name
-    # after its data; the next read of the stream, or its end, tells. Such an
-    # event marks the server when an agent waited for a list meanwhile. The
+    # after its data; the next read of the stream, or its end, tells. The
     # count is a variable of nginx, each read of which takes memory until the
     # request ends, so a stream that no list is waited for is looked at once
     # per second.
@@ -868,13 +883,11 @@ module Kit
       shown = ended ? st[:seen].to_i : st[:seen] - 1
       if before - shown > st[:gap].to_i
         st[:gap] = before - shown
-        if waits || st[:was] || asked(st[:mcp]) != st[:asked]
-          unread(r, if v.mruby_event_oversize.to_s.empty?
-                      'an event that got its name after its data'
-                    else
-                      "an event #{st[:list] ? TOO_LARGE : UNSEARCHED}"
-                    end)
-        end
+        unsearched(r, if v.mruby_event_oversize.to_s.empty?
+                        'an event that got its name after its data'
+                      else
+                        "an event #{st[:list] ? TOO_LARGE : UNSEARCHED}"
+                      end)
       end
       st[:count] = count
       st[:at] = now
@@ -889,17 +902,16 @@ module Kit
     def read_answer(r, reader, text, what)
       st = r.store
       whole = st[:list] && !st[:stream]
-      # A NUL is in no JSON text of UTF-8, and in every one of UTF-16.
-      list = text =~ TOOLS_NAME || text.include?("\0")
+      list = whole || list_in?(text)
       return nil unless list || st[:list]
       return list ? "#{what} #{TOO_LARGE}" : nil if text.bytesize > LIST_BYTES
-      return list || whole ? "#{what} #{TOO_WIDE}" : nil if too_wide?(text)
+      return list ? "#{what} #{TOO_WIDE}" : nil if too_wide?(text)
 
       unless reader.json('jsonrpc') == '2.0'
         # Some clients take the messages of a JSON array one by one.
         return "#{what} that is a JSON array" if text.lstrip.start_with?('[')
 
-        return whole ? "#{what} that is not a JSON-RPC message" : nil
+        return list ? "#{what} that is not a JSON-RPC message" : nil
       end
 
       error = !(reader.json('error', 'code').nil? && reader.json('error', 'message').nil?)
@@ -920,6 +932,8 @@ module Kit
       id = canonical(reader.json('id'))
       st[:answer] = true if st[:list] && (id == st[:id_key] || (error && id == 'null'))
       nil
+    rescue Nginx::JSONError
+      list || st[:list] ? "#{what} #{NOT_READABLE}" : nil
     end
 
     # True when an object of the JSON text has more names than NAMES_MAX.
@@ -1275,7 +1289,7 @@ module Kit
           newest = { 'h' => entry['h'], 'at' => entry['at'], 'text' => entry['text'] }
           entry['past'] ? pins.delete(k) : pins.set(k, JSON.generate(newest))
         end
-        %w[unread wait].each { |m| marks.delete("#{m}:#{name}") }
+        %w[unread wait unseen].each { |m| marks.delete("#{m}:#{name}") }
         @unrecorded.delete("unread:#{name}")
         return answer(r, 200, { 'cleared' => cleared })
       end
@@ -1285,7 +1299,7 @@ module Kit
         done << m if marks.delete("#{m}:#{name}")
         @unrecorded.delete("#{m}:#{name}")
       end
-      marks.delete("wait:#{name}")
+      %w[wait unseen].each { |m| marks.delete("#{m}:#{name}") }
       marks.delete('full')
       answer(r, 200, { 'forgotten' => done.length })
     end
