@@ -537,22 +537,9 @@ module Kit
         # in one.
         return refuse(h, id, status >= 400 ? status : 502, "answered #{status} with a compressed response")
       end
-      if list && status < 400 && (length = v.sent_http_content_length.to_s) =~ /\A[0-9]+\z/
-        if length.to_i <= LIST_BYTES
-          Nginx::SharedDict[DICT].set("length:#{id}", length.to_i, 60)
-        elsif (@servers[r.uri.split('/').last.to_s] || {})['allow_unpinned']
-          # Its agent gets it in chunks: nginx then passes it on as it comes.
-          return h.delete('Content-Length')
-        else
-          return refuse(h, id, 502, "answered with a list #{TOO_LARGE}")
-        end
-        # Without its length, the list ends for the outer block where the
-        # connection ends, so that the kit reads what the agent gets of a list
-        # that breaks off. The agent gets the list in chunks.
-        h.delete('Content-Length')
+      if type == 'text/event-stream' || (type == 'application/json' && (kind != 'get' || status >= 400))
+        return list && status < 400 ? gate_list(r, h, id, v.sent_http_content_length.to_s) : nil
       end
-      sse = type == 'text/event-stream'
-      return if sse || (type == 'application/json' && (kind != 'get' || status >= 400))
       return if status == 204 && kind != 'get'
       return if status >= 400 && (type == 'text/plain' || (type.empty? && v.sent_http_content_length.to_s == '0'))
 
@@ -572,6 +559,23 @@ module Kit
       Nginx.errlogger Nginx::LOG_ERR, "agent kit: the MCP gate raised #{e.class}"
       id = Kit.header(r.headers_in, 'X-Kit-Mcp').split(' ')[1]
       refuse(r.headers_out, id, 502, 'sent a response that the kit could not judge')
+    end
+
+    # The gate for the answer to a tools/list, by its length when the server
+    # gave one.
+    def gate_list(r, h, id, length)
+      return unless length =~ /\A[0-9]+\z/
+
+      if length.to_i <= LIST_BYTES
+        Nginx::SharedDict[DICT].set("length:#{id}", length.to_i, 60)
+      elsif !(@servers[r.uri.split('/').last.to_s] || {})['allow_unpinned']
+        return refuse(h, id, 502, "answered with a list #{TOO_LARGE}")
+      end
+      # Without its length, the list ends for the outer block where the
+      # connection ends, so that the kit reads what the agent gets of a list
+      # that breaks off. The agent gets the list in chunks; a longer one, of a
+      # server that allows tools that are not pinned, as it comes.
+      h.delete('Content-Length')
     end
 
     # The Content-Encoding of a response, empty for none.
