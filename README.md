@@ -264,7 +264,9 @@ hook's input to `POST /hooks/claude-code` with the hook token from
 `hook.curl`, with a timeout of 3 seconds (the hook's own timeout is 5),
 and prints the answer. Until the setup writes `hook.curl`, the hooks do
 nothing. When ngx_mruby does not answer, the call or the prompt goes on,
-unless you chose to stop it at setup.
+unless you chose to stop it at setup. The command passes on only the forms
+of answer that the kit gives (go on, a deny, a stop of a prompt, a message
+to you) and takes any other for no answer.
 
 The hooks are command hooks, not `http` hooks: Claude Code resolves only
 environment variables in the headers of an `http` hook, and the plugin's
@@ -1181,6 +1183,19 @@ pages out; a local program could still add events to the counts. The proxy
 never stores, logs or displays a key or a token, and logs no prompt or
 response.
 
+The agents' settings point at the kit's port also while the kit is stopped,
+and nothing starts the kit again after `agent-kit-stop` or a restart of the
+machine. Another program that listens on the port then receives what the
+agent sends there: your API key and the requests on the API key track, the
+headers of the MCP servers behind the kit, and, from the hooks, the hook
+token and the input of the tool calls and prompts. `bin/agent-kit-hook`
+passes on only the forms of answer that the kit gives, so such a program
+cannot let a tool call run without your permission or change its input. It
+can still answer that no rule stops the call, or stop it with a reason that
+the agent reads. So start the kit before the agent, and undo the setups when
+you leave the kit stopped. Do not leave them in place on a machine that you
+share: any of its users can open the port while the kit is stopped.
+
 ## Tests
 
 ```sh
@@ -1191,7 +1206,8 @@ runs every check: the tracked files (`test/check_files.py`) and the tests
 of the check of what a pull request publishes
 (`test/check_public_text_test.py`), the plugins' version
 (`test/check_version.py`: a change of what they install raises it), the
-settings' setup and undo in a temporary home, the plugin manifests (`claude plugin validate` when the `claude` CLI is
+settings' setup and undo in a temporary home, what the hook command passes
+on to the agent (`test/hook_command_test.py`), the plugin manifests (`claude plugin validate` when the `claude` CLI is
 installed), the proxy against mock providers in Docker
 (`test/mock_upstream.rb`), and the subscription track
 (`test/companion_test.py`) with the telemetry events and hook inputs of
