@@ -859,12 +859,12 @@ st, _, data = call("docs", "search", 151)
 check(r.returncode != 0 and "changed again" in r.stderr and stopped(data, 151, "changed"),
       "accept with another hash is refused, and the tool stays stopped", r.stdout + r.stderr)
 # The description changes again after the user read the diff: the hash
-# that the user saw no longer accepts it.
+# that the user saw accepts what the user saw, and not the newer change.
 set_changed(2)
 list_tools("docs", 152)
 r = kit(["accept", "docs", "search", h1])
 st, _, data = call("docs", "search", 153)
-check(r.returncode != 0 and "changed again" in r.stderr and stopped(data, 153, "changed"),
+check(r.returncode == 0 and "another change" in r.stdout and stopped(data, 153, "changed"),
       "a description that changed after the diff is not accepted with the diff's hash", r.stdout + r.stderr)
 r = kit(["diff", "docs", "search"])
 h2 = accept_line(r.stdout, "docs", "search")
@@ -880,6 +880,49 @@ set_changed(0)
 list_tools("docs", 18)
 st, _, data = call("docs", "search", 19)
 check(stopped(data, 19, "changed"), "a description that changes back is a change again")
+
+# --- a change that another one replaced: a session that listed the tools in
+# between may still hold it, so it waits for the user as well
+for n, end in ((560, "accept"), (570, "clear")):
+    fresh_pins(n)
+    set_changed(1)
+    list_tools("docs-switch", n + 1)
+    set_changed(2)
+    list_tools("docs-switch", n + 2)
+    set_changed(0)
+    r = kit(["diff", "docs-switch", "search"])
+    hashes = re.findall(r"agent-kit-mcp accept docs-switch search ([0-9a-f]{16})", r.stdout)
+    check(len(hashes) == 2 and ".env" in r.stdout and "id_rsa" in r.stdout and "earlier change" in r.stdout,
+          "diff shows the newest change and the one before it, each with its command", r.stdout + r.stderr)
+    r = kit(["accept", "docs-switch", "search", hashes[0] if hashes else ""])
+    st, _, data = call("docs-switch", "search", n + 3)
+    check(r.returncode == 0 and "another change" in r.stdout and stopped(data, n + 3, "changed")
+          and "agent-kit-mcp clear docs-switch" in message(data),
+          "after the newest change is accepted, the one before it still stops the tool, and the reason says what ends that",
+          r.stdout + r.stderr + data.decode()[:500])
+    set_changed(2)
+    list_tools("docs-switch", n + 4)
+    set_changed(0)
+    row = server_row(summary(), "docs-switch")
+    check([c["tool"] for c in row["changed"]] == ["search"], "the accepted description is the pin, and no new change")
+    r = kit(["accept", "docs-switch", "search", hashes[-1] if hashes else ""] if end == "accept" else ["clear", "docs-switch"])
+    st, _, data = call("docs-switch", "search", n + 5)
+    check(r.returncode == 0 and (as_json(data) or {}).get("result"), f"{end} ends the stop of the earlier change",
+          r.stdout + r.stderr + data.decode()[:300])
+    set_changed(2)
+    list_tools("docs-switch", n + 6)
+    set_changed(0)
+    st, _, data = call("docs-switch", "search", n + 7)
+    check((as_json(data) or {}).get("result"), f"the pin after {end} is the newest description that was accepted",
+          data.decode()[:300])
+fresh_pins(580)
+set_changed(1)
+list_tools("docs-switch", 581)
+set_changed(0)
+kit(["clear", "docs-switch"])
+st, _, data = call("docs-switch", "search", 582)
+check(stopped(data, 582, "changed"), "clear does not accept the newest change", data.decode()[:300])
+kit(["forget", "docs-switch"])
 
 # --- a list that does not reach the agent: its tools are not pinned
 st, hs, data = list_tools("docs-text", 20)
