@@ -1239,13 +1239,19 @@ and nothing starts the kit again after `agent-kit-stop` or a restart of the
 machine. Another program that listens on the port then receives what the
 agent sends there: your API key and the requests on the API key track, the
 headers of the MCP servers behind the kit, and, from the hooks, the hook
-token and the input of the tool calls and prompts. `bin/agent-kit-hook`
-passes on only the forms of answer that the kit gives, so such a program
-cannot let a tool call run without your permission or change its input. It
-can still answer that no rule stops the call, or stop it with a reason that
-the agent reads. So start the kit before the agent, and undo the setups when
-you leave the kit stopped. Do not leave them in place on a machine that you
-share: any of its users can open the port while the kit is stopped.
+token and the input of the tool calls and prompts.
+
+It can also answer in the kit's place. `bin/agent-kit-hook` passes on only the
+forms of answer that the kit gives, so an answer to a hook cannot let a tool
+call run without your permission or change its input. It can still say that no
+rule stops the call, or stop the call with a reason that the agent reads. On
+the API key track, and at the address of an MCP server behind the kit, the
+agent takes the answer for that of the model or of the server: it acts on it,
+the tool calls that it holds included, within its own permission settings.
+
+So start the kit before the agent, and undo the setups when you leave the kit
+stopped. Do not leave them in place on a machine that you share: any of its
+users can open the port while the kit is stopped.
 
 ## Tests
 
