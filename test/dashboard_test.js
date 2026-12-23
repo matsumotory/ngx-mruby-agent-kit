@@ -331,6 +331,21 @@ const fixture = (p) => p.clock && summary(Math.floor(p.clock.now / 1000));
       "a full list of recent stops is counted as at least its length", JSON.stringify(texts));
   }
 
+  {
+    // A list of tools that the kit could not read: what the user does next.
+    const p = load({ answer: () => summary(Math.floor(p.clock.now / 1000), (s) => {
+      s.mcp.servers[0].unread = { at: s.generated_at - 60, why: "an event larger than the kit reads" };
+      return s;
+    }) });
+    await advance(p.clock, 0);
+    const texts = p.el("attention-list").children.map((li) => li.textContent).filter((t) => t.includes("could not read"));
+    check(texts.length === 1 && texts[0].startsWith("Error: ") && texts[0].includes("an event larger than the kit reads")
+      && texts[0].includes("agent-kit-mcp clear docs") && texts[0].includes("every session"),
+      "a list that the kit could not read is an error that names the command that ends the stop", JSON.stringify(texts));
+    check(p.el("mcp-rows").children[0].textContent.includes("every call stopped until agent-kit-mcp clear docs"),
+      "the server's row says until when its calls are stopped", p.el("mcp-rows").children[0].textContent);
+  }
+
   // --- Records: newest first, ten at most, and what /api/summary has
   {
     const p = load({ answer: () => fixture(p) });

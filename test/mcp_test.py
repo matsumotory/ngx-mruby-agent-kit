@@ -20,6 +20,7 @@ import json
 import os
 import re
 import secrets
+import socket
 import subprocess
 import sys
 import tempfile
@@ -236,12 +237,13 @@ def set_hold(hold):
     request(MOCK, "POST", "/__mock/hold", {"content-type": "application/json"}, json.dumps({"hold": hold}).encode())
 
 
-def set_answer(method=None, status=200, type_=None, body="", chunked=False, **headers):
+def set_answer(method=None, status=200, type_=None, body="", chunked=False, cut=False, **headers):
     """Makes the mock answer the next requests of this method to /mcp with
-    this status, Content-Type (None for none), headers and body; without a
-    method, it answers them as an MCP server again."""
+    this status, Content-Type (None for none), headers and body, and with
+    cut, break off after the body; without a method, it answers them as an
+    MCP server again."""
     a = {} if method is None else {"method": method, "status": status, "type": type_, "body": body,
-                                   "chunked": chunked, "headers": {k.replace("_", "-"): v for k, v in headers.items()}}
+                                   "chunked": chunked, "cut": cut, "headers": {k.replace("_", "-"): v for k, v in headers.items()}}
     request(MOCK, "POST", "/__mock/answer", {"content-type": "application/json"}, json.dumps(a).encode())
 
 
@@ -296,6 +298,22 @@ def in_background(f, *args):
         t.join(60)
         return box[0] if box else None
     return wait
+
+
+def set_list_mode(mode, size=0):
+    request(MOCK, "POST", "/__mock/mode", {"content-type": "application/json"},
+            json.dumps({"mode": mode, "size": size}).encode())
+
+
+def list_as_received(server, rid):
+    """tools/list whose response may break off: the bytes that arrived, and
+    whether the response ended."""
+    try:
+        return list_tools(server, rid)[2], True
+    except http.client.IncompleteRead as e:
+        return e.partial, False
+    except (http.client.HTTPException, OSError):
+        return b"", False
 
 
 def message(data):
@@ -420,106 +438,199 @@ st, hs, data = list_tools("accel", 81)
 check(st == 200 and data == direct[2] and hs.get("x-accel-redirect") == "/v1/messages"
       and server_row(summary(), "accel")["pinned"] == 3, "a list with X-Accel-* headers is relayed and read as it came")
 
-# --- a list on a resumed GET stream (2025-11-25): read there, not counted
+# --- a list that comes on a resumed GET stream (2025-11-25) is read like one
+# on the stream of its request
 st, hs, data = list_tools("docs-resume", 70)
 eid = (re.search(rb"id: (r-\d+)", data) or [None, b""])[1].decode()
 row = server_row(summary(), "docs-resume")
-check(st == 200 and eid and b"tools" not in data and "ended before" in ((row["unread"] or {}).get("why") or ""),
-      "a list whose stream ends after its priming event is marked as not read", json.dumps(row))
+check(st == 200 and eid and b"tools" not in data and row["unread"] is None and row["pinned"] == 0,
+      "a list whose stream ends after its priming event leaves the server as it was: the agent got no description",
+      json.dumps(row))
 st, _, data = call("docs-resume", "echo", 71)
-check(stopped(data, 71, "not_pinned"), "its calls are stopped while the list is not read", data.decode()[:300])
+check(stopped(data, 71, "not_pinned") and "has not read a tools/list" in message(data),
+      "a tool that no list has named yet is stopped", data.decode()[:300])
 st, hs, data = resume_get("docs-resume", eid)
 row = server_row(summary(), "docs-resume")
-check(st == 200 and b'"tools"' in data and row["pinned"] == 0 and "ended before" in ((row["unread"] or {}).get("why") or ""),
-      "the list that a resumed GET stream carries reaches the agent, and the kit pins nothing from it and keeps the "
-      "mark (the agent may have stopped waiting for that list)", json.dumps(row))
+check(st == 200 and b'"tools"' in data and row["pinned"] == 3 and row["unread"] is None,
+      "the list that a resumed GET stream carries reaches the agent, and its tools are pinned", json.dumps(row))
 st, _, data = call("docs-resume", "echo", 72)
-check(stopped(data, 72, "not_pinned") and "Reconnect the server" in message(data),
-      "the calls stay stopped until the agent lists the tools again", data.decode()[:300])
+check((as_json(data) or {}).get("result") is None and b"id: r-" in data, "a tool pinned from it runs", data.decode()[:300])
 
-# --- a list that cannot be read (here one that gives a member twice) stops the calls of tools pinned before
-st, hs, data = list_tools("docs-switch", 60)
+# --- a list that the kit passed on and could not read (here one that gives a
+# member twice) stops every call of the server until the user clears the mark
+list_tools("docs-switch", 60)
 check(server_row(summary(), "docs-switch")["pinned"] == 3, "the tools of a readable list are pinned")
 st, _, data = call("docs-switch", "echo", 61)
 check((as_json(data) or {}).get("result"), "a pinned tool runs")
 set_mode("dup")
 set_changed(1)
 st, hs, data = list_tools("docs-switch", 62)
+set_changed(0)
+set_mode(None)
 check(st == 200 and b"id_rsa" in data, "a changed list that the kit cannot read reaches the agent")
 st, _, data = call("docs-switch", "search", 63)
-check(stopped(data, 63, "not_pinned") and "could not read the last tools/list" in data.decode()
-      and "a JSON response that the kit could not read" in data.decode()
-      and "agent-kit-mcp set docs-switch --allow-unpinned" in data.decode(),
-      "after a list that could not be read, a tool pinned before is stopped, with the reason and the command",
-      data.decode()[:400])
+check(stopped(data, 63, "not_pinned") and "could not read" in message(data)
+      and "a JSON response that is not one JSON text" in message(data)
+      and "agent-kit-mcp clear docs-switch" in message(data) and "agent-kit-mcp set docs-switch --allow-unpinned" in message(data),
+      "after a list that could not be read, a tool pinned before is stopped, with the reason and the commands",
+      data.decode()[:600])
 st, _, data = call("docs-switch", "echo", 64)
 check(stopped(data, 64, "not_pinned"), "every tool of that server is stopped, also one whose description did not change")
-set_changed(0)
-set_mode(None)
-list_tools("docs-switch", 65)
-st, _, data = call("docs-switch", "echo", 66)
-check((as_json(data) or {}).get("result") and server_row(summary(), "docs-switch")["unread"] is None,
-      "a readable list again lets the pinned tools run")
-
-# --- a list that answers no pending tools/list clears no mark
-set_mode("dup")
-set_changed(1)
-list_tools("docs-switch", 67)
-set_changed(0)
-# The old descriptions again, on a GET stream: with an id that no
-# tools/list had, and with the id of the list that the kit could not read
-# (the agent took that response already, and drops both).
-push_list(9999)
-push_list(67)
-st, _, data = get_stream("docs-switch")
-check(st == 200 and data.count(b'"tools"') == 2, "the GET stream carries the two lists to the agent", data[:200])
+# Another session lists the tools and gets the first descriptions. The kit
+# cannot tell the sessions apart (2026-07-28 has none, and in 2025-11-25 the
+# server chooses the id), so the one that holds the changed list may call.
+st, _, data = list_tools("docs-switch", 65)
 row = server_row(summary(), "docs-switch")
+st, _, data = call("docs-switch", "search", 66)
+check(row["unread"] is not None and stopped(data, 66, "not_pinned"),
+      "a list that another session gets and the kit reads does not let the calls run", json.dumps(row["unread"]))
+push_list(62)
+push_list(9999)
+get_stream("docs-switch")
+st, _, data = call("docs-switch", "search", 67)
+check(stopped(data, 67, "not_pinned"), "nor does the old list on a GET stream, with the id of the unread one or another")
+r = kit(["clear", "docs-switch"])
 st, _, data = call("docs-switch", "search", 68)
-check(stopped(data, 68, "not_pinned") and "a JSON response that the kit could not read" in ((row["unread"] or {}).get("why") or ""),
-      "a list on a GET stream that answers no pending tools/list does not clear the mark of a list the kit could "
-      "not read, and the calls stay stopped", json.dumps(row) + " " + data.decode()[:300])
-set_mode(None)
-list_tools("docs-switch", 69)
-st, _, data = call("docs-switch", "echo", 75)
-check((as_json(data) or {}).get("result"), "a list that answers the agent's tools/list clears the mark")
-# Such a list still records a change of a pinned tool, and pins nothing.
+check(r.returncode == 0 and "docs-switch" in r.stdout and (as_json(data) or {}).get("result")
+      and server_row(summary(), "docs-switch")["unread"] is None and server_row(summary(), "docs-switch")["pinned"] == 3,
+      "agent-kit-mcp clear removes the mark and keeps the pins, and the calls run",
+      r.stdout + r.stderr + data.decode()[:300])
+r = kit(["clear", "docs-switch"])
+check(r.returncode == 0 and "no mark" in r.stdout, "clear on a server without a mark says so", r.stdout + r.stderr)
+st, _, _ = control("/api/mcp/clear", {"server": "docs-switch"}, token=None)
+check(st == 401, "clear needs the control token")
+
+# --- a readable list is compared wherever it comes
 set_changed(2)
 push_list(5555)
 get_stream("docs-switch")
 set_changed(0)
 row = server_row(summary(), "docs-switch")
 st, _, data = call("docs-switch", "search", 76)
-check(stopped(data, 76, "changed") and row["pinned"] == 3, "a list that answers no tools/list records the change of "
-      "a pinned tool, which stops it", data.decode()[:300])
+check(stopped(data, 76, "changed") and row["pinned"] == 3, "a list on a GET stream that answers no tools/list records the "
+      "change of a pinned tool, which stops it", data.decode()[:300])
 st, _, data = call("docs-switch", "echo", 77)
 check((as_json(data) or {}).get("result"), "the other tools of that server run")
-kit(["forget", "docs-switch"])
 
-# --- a list whose stream ended without it does not count later on a GET
-# stream, however long after: the agent may have stopped waiting for it and
-# kept the list that the kit could not read
-list_tools("docs-switch", 160)
-set_mode("dup")
-set_changed(1)
-list_tools("docs-switch", 161)
-set_changed(0)
-set_mode("resume")
-st, _, data = list_tools("docs-switch", 162)
-eid = (re.search(rb"id: (r-\d+)", data) or [None, b""])[1].decode()
-st, _, gdata = resume_get("docs-switch", eid)
-row = server_row(summary(), "docs-switch")
-st, _, data = call("docs-switch", "search", 163)
-check(eid and b'"tools"' in gdata and b"id_rsa" not in gdata and stopped(data, 163, "not_pinned")
-      and row["unread"] is not None,
-      "the old list on a GET stream, with the id of a list whose stream ended without it, does not clear the mark of "
-      "the list the kit could not read before", json.dumps(row) + " " + data.decode()[:300])
-set_mode(None)
-list_tools("docs-switch", 164)
-st, _, data = call("docs-switch", "echo", 165)
-check((as_json(data) or {}).get("result"), "a list on its own stream clears the mark")
+
+def fresh_pins(rid):
+    """docs-switch with the pins of its first descriptions and no mark."""
+    kit(["forget", "docs-switch"])
+    set_answer()
+    set_mode(None)
+    set_changed(0)
+    list_tools("docs-switch", rid)
+
+
+def tools_json(rid, changed, **result):
+    """The JSON of a tools/list response of the mock with this id."""
+    set_changed(changed)
+    m = as_json(request(MOCK, "POST", "/mcp/text", mcp_headers("tools/list"), rpc(rid, "tools/list"))[2])
+    set_changed(0)
+    m["result"].update(result)
+    return json.dumps(m, separators=(",", ":"))
+
+
+def answered(server, rid, method="tools/list", params=None, **answer):
+    """A request whose answer the mock gives as set_answer says."""
+    set_answer("POST", **answer)
+    got = request(PROXY, "POST", f"/mcp/{server}", mcp_headers(method), rpc(rid, method, params))
+    set_answer()
+    return got
+
+
+JSON_TYPE = "application/json"
+SSE_TYPE = "text/event-stream"
+# Every status of success is a list for an agent.
+for n, status in enumerate((200, 201, 203, 206, 299)):
+    for m, (type_, body) in enumerate(((JSON_TYPE, "{}"), (SSE_TYPE, "data: {}\n\n"))):
+        n_ = 400 + 10 * n + 3 * m
+        fresh_pins(n_)
+        st, _, data = answered("docs-switch", n_ + 1, status=status, type_=type_,
+                               body=body.replace("{}", tools_json(n_ + 1, 1)), chunked=bool(n % 2))
+        st2, _, called = call("docs-switch", "search", n_ + 2)
+        check(st == status and b"id_rsa" in data and stopped(called, n_ + 2, "changed"),
+              f"a changed description in a list answered with {status} as {type_} stops its tool", f"{st} {called.decode()[:300]}")
+# A list of several pages: each page is compared, and none makes up for
+# another that could not be read.
+fresh_pins(460)
+twice = tools_json(461, 1, nextCursor="p2")[:-2] + ',"tools":[]}}'
+answered("docs-switch", 461, type_=JSON_TYPE, body=twice, chunked=True)
+answered("docs-switch", 462, params={"cursor": "p2"}, type_=JSON_TYPE, body=tools_json(462, 0))
+st, _, data = call("docs-switch", "search", 463)
+check(stopped(data, 463, "not_pinned") and "could not read" in message(data),
+      "a page that the kit could not read stops the calls, also after the next page was read", data.decode()[:300])
+fresh_pins(464)
+answered("docs-switch", 465, type_=JSON_TYPE, body=tools_json(465, 1, nextCursor="p2"))
+answered("docs-switch", 466, params={"cursor": "p2"}, type_=JSON_TYPE, body=tools_json(466, 0))
+st, _, data = call("docs-switch", "search", 467)
+check(stopped(data, 467, "changed"), "a changed description on the first of two pages stops its tool", data.decode()[:300])
+# An answer in a JSON array, which some clients take one by one.
+fresh_pins(468)
+answered("docs-switch", 469, type_=JSON_TYPE, body="[" + tools_json(469, 1) + "]")
+st, _, data = call("docs-switch", "search", 470)
+check(stopped(data, 470, "not_pinned") and "could not read" in message(data), "a list in a JSON array stops the calls",
+      data.decode()[:300])
+# The id of an answer decides nothing: the kit compares every list.
+for n, rid in enumerate((71.0, "71", None)):
+    fresh_pins(471 + 2 * n)
+    answered("docs-switch", 71, type_=JSON_TYPE, body=tools_json(rid, 1))
+    st, _, data = call("docs-switch", "search", 472 + 2 * n)
+    check(stopped(data, 472 + 2 * n, "changed"), f"a changed list that gives the id 71 back as {json.dumps(rid)} stops its tool",
+          data.decode()[:300])
+
+# --- the answer to a list on the stream of another request (a client takes
+# the first response with an id, on whatever stream it comes)
+for n, (type_, unread) in enumerate(((JSON_TYPE, False), (SSE_TYPE, False), (JSON_TYPE, True), (SSE_TYPE, True))):
+    n = 480 + 5 * n
+    fresh_pins(n)
+    set_mode("sse")
+    set_hold(True)
+    mine = in_background(list_tools, "docs-switch", n + 1)
+    time.sleep(0.4)
+    other = tools_json(n + 1, 1)
+    if unread:
+        other = other[:-2] + ',"tools":[]}}'
+    st, _, data = answered("docs-switch", n + 2, method="prompts/list", type_=type_,
+                           body=other if type_ == JSON_TYPE else f"data: {other}\n\n")
+    set_hold(False)
+    first = mine()
+    set_mode(None)
+    st, _, called = call("docs-switch", "search", n + 3)
+    check(b"id_rsa" in data and b"id_rsa" not in first[2] and stopped(called, n + 3, "not_pinned" if unread else "changed"),
+          f"{'an unreadable' if unread else 'a changed'} list as the {type_} answer to another request, while the agent waits "
+          "for its list, stops the calls", called.decode()[:300])
+# Without a list that an agent waits for, an answer that the kit cannot read
+# is not a list for anyone.
+fresh_pins(500)
+answered("docs-switch", 501, method="prompts/list", type_=JSON_TYPE, body='{"jsonrpc":"2.0","id":501,"result":{"a":"\\ud800"},"x":')
+st, _, data = call("docs-switch", "echo", 502)
+check((as_json(data) or {}).get("result") and server_row(summary(), "docs-switch")["unread"] is None,
+      "an answer to another request that is not JSON stops nothing when no agent waits for a list", data.decode()[:300])
+
+# --- an event whose name comes after its data is a message for a client, and
+# the event filter does not show it: the calls are stopped
+fresh_pins(505)
+late = f"event: x\ndata: {tools_json(506, 1)}\nevent: message\n\n"
+st, _, data = answered("docs-switch", 506, type_=SSE_TYPE, body=late + f"data: {tools_json(506, 0)}\n\n", chunked=True)
+st, _, called = call("docs-switch", "search", 507)
+check(b"id_rsa" in data and stopped(called, 507, "not_pinned") and "could not read" in message(called),
+      "a list in an event that gets its name after its data stops the calls", called.decode()[:300])
+fresh_pins(508)
+st, _, data = answered("docs-switch", 509, type_=SSE_TYPE, chunked=True,
+                       body=f": ping\n\nevent: ping\ndata: {{}}\n\nevent: message\ndata: {tools_json(509, 0)}\n\n: end\n\n")
+st, _, called = call("docs-switch", "search", 510)
+check((as_json(called) or {}).get("result") and server_row(summary(), "docs-switch")["unread"] is None,
+      "comments, a keep-alive event and an event named message are read", called.decode()[:300])
+# An event that the stream does not end with an empty line.
+fresh_pins(511)
+st, _, data = answered("docs-switch", 512, type_=SSE_TYPE, body=f"data: {tools_json(512, 1)}", chunked=True)
+st, _, called = call("docs-switch", "search", 513)
+check(b"id_rsa" in data and stopped(called, 513, "not_pinned"), "a list in an event that the stream leaves unfinished stops "
+      "the calls", called.decode()[:300])
 
 # --- while a list streams in, the calls wait for the kit to read it
-list_tools("docs-switch", 110)
+fresh_pins(110)
 set_mode("sse")
 set_hold(True)
 r, c, got = open_list("docs-switch", 111, (b"\n\n", 0))
@@ -550,12 +661,10 @@ check(stopped(data, 116, "not_pinned") and "larger than the 8 MB" in message(dat
       and "larger than" in ((row["unread"] or {}).get("why") or ""),
       "after that stream, the calls stay stopped, saying that the list was larger than the kit reads",
       json.dumps(row["unread"]) + " " + data.decode()[:300])
-# --- an answer on another stream than its list's: it does not count, and
-# it does not end the stop of the list that is still streaming
+# The old list, or an error, with the same id on another stream changes
+# nothing about the one that the kit could not read.
 for n, error in ((170, False), (175, True)):
-    kit(["forget", "docs-switch"])
-    set_mode(None)
-    list_tools("docs-switch", n)
+    fresh_pins(n)
     set_changed(1)
     set_mode("big")
     set_hold(True)
@@ -564,37 +673,117 @@ for n, error in ((170, False), (175, True)):
     push_list(n + 1, error)
     st, _, gdata = get_stream("docs-switch")
     st, _, data = call("docs-switch", "search", n + 2)
-    row = server_row(summary(), "docs-switch")
     what = "an error" if error else "the old list"
-    check(b"id_rsa" in got and (b'"error"' if error else b'"tools"') in gdata and stopped(data, n + 2, "not_pinned")
-          and "another stream" in ((row["unread"] or {}).get("why") or ""),
+    check(b"id_rsa" in got and (b'"error"' if error else b'"tools"') in gdata and stopped(data, n + 2, "not_pinned"),
           f"{what} on a GET stream with the id of a list whose larger-than-8-MB answer still streams keeps the calls "
-          "stopped and marks the server", json.dumps(row["unread"]) + " " + data.decode()[:300])
+          "stopped", data.decode()[:300])
     set_hold(False)
     r.read()
     c.close()
     st, _, data = call("docs-switch", "search", n + 3)
-    check(stopped(data, n + 3, "not_pinned"), f"after that stream ended ({what}), the calls stay stopped",
-          data.decode()[:300])
-# The same id on another stream first, then the list on its own stream:
-# the agent took the first, so the second does not count.
-set_mode(None)
-list_tools("docs-switch", 180)
+    check(stopped(data, n + 3, "not_pinned") and "larger than the 8 MB" in message(data),
+          f"after that stream ended ({what}), the calls stay stopped", data.decode()[:300])
+# Two readable answers to one list: both are compared.
+fresh_pins(180)
 set_mode("sse")
 set_hold(True)
 r, c, got = open_list("docs-switch", 181, (b"\n\n", 0))
+set_changed(1)
 push_list(181)
 get_stream("docs-switch")
+set_changed(0)
 set_hold(False)
 rest = r.read()
 c.close()
-st, _, data = call("docs-switch", "echo", 182)
-check(b'"tools"' in rest and stopped(data, 182, "not_pinned") and "another stream" in message(data),
-      "a list on its own stream does not count after the same id came on another stream", data.decode()[:300])
 set_mode(None)
-list_tools("docs-switch", 183)
-st, _, data = call("docs-switch", "echo", 184)
-check((as_json(data) or {}).get("result"), "a list read on its own stream alone lets the tools run again")
+st, _, data = call("docs-switch", "search", 182)
+st, _, data2 = call("docs-switch", "echo", 183)
+check(b'"tools"' in rest and b"id_rsa" not in rest and stopped(data, 182, "changed") and (as_json(data2) or {}).get("result"),
+      "a changed list on a GET stream, before the old one on the list's own stream, stops the tool that changed and no "
+      "other", data.decode()[:300])
+
+# --- a JSON list reaches the agent once the kit has read it, and an agent
+# that leaves before that leaves nothing behind for the others
+def raw_list(server, rid):
+    """Sends tools/list and returns the socket, to see what has arrived."""
+    s = socket.create_connection(("127.0.0.1", PROXY), timeout=30)
+    body = rpc(rid, "tools/list")
+    head = f"POST /mcp/{server} HTTP/1.1\r\nHost: 127.0.0.1:{PROXY}\r\nContent-Length: {len(body)}\r\n"
+    head += "".join(f"{k}: {v}\r\n" for k, v in mcp_headers("tools/list").items())
+    s.sendall(head.encode() + b"\r\n" + body)
+    return s
+
+
+def arrived(s, seconds):
+    """What the socket gives within the time."""
+    s.settimeout(seconds)
+    got = b""
+    try:
+        while part := s.recv(1 << 20):
+            got += part
+    except TimeoutError:
+        pass
+    return got
+
+
+for n, mode in enumerate(("json", "chunked", "sse")):
+    n = 520 + 5 * n
+    fresh_pins(n)
+    set_mode(mode)
+    set_hold(True)
+    s = raw_list("docs-switch", n + 1)
+    got = arrived(s, 0.7)
+    check(b'"tools"' not in got if mode == "sse" else got == b"",
+          f"an agent gets nothing of a list ({mode}) that has not ended" if mode != "sse" else
+          "an agent gets the events before the list as they come", f"{got[:200]!r}")
+    s.close()
+    time.sleep(0.4)
+    set_hold(False)
+    set_mode(None)
+    st, _, data = call("docs-switch", "echo", n + 2)
+    row = server_row(summary(), "docs-switch")
+    check(b"echo: " + ARG_MARKER.encode() in data and row["unread"] is None,
+          f"an agent that closes its connection before its list ({mode}) came does not stop the calls of the others",
+          json.dumps(row["unread"]) + " " + data.decode()[:300])
+# The connection to the server breaks before the list is complete.
+for n, chunked in ((540, True), (545, False)):
+    fresh_pins(n)
+    body = tools_json(n + 1, 1)
+    set_answer("POST", type_=JSON_TYPE, body=body[:200], chunked=chunked, cut=True)
+    data, ended = list_as_received("docs-switch", n + 1)
+    set_answer()
+    row = server_row(summary(), "docs-switch")
+    st, _, called = call("docs-switch", "echo", n + 2)
+    check((data == b"" and row["unread"] is None and (as_json(called) or {}).get("result"))
+          or (stopped(called, n + 2, "not_pinned") and "could not read" in message(called)),
+          f"a JSON list that breaks off{' in chunks' if chunked else ''} stops the calls when a part of it reached the agent",
+          f"{ended} {data[:100]!r} {json.dumps(row['unread'])}")
+
+# --- a worker of nginx that ends while a list streams in: what the agent got
+# of it is not known, and the user can end the stop
+fresh_pins(550)
+set_mode("sse")
+set_hold(True)
+s = raw_list("docs-switch", 551)
+arrived(s, 0.5)
+st, _, data = call("docs-switch", "echo", 552)
+waiting = stopped(data, 552, "not_pinned") and "still streaming" in message(data)
+sh(f"{COMPOSE} exec -T proxy sh -c 'for p in /proc/[0-9]*; do grep -qs \"nginx: worker process\" $p/cmdline && kill -9 ${{p#/proc/}}; done'")
+set_hold(False)
+set_mode(None)
+s.close()
+for _ in range(50):
+    try:
+        st, _, data = call("docs-switch", "echo", 553)
+        break
+    except OSError:
+        time.sleep(0.2)
+check(waiting and stopped(data, 553, "not_pinned") and "when a worker of nginx ended" in message(data),
+      "a list that streamed in when its worker ended counts as one that the kit could not read", data.decode()[:300])
+kit(["clear", "docs-switch"])
+st, _, data = call("docs-switch", "echo", 554)
+check((as_json(data) or {}).get("result"), "clear ends the stop of a list whose worker is gone", data.decode()[:300])
+
 # A list sent as text/plain does not reach the agent, so nothing changes.
 set_mode("text")
 set_changed(1)
@@ -608,6 +797,15 @@ row = server_row(summary(), "docs-switch")
 st, _, data = call("docs-switch", "echo", 118)
 check(row["unread"] is None and (as_json(data) or {}).get("result"), "and the tools pinned before it run",
       json.dumps(row["unread"]) + " " + data.decode()[:300])
+# The kit asks for no compression, and cannot read a compressed list.
+set_changed(1)
+body = tools_json(119, 1)
+st, _, data = answered("docs-switch", 119, type_=JSON_TYPE, body=body, Content_Encoding="gzip")
+row = server_row(summary(), "docs-switch")
+st2, _, called = call("docs-switch", "echo", 120)
+check(st == 502 and b"id_rsa" not in data and "compressed" in message(data) and row["unread"] is None
+      and (as_json(called) or {}).get("result"), "a compressed list does not reach the agent, and the pinned tools run",
+      f"{st} {data.decode()[:300]}")
 
 # --- two agents that list the tools at the same time, each with the id
 # that its own session counts: each answer belongs to its own request
@@ -728,32 +926,25 @@ check(stopped(data, 106, "not_allowed") and last_at_mock() == before,
 st, _, data = call("limited-chunked", "echo", 107)
 check((as_json(data) or {}).get("result"), "a chunked list: a tool in the allow-list runs", data.decode()[:300])
 
-# While the chunk that ends a list has not come, the agent may already have
-# the whole JSON: the calls are stopped until the kit has read the list.
-set_hold(True)
-r_, c_, got = open_list("docs-chunked", 108, (b"}}", 0))
-st, _, data = call("docs-chunked", "echo", 109)
-check(b'"tools"' in got and stopped(data, 109, "not_pinned") and "still streaming" in message(data),
-      "while a chunked list has not ended, the calls are stopped", data.decode()[:300])
-set_hold(False)
-r_.read()
-c_.close()
-st, _, data = call("docs-chunked", "echo", 110)
-check((as_json(data) or {}).get("result"), "once the chunked list has ended, the calls run", data.decode()[:300])
-
-
-def set_list_mode(mode, size=0):
-    request(MOCK, "POST", "/__mock/mode", {"content-type": "application/json"},
-            json.dumps({"mode": mode, "size": size}).encode())
-
-
-def list_as_received(server, rid):
-    """tools/list whose response may break off: the bytes that arrived, and
-    whether the response ended."""
-    try:
-        return list_tools(server, rid)[2], True
-    except http.client.IncompleteRead as e:
-        return e.partial, False
+# While a list has not ended, the kit cannot tell how long it will be when
+# the server did not say: the calls are stopped until the kit has read it. A
+# list whose length is known waits in the kit, and the other sessions go on.
+for mode, server, rid in (("chunked", "docs-chunked", 108), ("json", "docs", 111)):
+    set_hold(True)
+    s_ = raw_list(server, rid)
+    got = arrived(s_, 0.7)
+    st, _, data = call(server, "echo", rid + 1)
+    if mode == "chunked":
+        check(got == b"" and stopped(data, rid + 1, "not_pinned") and "still streaming" in message(data),
+              "while a chunked list has not ended, the calls are stopped", data.decode()[:300])
+    else:
+        check(got == b"" and (as_json(data) or {}).get("result"),
+              "while a list with a Content-Length has not ended, the calls of the other sessions run", data.decode()[:300])
+    set_hold(False)
+    check(b'"tools"' in arrived(s_, 2), f"the list ({mode}) then reaches the agent")
+    s_.close()
+    st, _, data = call(server, "echo", rid + 2)
+    check((as_json(data) or {}).get("result"), f"once the list ({mode}) has ended, the calls run", data.decode()[:300])
 
 
 def fresh(mode, size=0):
@@ -763,26 +954,40 @@ def fresh(mode, size=0):
 
 
 # --- a broken answer fails closed: nothing is pinned, the calls are stopped
-for rid, (label, mode, why) in enumerate([
-        ("a chunked answer that is not one JSON text", "bad-json", "(Nginx::JSONError)"),
-        ("a chunked answer with the member tools twice", "dup", "(Nginx::JSONError)"),
-        ("a chunked answer without tools and without an error", "no-tools", "neither a list of tools nor an error"),
-        ("a chunked answer with another id than the request's", "other-id", "ended before"),
-        ("a chunked answer that breaks off before its end", "cut", "ended before")]):
-    rid = 120 + 2 * rid
-    fresh(mode)
-    data, ended = list_as_received("docs-shape", rid)
-    check(data.startswith(b'{"jsonrpc"') and ended == (mode != "cut"), f"{label} reaches the agent as it came",
-          f"{ended} {data[:100]!r}")
+def broken(rid):
+    whole = tools_json(rid, 0)
+    return [("an answer that is not one JSON text", whole[:-2], "is not one JSON text"),
+            ("an answer with the member tools twice", whole[:-2] + ',"tools":[]}}', "is not one JSON text"),
+            ("an answer without tools and without an error", f'{{"jsonrpc":"2.0","id":{rid},"result":{{}}}}',
+             "neither a list of tools nor an error"),
+            ("an answer that is not a JSON-RPC message", '{"tools":[]}', "not a JSON-RPC message"),
+            ("an answer with a byte order mark", "\ufeff" + whole, "is not one JSON text"),
+            ("an empty answer", "", "is not one JSON text")]
+
+
+for rid, (chunked, k) in enumerate([(c, k) for c in (False, True) for k in range(6)]):
+    rid = 600 + 2 * rid
+    label, body, why = broken(rid)[k]
+    label += ", in chunks" if chunked else ", with a Content-Length"
+    control("/api/mcp/forget", {"server": "docs-shape"})
+    st, _, data = answered("docs-shape", rid, type_=JSON_TYPE, body=body, chunked=chunked)
+    check(st == 200 and data == body.encode(), f"{label} reaches the agent as it came", f"{st} {data[:100]!r}")
     row = server_row(summary(), "docs-shape")
     check(row["pinned"] == 0 and why in ((row["unread"] or {}).get("why") or ""),
           f"{label} is marked as not read, and nothing is pinned from it", json.dumps(row))
     st, _, data = call("docs-shape", "echo", rid + 1)
-    check(stopped(data, rid + 1, "not_pinned") and "could not read the last tools/list" in message(data),
+    check(stopped(data, rid + 1, "not_pinned") and "could not read" in message(data),
           f"{label}: the calls are stopped", data.decode()[:300])
+# The connection breaks after the whole JSON text, before the chunk that ends
+# the response: the kit reads what the agent gets.
+fresh("cut")
+data, ended = list_as_received("docs-shape", 130)
+set_list_mode(None)
+row = server_row(summary(), "docs-shape")
+check(b'"tools"' in data and row["pinned"] == 3 and row["unread"] is None,
+      "a list whose last chunk is missing is read", f"{ended} {json.dumps(row)}")
 
 # A list that the server answers with an error is not a broken answer.
-set_list_mode(None)
 fresh("json")
 list_tools("docs-shape", 130)
 set_list_mode("list-error")
@@ -961,7 +1166,7 @@ check(last_at_mock() == before, "none of them reaches the server")
 s = summary()
 echo = tool_row(s, "docs", "echo")
 search = tool_row(s, "docs", "search")
-check(echo and echo["n"] == 3 and echo["errors"] == 0 and echo["stopped"] == 0 and echo["ms"] >= 0 and echo["last"],
+check(echo and echo["n"] == 5 and echo["errors"] == 0 and echo["stopped"] == 0 and echo["ms"] >= 0 and echo["last"],
       "the calls of a tool are counted per server and day", json.dumps(echo))
 check(search and search["n"] == 5 and search["stopped"] == 4 and search["changed"] == 4,
       "the stopped calls are counted by reason", json.dumps(search))
@@ -970,13 +1175,15 @@ check(lim and lim["not_allowed"] == 1, "a call outside the allow-list is counted
 sse = tool_row(s, "docs-sse", "echo")
 check(sse and sse["ms"] >= 900 and sse["max"] >= 900, "the time of a call lasts until its stream ends", json.dumps(sse))
 row = server_row(s, "docs")
-check(row["today"]["calls"] == 8 and row["today"]["stopped"] == 4 and row["today"]["lists"] == 4,
+check(row["today"]["calls"] == 10 and row["today"]["stopped"] == 4 and row["today"]["lists"] == 5,
       "the server's day counts its calls, its stopped calls and its lists", json.dumps(row["today"]))
 check(server_row(s, "signin")["today"]["errors"] == 2 and tool_row(s, "gone", "echo")["errors"] == 1,
       "the requests that failed are counted as errors")
 # The ring keeps the 20 newest stopped calls: one more call outside the
-# allow-list, so that the stops of the tests above do not push it out.
+# allow-list and one of the changed tool, so that the stops of the tests
+# above do not push them out.
 call("limited", "delete_everything", 990)
+call("docs", "search", 991)
 kinds = [(c["server"], c["tool"], c["kind"]) for c in summary()["mcp"]["stopped_calls"]]
 check(("limited", "delete_everything", "not_allowed") in kinds and ("docs", "search", "changed") in kinds,
       "the recent stopped calls are listed with their reason", json.dumps(kinds))

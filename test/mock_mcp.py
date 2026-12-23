@@ -32,9 +32,10 @@ calls nothing else.
   "size" bytes that the request of the mode gives; json-padded sends the
   same with a Content-Length).
 - POST /__mock/answer with {"method": "POST", "status": 200, "type":
-  "text/html", "headers": {...}, "body": "...", "chunked": true} makes the
-  next requests of that method to /mcp get exactly this answer (no
-  Content-Type when "type" is null); {} ends it. The answers of a server
+  "text/html", "headers": {...}, "body": "...", "chunked": true, "cut":
+  true} makes the next requests of that method to /mcp get exactly this
+  answer (no Content-Type when "type" is null; with "cut", the connection
+  closes before the answer is complete); {} ends it. The answers of a server
   that is not an MCP server, or not one all the time, are made with it.
 - POST /__mock/hold with {"hold": true} makes a stream of sse or big
   that reaches its pause (the --sse-pause between the two events of sse,
@@ -204,11 +205,16 @@ class Handler(BaseHTTPRequestHandler):
         body = (a.get("body") or "").encode()
         if a.get("chunked"):
             self.send(a["status"], headers + [("Transfer-Encoding", "chunked")])
-            for i in range(0, len(body), 16):
-                self.chunk(body[i:i + 16])
-            self.chunk(b"")
+            for i in range(0, len(body), max(16, -(-len(body) // CHUNKS))):
+                self.chunk(body[i:i + max(16, -(-len(body) // CHUNKS))])
+            if not a.get("cut"):
+                self.chunk(b"")
+        elif a.get("cut"):
+            self.send(a["status"], headers + [("Content-Length", str(len(body) + 1))], body)
+            self.wfile.flush()
         else:
             self.send(a["status"], headers, body)
+        self.close_connection = self.close_connection or bool(a.get("cut"))
         return True
 
     def authorized(self):
