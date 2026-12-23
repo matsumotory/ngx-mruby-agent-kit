@@ -564,5 +564,46 @@ m=$(ls -l "$A/hook.curl" | cut -c1-10)
 rm "$AGENT_KIT_STATE_DIR/kit.env"
 if "$CONNECT" antigravity-hooks apply --yes >/dev/null 2>&1; then not_ok "antigravity-hooks apply needs the hook token"; else ok "antigravity-hooks apply needs the hook token"; fi
 
+# --- the temporary file of a write is a new file of the setup's own: a link
+# that is in the directory already, under any name, is left alone, and so
+# is the file that it points to
+P4="$T/project4"
+mkdir -p "$P4/.claude"
+printf 'kept\n' > "$T/kept.txt"
+cp "$T/kept.txt" "$T/kept.before"
+ln -s "$T/kept.txt" "$P4/.claude/settings.local.json.agent-kit.tmp"
+"$CONNECT" claude-code apply --yes --project "$P4" >/dev/null
+same "$T/kept.txt" "$T/kept.before" "apply leaves the file that another link of the directory points to"
+[ -f "$P4/.claude/settings.local.json" ] && [ ! -L "$P4/.claude/settings.local.json" ] && ok "apply writes settings.local.json as a file" || not_ok "apply writes settings.local.json as a file"
+[ -L "$P4/.claude/settings.local.json.agent-kit.tmp" ] && ok "apply leaves that link" || not_ok "apply leaves that link"
+"$CONNECT" claude-code undo --project "$P4" >/dev/null
+[ -e "$T/kept.txt" ] && ok "undo leaves the file that the link points to" || not_ok "undo leaves the file that the link points to"
+v=$(ls -A "$P4/.claude" 2>/dev/null || true)
+[ "$v" = settings.local.json.agent-kit.tmp ] && ok "apply and undo leave no file of their own behind" || not_ok "apply and undo leave no file of their own behind ($v)"
+
+# --- a file is private from the moment it exists until it has its content:
+# the mode that a write asks for is set on a file that only the user can read
+v=$(umask 022; python3 -I -B -c '
+import os, stat, sys
+sys.path.insert(0, sys.argv[1])
+import agent_settings as a
+seen = []
+def spy(real):
+    def change(f, mode, *args, **kw):
+        seen.append(stat.S_IMODE(os.stat(f).st_mode))
+        return real(f, mode, *args, **kw)
+    return change
+os.chmod, os.fchmod = spy(os.chmod), spy(os.fchmod)
+path = os.path.join(sys.argv[2], "written")
+a.write_file(path, b"x\n", 0o640)
+print(" ".join(oct(m) for m in seen) or "none", oct(stat.S_IMODE(os.stat(path).st_mode)), open(path).read().strip())
+' "$ROOT/scripts" "$T")
+[ "$v" = "0o600 0o640 x" ] && ok "a file that the setup writes is private until it is complete" || not_ok "a file that the setup writes is private until it is complete ($v)"
+v=$(find "$AGENT_KIT_STATE_DIR/records" -type f ! -perm 600 | wc -l | tr -d ' ')
+"$CONNECT" claude-code apply --yes --project "$P2" >/dev/null
+w=$(find "$AGENT_KIT_STATE_DIR/records" -type f ! -perm 600 | wc -l | tr -d ' ')
+"$CONNECT" claude-code undo --project "$P2" >/dev/null
+[ "$v $w" = "0 0" ] && ok "the records of the setups have mode 600" || not_ok "the records of the setups have mode 600 ($v $w)"
+
 echo "settings_test: $fails failure(s)"
 [ "$fails" -eq 0 ]

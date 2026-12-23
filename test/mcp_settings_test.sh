@@ -365,6 +365,25 @@ has "$out" '== docs "x\ny"' && ! has "$out" "accept docs" && has "$out" "forget 
   && ok "diff names no accept command for such a tool, and says how to remove it" \
   || not_ok "diff names no accept command for such a tool, and says how to remove it ($out)"
 
+# --- the temporary file of a write is a new file of the setup's own, and the
+# record of the URL, which may hold a key, has mode 600
+P9="$T/project9"
+mkdir -p "$P9"
+cp "$T/before.mcp.json" "$P9/.mcp.json"
+printf 'kept\n' > "$T/kept.txt"
+cp "$T/kept.txt" "$T/kept.before"
+ln -s "$T/kept.txt" "$P9/.mcp.json.agent-kit.tmp"
+# docs may be registered by an earlier part of this test.
+"$MCP" remove docs >/dev/null 2>&1 || true
+"$MCP" connect claude-code docs apply --yes --project "$P9" >/dev/null
+same "$T/kept.txt" "$T/kept.before" "apply leaves the file that another link of the directory points to"
+[ ! -L "$P9/.mcp.json" ] && grep -q 127.0.0.1:18499/mcp/docs "$P9/.mcp.json" && ok "apply writes .mcp.json as a file" || not_ok "apply writes .mcp.json as a file"
+v=$(find "$AGENT_KIT_STATE_DIR/records" "$AGENT_KIT_STATE_DIR/mcp" -type f ! -perm 600 | wc -l | tr -d ' ')
+[ "$v" = 0 ] && ok "the records and the registration have mode 600" || not_ok "the records and the registration have mode 600 ($v do not)"
+"$MCP" connect claude-code docs undo --project "$P9" >/dev/null
+same "$P9/.mcp.json" "$T/before.mcp.json" "undo gives .mcp.json back byte for byte beside such a link"
+same "$T/kept.txt" "$T/kept.before" "undo leaves the file that the link points to"
+
 # The scripts write no bytecode beside them (it would hold this path).
 [ ! -e "$ROOT/scripts/__pycache__" ] && ok "no __pycache__ is written into scripts/" || not_ok "no __pycache__ is written into scripts/ (remove it, and run python3 with -B)"
 
