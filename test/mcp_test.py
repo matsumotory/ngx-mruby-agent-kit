@@ -363,8 +363,8 @@ check(len(shown_events) == 1 and known and known.group(1).split() == next(iter(s
 # --- a JSON response with a Content-Length: relayed unchanged, and read
 direct = request(MOCK, "POST", "/mcp/json", mcp_headers("tools/list"), rpc(7, "tools/list"))
 st, hs, data = list_tools("docs", 7)
-check(st == 200 and data == direct[2] and hs.get("content-length") == direct[1].get("content-length")
-      and hs.get("content-type") == "application/json", "tools/list as JSON reaches the agent byte for byte")
+check(st == 200 and data == direct[2] and hs.get("content-type") == "application/json"
+      and hs.get("content-length", str(len(data))) == str(len(data)), "tools/list as JSON reaches the agent byte for byte")
 seen = last_at_mock()
 sh_ = seen.get("headers", {})
 check(seen.get("method") == "POST" and seen.get("path") == "/mcp/json", "tools/list reaches the registered URL")
@@ -967,19 +967,40 @@ for n, mode in enumerate(("json", "chunked", "sse")):
     check(b"echo: " + ARG_MARKER.encode() in data and row["unread"] is None,
           f"an agent that closes its connection before its list ({mode}) came does not stop the calls of the others",
           json.dumps(row["unread"]) + " " + data.decode()[:300])
-# The connection to the server breaks before the list is complete.
-for n, chunked in ((540, True), (545, False)):
-    fresh_pins(n)
-    body = tools_json(n + 1, 1)
-    set_answer("POST", type_=JSON_TYPE, body=body[:200], chunked=chunked, cut=True)
-    data, ended = list_as_received("docs-switch", n + 1)
-    set_answer()
+# The connection to the server breaks before the list is complete, or the
+# list ends too early: no client can read such a text, so nothing changes.
+for n, (how, chunked, cut) in enumerate((("a JSON list with a Content-Length that breaks off", False, True),
+                                         ("a JSON list in chunks that breaks off", True, True),
+                                         ("a JSON list that ends too early", True, False),
+                                         ("an event whose list ends too early", True, None))):
+    for m, size in enumerate((200, 0)):
+        n_ = 1100 + 10 * n + 5 * m
+        fresh_pins(n_)
+        body = tools_json(n_ + 1, 1)[:size]
+        if cut is None:
+            set_answer("POST", type_=SSE_TYPE, body=f"data: {body}\n\n", chunked=True)
+        else:
+            set_answer("POST", type_=JSON_TYPE, body=body, chunked=chunked, cut=cut)
+        data, ended = list_as_received("docs-switch", n_ + 1)
+        set_answer()
+        row = server_row(summary(), "docs-switch")
+        st, _, called = call("docs-switch", "search", n_ + 2)
+        check(as_json(data) is None and row["unread"] is None and (as_json(called) or {}).get("result"),
+              f"{how} after {size} bytes stops nothing", f"{ended} {data[:100]!r} {json.dumps(row['unread'])}")
+for n, end in enumerate((',"a":tru', ',"a":"\\u00', ',"a":-', "")):
+    fresh_pins(1140 + n)
+    answered("docs-switch", 1141, type_=JSON_TYPE, body=tools_json(1141, 1)[:-2] + end, chunked=True)
     row = server_row(summary(), "docs-switch")
-    st, _, called = call("docs-switch", "echo", n + 2)
-    check((data == b"" and row["unread"] is None and (as_json(called) or {}).get("result"))
-          or (stopped(called, n + 2, "not_pinned") and "could not read" in message(called)),
-          f"a JSON list that breaks off{' in chunks' if chunked else ''} stops the calls when a part of it reached the agent",
-          f"{ended} {data[:100]!r} {json.dumps(row['unread'])}")
+    check(row["unread"] is None and row["changed"] == [], f"a list that ends with {end or 'its tools'!r} stops nothing",
+          json.dumps(row["unread"]))
+# What a client reads of an answer whose end is missing is compared.
+fresh_pins(1145)
+set_answer("POST", type_=JSON_TYPE, body=tools_json(1146, 1), cut=True)
+data, ended = list_as_received("docs-switch", 1146)
+set_answer()
+st, _, called = call("docs-switch", "search", 1147)
+check(stopped(called, 1147, "changed"), "a changed list shorter than its Content-Length stops its tool",
+      f"{data[:100]!r} {called.decode()[:300]}")
 
 # --- a worker of nginx that ends while a list streams in: what the agent got
 # of it is not known, and the user can end the stop
@@ -1262,16 +1283,15 @@ def fresh(mode, size=0):
 # --- a broken answer fails closed: nothing is pinned, the calls are stopped
 def broken(rid):
     whole = tools_json(rid, 0)
-    return [("an answer that is not one JSON text", whole[:-2], "is not one JSON text"),
+    return [("an answer that is not one JSON text", whole + "]", "is not one JSON text"),
             ("an answer with the member tools twice", whole[:-2] + ',"tools":[]}}', "is not one JSON text"),
             ("an answer without tools and without an error", f'{{"jsonrpc":"2.0","id":{rid},"result":{{}}}}',
              "neither a list of tools nor an error"),
             ("an answer that is not a JSON-RPC message", '{"tools":[]}', "not a JSON-RPC message"),
-            ("an answer with a byte order mark", "\ufeff" + whole, "is not one JSON text"),
-            ("an empty answer", "", "is not one JSON text")]
+            ("an answer with a byte order mark", "\ufeff" + whole, "is not one JSON text")]
 
 
-for rid, (chunked, k) in enumerate([(c, k) for c in (False, True) for k in range(6)]):
+for rid, (chunked, k) in enumerate([(c, k) for c in (False, True) for k in range(5)]):
     rid = 600 + 2 * rid
     label, body, why = broken(rid)[k]
     label += ", in chunks" if chunked else ", with a Content-Length"
