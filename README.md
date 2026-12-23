@@ -286,10 +286,16 @@ rules add to them. The built-in rules (`proxy/rules/builtin.rb`):
 | `no-write-outside-project` | `Write`, `Edit`, `MultiEdit` and `NotebookEdit` of a file outside the session's working directory and its scratchpad | no: Claude Code already asks before it edits a file outside its working directories ([permissions](https://code.claude.com/docs/en/permissions)); turn it on to stop such writes also in modes that do not ask |
 
 `mcp-allow-list` compares the names of servers whole: `docs` in the list
-does not allow a server named `docs__extra`. Claude Code 2.1.274 and later
-tell the hook the server of a tool. Without that (an older version, or
-Codex), the tool's name `docs__extra__run` does not say whether the server is
-`docs` or `docs__extra`, so such a tool runs only with an entry of its own.
+does not allow a server named `docs__extra`. In the list, write a server as
+the names of its tools have it: Claude Code puts `_` there for each character
+that is not a letter, a digit, `_` or `-`. Where several `_` come together,
+write one, and write none at the end, so the connector "Docs (Team)" of
+claude.ai is `claude_ai_Docs_Team`.
+
+Claude Code 2.1.274 and later tell the hook the server of a tool. Without
+that (an older version, or Codex), the tool's name `docs__extra__run` does not
+say whether the server is `docs` or `docs__extra`, so such a tool runs only
+with an entry of its own.
 The rule compares names only: a server that a repository defines in its
 `.mcp.json` under a name of your list passes it, so look at such a server
 before you approve it in Claude Code.

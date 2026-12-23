@@ -129,10 +129,8 @@ module Kit
 
       # True when the list allows the MCP tool <server>__<tool>: an entry
       # server__tool allows that tool, and an entry server every tool of the
-      # server. server is the name that the agent gave, or "": Claude Code
-      # writes "_" in a tool's name for each character of the server's name
-      # that is not a letter, a digit, "_" or "-" (its MCP page). Without
-      # that name, docs__x__y may be the tool x__y of docs or the tool y of
+      # server. server is the name that the agent gave, or "". Without that
+      # name, docs__x__y may be the tool x__y of docs or the tool y of
       # docs__x, so only an entry of its own allows it.
       def mcp_allowed?(tool, server, list)
         return true if list.include?(tool)
@@ -142,9 +140,19 @@ module Kit
           parts = tool.split('__', -1)
           parts.length == 2 && servers.include?(parts[0])
         else
-          name = server.gsub(/[^A-Za-z0-9_-]/, '_')
-          servers.include?(name) && tool.start_with?("#{name}__")
+          names = server_names(server)
+          names.any? { |n| servers.include?(n) } && names.any? { |n| tool.start_with?("#{n}__") }
         end
+      end
+
+      # The name of a server as the names of its tools have it: "_" for each
+      # character that is not a letter, a digit, "_" or "-" (Claude Code's MCP
+      # page), and the same with one "_" for several together and none at the
+      # ends. The second form is the one that the list can hold, since an entry
+      # with "__" names a tool; the tools of a server may come with either.
+      def server_names(server)
+        name = server.gsub(/[^A-Za-z0-9_-]/, '_')
+        [name, name.gsub(/_+/, '_').sub(/\A_/, '').sub(/_\z/, '')]
       end
 
       # The start of an absolute path of Windows: a drive, or a network share.
