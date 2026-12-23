@@ -595,6 +595,12 @@ with tempfile.TemporaryDirectory() as state:
         f.write(f'url = "http://127.0.0.1:{PROXY}/hooks/codex"\nheader = "Authorization: Bearer {HOOK_TOKEN}"\n')
     code, out, err = run_codex_hook(push)
     check(code == 0 and denied(as_json(out)), "codex hook command: prints the deny of /hooks/codex", f"{code} {out!r} {err!r}")
+    # Codex's day is over its warning threshold here, and a session sees the
+    # warning once.
+    code, out, err = run_codex_hook(dict(CXBASE, session_id="019b0000-0000-7000-8000-00000000c0f0",
+                                         hook_event_name="UserPromptSubmit", prompt=PROMPT_MARKER))
+    check(code == 0 and "reported by Codex" in (as_json(out) or {}).get("systemMessage", ""),
+          "codex hook command: prints the warning of a threshold", f"{code} {out!r} {err!r}")
     with open(os.path.join(state, "codex", "hook.curl"), "w") as f:
         f.write('url = "http://127.0.0.1:9/hooks/codex"\nheader = "Authorization: Bearer x"\n')
     open(os.path.join(state, "codex", "hook-block-on-failure"), "w").close()
@@ -625,6 +631,16 @@ with tempfile.TemporaryDirectory() as data_dir:
     check(code == 0 and denied(as_json(out)), "hook command: prints the deny of the endpoint", f"{code} {out!r} {err!r}")
     code, out, _ = run_hook(dict(push, tool_input={"command": "ls"}))
     check(code == 0 and as_json(out) == {}, "hook command: prints {} for a call that goes on", repr(out))
+    # Every form of answer that the endpoint gives passes the command: a
+    # deny whose reason JSON escapes, a stop of a prompt and a warning.
+    code, out, _ = run_hook(dict(push, tool_input={"command": "reason-test"}))
+    reason = ((as_json(out) or {}).get("hookSpecificOutput") or {}).get("permissionDecisionReason", "")
+    check(code == 0 and reason == 'a "quoted" word, a \\ backslash, a / slash,\na line break, a tab\t, \x1b, \x7f and 日本語',
+          "hook command: prints a reason with characters that JSON escapes", repr(out))
+    code, out, _ = run_hook({"session_id": "s-prompt-1", "cwd": "/work/app", "hook_event_name": "UserPromptSubmit",
+                             "prompt": PROMPT_MARKER})
+    check(code == 0 and (as_json(out) or {}).get("decision") == "block" and "stop threshold" in as_json(out)["reason"],
+          "hook command: prints the stop of a prompt", repr(out))
     with open(os.path.join(data_dir, "hook.curl"), "w") as f:
         f.write('url = "http://127.0.0.1:9/hooks/claude-code"\nheader = "Authorization: Bearer x"\n')
     code, out, err = run_hook(push)
