@@ -15,7 +15,9 @@
 #   object, a string of more than 7 MB). The rules then judge by the fields
 #   that it could read. When a rule looked at another one, and none stopped
 #   the call, the answer is the status 400: bin/agent-kit-hook does what the
-#   user chose for a kit that does not answer.
+#   user chose for a kit that does not answer. The answer is an error also
+#   for an input of which the kit can read nothing: one with arrays or
+#   objects nested more than 100 deep (400), or of more than 32 MB (413).
 # - UserPromptSubmit: when the day's work that the agent reported in its
 #   telemetry reaches a threshold that the user set in kit.env, the answer
 #   warns the user, or stops the prompt. Each agent is compared with its
@@ -49,6 +51,7 @@ module Kit
     # What read gives for a value that the kit cannot read (nil is a value
     # that is not there, or null).
     UNREAD = Object.new
+    NOT_READ = 'the body is not the JSON input of a hook, or it is nested too deep for the kit to read'
     UNJUDGED = { 'error' => 'the kit could not read the part of the input that a rule looks at' }.freeze
 
     module_function
@@ -159,16 +162,38 @@ module Kit
       nil
     end
 
+    # Answers an input of which the kit can read nothing with an error, and
+    # counts it as a call that no rule could judge.
+    def unreadable(r, agent, status, reason)
+      day = agent == 'antigravity' ? "#{AG}d:#{Kit.today}:" : Telemetry.day_prefix(agent, Kit.today)
+      record_unread(Nginx::SharedDict[Telemetry::DICT], day, true)
+      answer(r, status, { 'error' => reason })
+    end
+
+    # The agent of a hook's path: "claude-code", "codex" or "antigravity".
+    def agent_of(r)
+      r.uri.split('/').last
+    end
+
+    # A hook's input over client_max_body_size, which nginx does not read.
+    def too_large(r)
+      v = Nginx::Var.new
+      v.kit_api = 'hook'
+      return unless admitted?(r, v)
+
+      unreadable(r, agent_of(r), 413, 'the input of the hook is larger than the kit reads')
+    end
+
     # POST /hooks/claude-code, /hooks/codex and /hooks/antigravity.
     def handle(r)
       v = Nginx::Var.new
       v.kit_api = 'hook'
-      agent = r.uri == '/hooks/codex' ? 'codex' : 'claude-code'
+      agent = agent_of(r)
       return unless admitted?(r, v)
-      return antigravity(r, v) if r.uri == '/hooks/antigravity'
+      return antigravity(r, v) if agent == 'antigravity'
 
       event = read(r, 'hook_event_name')
-      return answer(r, 400, { 'error' => 'the body is not the JSON input of a hook' }) if event.equal?(UNREAD)
+      return unreadable(r, agent, 400, NOT_READ) if event.equal?(UNREAD)
 
       unread = []
       sid = read_or_note(r, [], 'session_id', 'session_id')
@@ -335,7 +360,7 @@ module Kit
     # is wired (hooks.json).
     def antigravity(r, v)
       event = read(r, 'hookEventName')
-      return answer(r, 400, { 'error' => 'the body is not the JSON input of a hook' }) if event.equal?(UNREAD)
+      return unreadable(r, 'antigravity', 400, NOT_READ) if event.equal?(UNREAD)
 
       unread = []
       sid = read_or_note(r, [], 'conversationId', 'conversationId')

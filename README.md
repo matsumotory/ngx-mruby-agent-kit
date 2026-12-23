@@ -351,8 +351,10 @@ object, a string of more than 7 MB. The rules then judge by the values that
 the kit could read. When a rule looks at one that it could not read (`cwd`,
 `command` and so on, or `input`, of which it could not read all), and no rule
 stops the call, the endpoint answers with an error, and the call goes on or
-stops as you chose at setup for the case that ngx_mruby does not answer. The
-dashboard counts these calls.
+stops as you chose at setup for the case that ngx_mruby does not answer. Of an
+input with arrays or objects nested more than 100 deep, or of more than 32 MB,
+the kit reads nothing, so no rule judges the call, and it goes on or stops in
+the same way. The dashboard counts all of these calls.
 
 ### Thresholds of the day
 
