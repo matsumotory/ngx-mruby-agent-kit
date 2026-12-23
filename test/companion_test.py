@@ -651,6 +651,94 @@ with tempfile.TemporaryDirectory() as data_dir:
     check(code == 2 and "did not answer" in err, "hook command: with hook-block-on-failure, it exits 2 to block",
           f"{code} {err!r}")
 
+# --- an input that JSON allows and a Ruby value cannot hold in one place: a
+# surrogate escape without its pair, a name twice in one object, a string of
+# more than 7 MB. The rules judge by the fields that the kit could read.
+HALF, OTHER_HALF = "\ud83d", "\udc00"
+TWICE = "@twice@"
+
+
+def unread_input(tool, tool_input, agent="claude-code", **fields):
+    """Posts a call whose input may hold HALF, OTHER_HALF or TWICE (an
+    object with one name twice)."""
+    payload = {"session_id": "s-unread", "cwd": "/work/app", "hook_event_name": "PreToolUse", "tool_name": tool,
+               "tool_input": tool_input, "tool_use_id": "toolu_01TEST"}
+    payload.update(fields)
+    body = json.dumps(payload).replace(json.dumps(TWICE), '{"a": 1, "a": 2}').encode()
+    st, _, data = request("POST", f"/hooks/{agent}", {"content-type": "application/json",
+                                                      "authorization": f"Bearer {HOOK_TOKEN}"}, body)
+    return st, as_json(data)
+
+
+PUSH = "git push origin main"
+before = summary()["telemetry"]
+unread_cases = [
+    ("Bash", {"command": PUSH, "description": f"push {HALF}"}, {}, "the first half of a pair in the description"),
+    ("Bash", {"command": PUSH, "description": f"{OTHER_HALF} push"}, {}, "the second half of a pair in the description"),
+    ("Bash", {"command": PUSH, "x": TWICE}, {}, "a name twice in an object of another field"),
+    ("Bash", {"command": PUSH}, {"cwd": f"/work/{HALF}"}, "half a pair in the working directory"),
+    ("Bash", {"command": PUSH}, {"session_id": HALF}, "half a pair in the session id"),
+    ("Bash", {"command": PUSH}, {"scratchpad_dir": HALF}, "half a pair in the scratchpad directory"),
+    ("mcp__other__run", {"q": HALF}, {}, "half a pair in the arguments of an MCP tool outside the list"),
+    ("mcp__other__run", {"q": 1}, {"mcp_server": {"name": HALF}}, "half a pair in the name of the MCP server"),
+    ("Write", {"file_path": "/elsewhere/a", "content": f"a {HALF}"}, {}, "half a pair in the content of a file outside the project"),
+    ("NotebookEdit", {"notebook_path": "/elsewhere/a.ipynb", "new_source": HALF}, {}, "half a pair in a notebook outside the project"),
+    ("Write", {"file_path": "/elsewhere/a", "content": "a" * (8 << 20)}, {}, "8 MB of content of a file outside the project"),
+]
+for tool, tool_input, fields, name in unread_cases:
+    st, answer = unread_input(tool, tool_input, **fields)
+    check(st == 200 and denied(answer), f"unread input: {name}, and the rule stops the call", f"{st} {json.dumps(answer)[:200]}")
+st, answer = unread_input("Bash", {"command": PUSH, "description": HALF}, agent="codex")
+check(st == 200 and denied(answer), "unread input: Codex's calls are judged in the same way", f"{st} {json.dumps(answer)}")
+for tool, tool_input, name in [
+        ("Bash", {"command": "ls", "description": HALF}, "a command that no rule stops"),
+        ("mcp__docs__search", {"q": HALF}, "an allowed MCP tool"),
+        ("Write", {"file_path": "/work/app/a", "content": HALF}, "a write in the project"),
+        ("InputTest", {"note": "go"}, "a call whose whole input the rules read")]:
+    st, answer = unread_input(tool, tool_input, session_id=HALF if tool == "Write" else "s-unread")
+    check(st == 200 and answer == {}, f"unread input: {name} goes on", f"{st} {json.dumps(answer)}")
+# A rule that needs what the kit could not read cannot judge the call: the
+# endpoint answers with an error, and the hook command does what the user
+# chose for the case that the kit does not answer.
+for tool, tool_input, fields, name in [
+        ("Bash", {"command": f"echo {HALF}; {PUSH}"}, {}, "the command"),
+        ("InputTest", {"note": "stop", "x": HALF}, {}, "a field that a rule of the user looks for in the input"),
+        ("CwdTest", {}, {"cwd": HALF}, "the working directory that a rule of the user looks at"),
+        ("Bash", {"command": PUSH}, {"tool_name": HALF}, "the name of the tool")]:
+    st, answer = unread_input(tool, tool_input, **fields)
+    check(st == 400 and "could not read" in (answer or {}).get("error", ""),
+          f"unread input: when the kit could not read {name}, the answer is an error", f"{st} {json.dumps(answer)}")
+st, answer = unread_input("InputTest", {"note": "stop"})
+check(st == 200 and denied(answer), "unread input: the same rule stops a call that the kit could read", json.dumps(answer))
+after = summary()["telemetry"]
+check(after["day"].get("input_unread", 0) - before["day"].get("input_unread", 0) == 17
+      and after["codex_day"].get("input_unread") == 1,
+      "unread input: the day counts the calls whose input the kit could not read in full", json.dumps(after["day"]))
+check(after["day"].get("input_unjudged") == 4 and after["day"].get("input_unjudged_at")
+      and after["codex_day"].get("input_unjudged") == 0,
+      "unread input: the day counts the calls that a rule could not judge", json.dumps(after["day"]))
+with tempfile.TemporaryDirectory() as data_dir:
+    with open(os.path.join(data_dir, "hook.curl"), "w") as f:
+        f.write(f'url = "http://127.0.0.1:{PROXY}/hooks/claude-code"\nheader = "Authorization: Bearer {HOOK_TOKEN}"\n')
+
+    def run_unread(command):
+        p = subprocess.run([HOOK, "claude-code"], capture_output=True, timeout=20,
+                           env=dict(os.environ, CLAUDE_PLUGIN_DATA=data_dir),
+                           input=json.dumps({"session_id": "s-unread", "cwd": "/work/app", "hook_event_name": "PreToolUse",
+                                             "tool_name": "Bash", "tool_input": command}).encode())
+        return p.returncode, p.stdout.decode(), p.stderr.decode()
+
+    code, out, _ = run_unread({"command": HALF})
+    check(code == 0 and out == "", "unread input: the hook command lets a call that no rule could judge go on by default",
+          f"{code} {out!r}")
+    open(os.path.join(data_dir, "hook-block-on-failure"), "w").close()
+    code, out, err = run_unread({"command": HALF})
+    check(code == 2 and "answered the hook with an error" in err,
+          "unread input: and stops it when set to block, saying that the kit did answer", f"{code} {out!r} {err!r}")
+    code, out, _ = run_unread({"command": "ls", "description": HALF})
+    check(code == 0 and as_json(out) == {}, "unread input: a call that the rules could judge goes on, also when set to block",
+          f"{code} {out!r}")
+
 # --- the dashboard names the estimate as such
 st, _, page = request("GET", "/")
 st2, _, script = request("GET", "/dashboard/app.js")

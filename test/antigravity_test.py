@@ -353,6 +353,27 @@ tel = summary()["telemetry"]
 check(row(tel["sessions"], SID) is None and all(c["session"] != SID for c in tel["stopped_calls"]),
       "record: Antigravity CLI's calls are kept apart from what Claude Code reports")
 
+# --- an input that JSON allows and the kit cannot read whole (see
+# test/companion_test.py): the rules judge by the fields that it could read
+HALF = "\ud83d"
+before = summary()["antigravity"]["day"]
+st, answer = pre_tool("s-unread", "run_command", {"CommandLine": "git push origin main", "x": HALF})
+check(st == 200 and (answer or {}).get("decision") == "deny", "unread input: the rule reads the command beside a field that cannot be read",
+      f"{st} {json.dumps(answer)}")
+st, answer = pre_tool("s-unread", "run_command", {"CommandLine": "git push origin main"}, cwd=f"/workspace/{HALF}")
+check(st == 200 and (answer or {}).get("decision") == "deny", "unread input: the rule reads the command when the working directory cannot be read",
+      f"{st} {json.dumps(answer)}")
+st, answer = pre_tool("s-unread", "view_file", {"AbsolutePath": HALF})
+check(st == 200 and answer == {"decision": "allow"}, "unread input: a call that no rule looks at goes on", f"{st} {json.dumps(answer)}")
+st, answer = pre_tool("s-unread", "run_command", {"CommandLine": f"echo {HALF}; git push origin main"})
+check(st == 400 and "could not read" in (answer or {}).get("error", ""),
+      "unread input: when the kit could not read the command, the answer is an error", f"{st} {json.dumps(answer)}")
+st, answer = pre_tool("s-unread", HALF, {"CommandLine": "git push origin main"})
+check(st == 400, "unread input: when the kit could not read the tool's name, the answer is an error", f"{st} {json.dumps(answer)}")
+day = summary()["antigravity"]["day"]
+check(day.get("input_unread") == 5 and day.get("input_unjudged") == 2 and day.get("input_unjudged_at")
+      and day["calls"] - before["calls"] == 5, "unread input: the day counts these calls", json.dumps(day))
+
 # --- bin/agent-kit-hook antigravity, as the plugin's hooks.json runs it
 HOOK = os.path.join(ROOT, "bin", "agent-kit-hook")
 with tempfile.TemporaryDirectory() as state:

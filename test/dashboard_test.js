@@ -318,6 +318,32 @@ const fixture = (p) => p.clock && summary(Math.floor(p.clock.now / 1000));
     check(mcp.length === 0, "MCP stops older than an hour are not items");
   }
   {
+    // The calls whose input the kit could not read in full are counted in
+    // the line of the day, and those that a rule could not judge are an item
+    // for an hour.
+    const p = load({ answer: () => summary(Math.floor(p.clock.now / 1000), (s) => {
+      Object.assign(s.telemetry.day, { input_unread: 3, input_unjudged: 2, input_unjudged_at: s.generated_at - 120 });
+      s.antigravity = { truncated: false, day: { date: "d", calls: 21, denied: 0, input_unread: 1, input_unjudged: 1,
+        input_unjudged_at: s.generated_at - 4000 }, sessions: [{ id: "a", project: null, calls: 21, denied: 0,
+        first: s.generated_at - 5000, last: s.generated_at - 60, tools_by_name: [] }], stopped_calls: [] };
+      return s;
+    }) });
+    await advance(p.clock, 0);
+    const texts = p.el("attention-list").children.map((li) => li.textContent).filter((t) => t.includes("could not judge"));
+    check(texts.length === 1 && texts[0].startsWith("Warning: ") && texts[0].includes("2 tool calls of Claude Code"),
+      "calls that a rule could not judge are one item for an hour, with their count and agent", JSON.stringify(texts));
+    check(p.el("tel-day-more").textContent.includes("could not read the whole input of 3 tool calls"),
+      "the line of the day counts the calls whose input the kit could not read in full", p.el("tel-day-more").textContent);
+    check(p.el("ag-day").textContent.includes("could not read the whole input of 1 tool call."),
+      "and so does the line of Antigravity CLI's day", p.el("ag-day").textContent);
+  }
+  {
+    const p = load({ answer: () => fixture(p) });
+    await advance(p.clock, 0);
+    check(!p.el("tel-day-more").textContent.includes("could not read"), "without such a call, the line of the day does not mention them",
+      p.el("tel-day-more").textContent);
+  }
+  {
     // The list of stops is full (20) and all of it is recent: older stops may
     // be missing from it, so the count is "at least".
     const p = load({ answer: () => summary(Math.floor(p.clock.now / 1000), (s) => {
