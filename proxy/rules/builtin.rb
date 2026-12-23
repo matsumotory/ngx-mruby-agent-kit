@@ -80,6 +80,26 @@ module Kit
         end
       end
 
+      # True when the list allows the MCP tool <server>__<tool>: an entry
+      # server__tool allows that tool, and an entry server every tool of the
+      # server. server is the name that the agent gave, or "": Claude Code
+      # writes "_" in a tool's name for each character of the server's name
+      # that is not a letter, a digit, "_" or "-" (its MCP page). Without
+      # that name, docs__x__y may be the tool x__y of docs or the tool y of
+      # docs__x, so only an entry of its own allows it.
+      def mcp_allowed?(tool, server, list)
+        return true if list.include?(tool)
+
+        servers = list.reject { |entry| entry.include?('__') }
+        if server.empty?
+          parts = tool.split('__', -1)
+          parts.length == 2 && servers.include?(parts[0])
+        else
+          name = server.gsub(/[^A-Za-z0-9_-]/, '_')
+          servers.include?(name) && tool.start_with?("#{name}__")
+        end
+      end
+
       # The path without "." and "..", or nil for a relative path.
       def normalize(path)
         return nil unless path.start_with?('/')
@@ -120,12 +140,10 @@ module Kit
       next nil unless call.mcp?
 
       allowed = setting('AGENT_KIT_MCP_ALLOW').split(',').map(&:strip).reject(&:empty?)
-      ok = allowed.any? do |a|
-        call.tool == "mcp__#{a}" || (!a.include?('__') && call.tool.start_with?("mcp__#{a}__"))
-      end
-      unless ok
-        "The MCP tool #{call.tool} is not in the allow-list of ngx-mruby-agent-kit (AGENT_KIT_MCP_ALLOW), " \
-          'so the rule mcp-allow-list stopped it. Ask the user to add it to the list if it is needed.'
+      tool = call.tool.sub(/\Amcp__/, '')
+      unless Builtin.mcp_allowed?(tool, call.mcp_server, allowed)
+        "The MCP tool #{call.tool} is not in the allow-list of ngx-mruby-agent-kit, so the rule mcp-allow-list " \
+          "stopped it. If it is needed, ask the user to add #{tool} or its server to AGENT_KIT_MCP_ALLOW."
       end
     end
 

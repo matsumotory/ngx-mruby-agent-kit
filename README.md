@@ -285,6 +285,15 @@ rules add to them. The built-in rules (`proxy/rules/builtin.rb`):
 | `mcp-allow-list` | an MCP tool whose server (`docs`) or tool (`docs__search`) is not in `AGENT_KIT_MCP_ALLOW` | no: it needs your list, and with an empty list it stops every MCP tool |
 | `no-write-outside-project` | `Write`, `Edit`, `MultiEdit` and `NotebookEdit` of a file outside the session's working directory and its scratchpad | no: Claude Code already asks before it edits a file outside its working directories ([permissions](https://code.claude.com/docs/en/permissions)); turn it on to stop such writes also in modes that do not ask |
 
+`mcp-allow-list` compares the names of servers whole: `docs` in the list
+does not allow a server named `docs__extra`. Claude Code 2.1.274 and later
+tell the hook the server of a tool. Without that (an older version, or
+Codex), the tool's name `docs__extra__run` does not say whether the server is
+`docs` or `docs__extra`, so such a tool runs only with an entry of its own.
+The rule compares names only: a server that a repository defines in its
+`.mcp.json` under a name of your list passes it, so look at such a server
+before you approve it in Claude Code.
+
 The rules are a help against a slip of the agent, not a barrier: they read
 the text of a call before it runs. `no-push-to-main` finds the push in the
 usual forms of a shell command (after `;` or `&&`, in a subshell or a
@@ -1147,7 +1156,7 @@ does not document the form of a key, so the proxy does not check it.
 | `AGENT_KIT_CONTROL_TOKEN` | the token of the control endpoint `POST /api/reset`, generated on the first run |
 | `AGENT_KIT_HOOK_TOKEN` | the token of the hook endpoint, generated on the first run; the subscription setup copies it into the plugin's data directory |
 | `AGENT_KIT_RULES` | the built-in rules in force, separated by commas (`no-push-to-main` by default; `none` for none) |
-| `AGENT_KIT_MCP_ALLOW` | for `mcp-allow-list`: the MCP servers and tools (`server__tool`) that may run, separated by commas |
+| `AGENT_KIT_MCP_ALLOW` | for `mcp-allow-list`: the MCP servers (`server`, a name without `__`) and tools (`server__tool`) that may run, separated by commas |
 | `AGENT_KIT_DAY_WARN_TOKENS`, `AGENT_KIT_DAY_STOP_TOKENS` | thresholds of the prompts in the day's tokens that the agent reported, each agent's day apart |
 | `AGENT_KIT_DAY_WARN_COST_USD`, `AGENT_KIT_DAY_STOP_COST_USD` | thresholds of the prompts in the day's estimated cost that the agent reported, in US dollars |
 | `AGENT_KIT_PLAN_WARN_PERCENT`, `AGENT_KIT_PLAN_STOP_PERCENT` | thresholds of Claude Code's prompts on the used share of its plan's five-hour or seven-day window, from 1 to 100 (the plan usage option) |
