@@ -129,6 +129,7 @@ module Kit
     # Why a server was marked.
     NOT_READABLE = 'that is not one JSON text, or that gives a member twice where the kit reads it'
     TOO_LARGE = "larger than the #{LIST_MAX} that the kit reads"
+    UNSEARCHED = 'that is too large for the kit to look for a list in it, while an agent waited for one'
     TOO_MANY = "with more than #{TOOLS_MAX} tools, which the kit does not read"
     MORE_LISTS = "after #{STREAM_LISTS} on its stream: more lists than the kit reads there"
     LEFT_OPEN = 'a response that was streaming in when a worker of nginx ended'
@@ -413,8 +414,11 @@ module Kit
 
     # The header filter of the inner server block: lets a response go on, or
     # names in X-Accel-Redirect the location of the outer block that answers
-    # in its place; nginx then drops the response's body. What an agent waits
-    # for (X-Kit-Mcp-Kind, which admit set) decides what counts as an answer:
+    # in its place; nginx then drops the response's body. The outer block
+    # sends X-Kit-Mcp with what the agent waits for (kit_mcp_kind, which admit
+    # set) and the id of its request, under which the reason of a refusal
+    # waits for refused. What the agent waits for decides what counts as an
+    # answer:
     #
     # - a request: JSON or an event stream;
     # - a GET: an event stream; anything else is what a server without one
@@ -430,7 +434,7 @@ module Kit
       h = r.headers_out
       status = v.status.to_i
       type = r.content_type.to_s.split(';')[0].to_s.strip.downcase
-      kind = v.http_x_kit_mcp_kind.to_s
+      kind, id = Kit.header(r.headers_in, 'X-Kit-Mcp').split(' ')
       challenge = Kit.header(h, 'WWW-Authenticate')
       if status == 401 && challenge.downcase.include?('resource_metadata')
         mark(r.uri.split('/').last.to_s, 'oauth', { 'at' => Time.now.to_i })
@@ -441,23 +445,23 @@ module Kit
       # The outer block holds a JSON list until its end (nginx.conf).
       list = r.uri.start_with?('/__kit/mcp-list/')
       h['X-Accel-Buffering'] = list && type == 'application/json' ? 'yes' : 'no'
-      return refuse(h, status == 504 ? 504 : 502, 'did not answer') unless v.upstream_header_time.to_s =~ /[0-9]\z/
+      return refuse(h, id, status == 504 ? 504 : 502, 'did not answer') unless v.upstream_header_time.to_s =~ /[0-9]\z/
 
       if status >= 300 && status < 400
-        return refuse(h, 502, "redirects to #{redirect_target(v.upstream_http_location.to_s)}. Register the URL that it " \
+        return refuse(h, id, 502, "redirects to #{redirect_target(v.upstream_http_location.to_s)}. Register the URL that it " \
                               'answers at (agent-kit-mcp remove, then add, or connect again)')
       end
       unless encoding(h).empty? || (@servers[r.uri.split('/').last.to_s] || {})['allow_unpinned']
         # The request accepts no encoding, and the kit cannot read a list
         # in one.
-        return refuse(h, status >= 400 ? status : 502, "answered #{status} with a compressed response")
+        return refuse(h, id, status >= 400 ? status : 502, "answered #{status} with a compressed response")
       end
       if list && status < 400 && v.sent_http_content_length.to_s.to_i > LIST_BYTES
         # The agent of a server that allows tools that are not pinned gets
         # it in chunks: nginx then passes it on as it comes.
         return h.delete('Content-Length') if (@servers[r.uri.split('/').last.to_s] || {})['allow_unpinned']
 
-        return refuse(h, 502, "answered with a list #{TOO_LARGE}")
+        return refuse(h, id, 502, "answered with a list #{TOO_LARGE}")
       end
       sse = type == 'text/event-stream'
       return if sse || (type == 'application/json' && (kind != 'get' || status >= 400))
@@ -466,19 +470,20 @@ module Kit
 
       named = type.empty? ? 'without a Content-Type' : "with #{type.gsub(%r{[^a-z0-9.+/_-]}, '?')[0, 80]}"
       if status >= 400
-        refuse(h, status, "answered #{status} #{named}")
+        refuse(h, id, status, "answered #{status} #{named}")
       elsif kind == 'get'
-        refuse(h, 405, "answered a GET #{named} instead of an event stream")
+        refuse(h, id, 405, "answered a GET #{named} instead of an event stream")
       elsif kind == 'delete'
         h['X-Accel-Redirect'] = '@kit_mcp_deleted'
       elsif kind == 'notice' || status == 202
         h['X-Accel-Redirect'] = '@kit_mcp_accepted'
       else
-        refuse(h, 502, "answered #{status} #{named} instead of JSON or an event stream")
+        refuse(h, id, 502, "answered #{status} #{named} instead of JSON or an event stream")
       end
     rescue StandardError => e
       Nginx.errlogger Nginx::LOG_ERR, "agent kit: the MCP gate raised #{e.class}"
-      refuse(r.headers_out, 502, 'sent a response that the kit could not judge')
+      id = Kit.header(r.headers_in, 'X-Kit-Mcp').split(' ')[1]
+      refuse(r.headers_out, id, 502, 'sent a response that the kit could not judge')
     end
 
     # The Content-Encoding of a response, empty for none.
@@ -487,10 +492,13 @@ module Kit
       e == 'identity' ? '' : e
     end
 
-    def refuse(h, status, why)
+    # The status and the reason go through the shared memory and not in
+    # headers, which nginx could mix with those of the server.
+    def refuse(h, id, status, why)
       h['X-Accel-Redirect'] = '@kit_mcp_refused'
-      h['X-Kit-Status'] = status.to_s
-      h['X-Kit-Why'] = why
+      Nginx::SharedDict[DICT].set("why:#{id}", JSON.generate([status, why]), 60)
+    rescue Nginx::SharedDict::FullError => e
+      Nginx.errlogger Nginx::LOG_ERR, "agent kit: the MCP dictionary is full: #{e.message}"
     end
 
     # Where a redirect leads, by scheme and host: the path or the query may
@@ -506,9 +514,9 @@ module Kit
     # response that the gate did not let through.
     def refused(r)
       v = Nginx::Var.new
-      status = v.upstream_http_x_kit_status.to_i
-      status = 502 if status < 400 || status > 599
-      reason = v.upstream_http_x_kit_why.to_s
+      key = "why:#{v.request_id}"
+      status, reason = parse(Nginx::SharedDict[DICT].get(key)) || [502, 'sent a response that the kit did not pass on']
+      Nginx::SharedDict[DICT].delete(key)
       kept_back(r.store[:mcp], reason) if status == 502 && reason != 'did not answer'
       why = "ngx-mruby-agent-kit did not pass on a response of the MCP server #{r.store[:mcp]}: the server #{reason}."
       out = r.headers_out
@@ -767,7 +775,7 @@ module Kit
       return unless st[:list] || (body.size > 0 && awaited_since?(st))
 
       why = if body.truncated?
-              "a JSON response #{TOO_LARGE}"
+              "a JSON response #{st[:list] ? TOO_LARGE : UNSEARCHED}"
             elsif body.content_encoding.nil?
               read_answer(r, body, body.size, 'a JSON response')
             end
@@ -849,8 +857,11 @@ module Kit
       if before - shown > st[:gap].to_i
         st[:gap] = before - shown
         if waits || st[:was] || asked(st[:mcp]) != st[:asked]
-          large = !v.mruby_event_oversize.to_s.empty?
-          unread(r, large ? "an event #{TOO_LARGE}" : 'an event that got its name after its data')
+          unread(r, if v.mruby_event_oversize.to_s.empty?
+                      'an event that got its name after its data'
+                    else
+                      "an event #{st[:list] ? TOO_LARGE : UNSEARCHED}"
+                    end)
         end
       end
       st[:count] = count
