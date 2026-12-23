@@ -169,6 +169,8 @@ class Handler(BaseHTTPRequestHandler):
 
     def remember(self, body=b""):
         with LOCK:
+            # A test may end the fixed answer once it sees this request.
+            self.answer = STATE["answer"]
             STATE["last"] = {"method": self.command, "path": self.path,
                              "headers": {k.lower(): v for k, v in self.headers.items()},
                              "body_bytes": len(body)}
@@ -202,7 +204,7 @@ class Handler(BaseHTTPRequestHandler):
 
     def fixed(self):
         """Sends the answer that /__mock/answer set for this method, if any."""
-        a = STATE["answer"]
+        a = self.answer
         if self.path.split("?", 1)[0] != "/mcp" or a.get("method") != self.command:
             return False
         headers = list((a.get("headers") or {}).items())

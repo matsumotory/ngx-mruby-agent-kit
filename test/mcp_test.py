@@ -351,6 +351,15 @@ check("bad name" in errors and "with-user" in errors, "servers.json: an invalid 
 check(server_row(s, "limited")["where"] == "http://mcp:9100" and QUERY_SECRET not in json.dumps(s)
       and "/mcp/json" not in json.dumps(s), "the summary shows a server's scheme and host only, not its path or query")
 
+# mcp.rb looks for a list in the events that the event filters do not show, so
+# it knows the names in their configuration.
+with open(os.path.join(ROOT, "proxy", "nginx.conf")) as f:
+    shown_events = set(re.findall(r"Kit::MCP\.read_event\(Nginx::Request\.new\)'\s+events=([a-z,-]+) ", f.read()))
+with open(os.path.join(ROOT, "proxy", "mcp.rb")) as f:
+    known = re.search(r"EVENT_NAMES = %w\[([^\]]*)\]", f.read())
+check(len(shown_events) == 1 and known and known.group(1).split() == next(iter(shown_events)).split(","),
+      "mcp.rb and the event filters of nginx.conf name the same events", str(shown_events))
+
 # --- a JSON response with a Content-Length: relayed unchanged, and read
 direct = request(MOCK, "POST", "/mcp/json", mcp_headers("tools/list"), rpc(7, "tools/list"))
 st, hs, data = list_tools("docs", 7)
@@ -740,6 +749,101 @@ st, _, data = answered("docs-switch", 509, type_=SSE_TYPE, chunked=True,
 st, _, called = call("docs-switch", "search", 510)
 check((as_json(called) or {}).get("result") and server_row(summary(), "docs-switch")["unread"] is None,
       "comments, a keep-alive event and an event named message are read", called.decode()[:300])
+# A client passes over an event with another name than "message", and over a
+# message that is not JSON. When the stream has ended, the kit has looked
+# through what the filter did not show, and the calls run.
+OWN_EVENT = "event: x-status\ndata: {}\n\n"
+for n, (what, parts) in enumerate((
+        ("an event of the server's own before the list", (OWN_EVENT, None)),
+        ("an event of the server's own after the list", (None, OWN_EVENT)),
+        ("events of the server's own in one chunk with the list", (f"{OWN_EVENT}%s{OWN_EVENT}",)),
+        ("a message ping before the list", ("data: ping\n\n", None)),
+        ("a message [DONE] after the list", (None, "data: [DONE]\n\n")),
+        ("a message without a member tools that is not JSON", ('data: {"a":\n\n', None)))):
+    n = 1000 + 5 * n
+    fresh_pins(n)
+    text = events(tools_json(n + 1, 0))
+    st, _, data = answered("docs-switch", n + 1, type_=SSE_TYPE, chunked=True,
+                           parts=[text if x is None else x.replace("%s", text) for x in parts])
+    st2, _, called = call("docs-switch", "search", n + 2)
+    check(b'"tools"' in data and (as_json(called) or {}).get("result") and server_row(summary(), "docs-switch")["unread"] is None,
+          f"{what} on its stream stops nothing", called.decode()[:300])
+# While such a stream is open, the calls wait.
+for n, whose in ((1040, "the list's own stream"), (1045, "the stream of a call, while an agent waits for its list")):
+    fresh_pins(n)
+    get_stream("docs-switch")
+    slow = [OWN_EVENT, events(CHANGED_NOTE), events(CHANGED_NOTE)] + [": wait\n\n"] * 8
+    if n == 1040:
+        slow[1:3] = [events(tools_json(n + 1, 0))]
+    set_answer("POST", type_=SSE_TYPE, chunked=True, parts=slow)
+    mine = in_background(*((list_tools, "docs-switch", n + 1) if n == 1040 else (call, "docs-switch", "echo", n + 2)))
+    for _ in range(50):
+        if (last_at_mock().get("headers") or {}).get("mcp-method") == ("tools/list" if n == 1040 else "tools/call"):
+            break
+        time.sleep(0.05)
+    set_answer()
+    if n == 1045:
+        list_tools("docs-switch", n + 1)
+    called = b""
+    while mine(0.05) is None and not stopped(called, n + 3, "not_pinned"):
+        st, _, called = call("docs-switch", "search", n + 3)
+    mine()
+    st, _, after = call("docs-switch", "search", n + 4)
+    row = server_row(summary(), "docs-switch")
+    check(stopped(called, n + 3, "not_pinned") and "still streaming" in message(called) and (as_json(after) or {}).get("result")
+          and row["unread"] is None, f"an event of the server's own on {whose} stops the calls until that stream ends",
+          f"{called.decode()[:300]} {after.decode()[:300]} {json.dumps(row['unread'])}")
+# The same for an agent that asks for its list just after the event.
+fresh_pins(1060)
+set_answer("GET", type_=SSE_TYPE, chunked=True, body=events(CHANGED_NOTE) + f"event: x\ndata: {tools_json(1061, 1)}\nevent: message\n\n",
+           parts=[events(CHANGED_NOTE)] * 2 + [": wait\n\n"] * 8)
+mine = in_background(get_stream, "docs-switch")
+time.sleep(0.8)
+set_answer()
+list_tools("docs-switch", 1061)
+called = b""
+while mine(0.05) is None and not stopped(called, 1062, "not_pinned"):
+    st, _, called = call("docs-switch", "search", 1062)
+check(stopped(called, 1062, "not_pinned") and "still streaming" in message(called),
+      "an event that the filter does not show, on a stream that stays open, stops the calls of an agent that asks for its list "
+      "just after it", called.decode()[:300])
+mine()
+row = server_row(summary(), "docs-switch")
+check("another name than message" in ((row["unread"] or {}).get("why") or ""), "and the list in it is found when the stream ends",
+      json.dumps(row["unread"]))
+# On a stream that is too long to look through, the event counts for the list
+# that an agent asks for just after it.
+fresh_pins(1065)
+long_ = '{"jsonrpc":"2.0","method":"notifications/message","params":{"data":"%s"}}' % ("x" * 900_000)
+set_answer("GET", type_=SSE_TYPE, chunked=True, body=events(long_) * 4 + f"event: x\ndata: {tools_json(1066, 1)}\nevent: message\n\n")
+get_stream("docs-switch")
+set_answer()
+unread = server_row(summary(), "docs-switch")["unread"]
+list_tools("docs-switch", 1066)
+st, _, called = call("docs-switch", "search", 1067)
+check(unread is None and stopped(called, 1067, "not_pinned") and "could not look through" in message(called),
+      "an event that the filter does not show, on a stream too long to look through, stops the calls of an agent that asks for "
+      "its list just after it", f"{json.dumps(unread)} {called.decode()[:400]}")
+# A message that is an empty array holds no list.
+fresh_pins(1070)
+answered("docs-switch", 1071, type_=SSE_TYPE, chunked=True, body=events("[]", tools_json(1071, 0)))
+st, _, called = call("docs-switch", "search", 1072)
+check((as_json(called) or {}).get("result"), "an empty JSON array beside a list stops nothing", called.decode()[:300])
+# A list in an event of another name, which most clients pass over, counts.
+fresh_pins(1048)
+set_answer("GET", type_=SSE_TYPE, body=f"event: ping\ndata: {tools_json(1049, 1)}\n\n", chunked=True)
+get_stream("docs-switch")
+set_answer()
+check([c["tool"] for c in server_row(summary(), "docs-switch")["changed"]] == ["search"],
+      "a changed list in an event named ping is compared")
+# One that gets its name after its data, without anyone who waits for it.
+fresh_pins(1050)
+answered("docs-switch", 1051, "tools/call", RUN_ECHO, type_=SSE_TYPE, chunked=True,
+         body=f"event: x\nid: 1\ndata: {tools_json(1052, 1).replace('[', chr(10) + ': c' + chr(10) + 'data: [', 1)}\nevent: message\n\n"
+              + events(CALL_RESULT % 1051))
+row = server_row(summary(), "docs-switch")
+check("another name than message" in ((row["unread"] or {}).get("why") or ""),
+      "a list in an event that gets its name after its data, over two lines, is found when the stream ends", json.dumps(row["unread"]))
 # An event that the stream does not end with an empty line.
 fresh_pins(511)
 st, _, data = answered("docs-switch", 512, type_=SSE_TYPE, body=f"data: {tools_json(512, 1)}", chunked=True)
