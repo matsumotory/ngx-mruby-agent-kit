@@ -31,6 +31,10 @@ module Kit
     # run_command with CommandLine).
     ANTIGRAVITY_SHELL = 'run_command'
     ANTIGRAVITY_COMMAND = 'CommandLine'
+    # The tools of Claude Code that run a shell command in the field command
+    # (Bash is Codex's name as well). Monitor also watches a WebSocket, then
+    # without a command.
+    SHELL_TOOLS = %w[Bash PowerShell Monitor].freeze
 
     # One tool call, as the PreToolUse hook gives it. The input is read in
     # memory only; the kit never stores or logs it. agent is "claude-code",
@@ -92,10 +96,11 @@ module Kit
         @agent == 'antigravity'
       end
 
-      # True for a call that runs a shell command: Bash or PowerShell of
-      # Claude Code (Bash of Codex), run_command of Antigravity CLI.
+      # True for a call that runs a shell command: Bash, PowerShell or
+      # Monitor of Claude Code (Bash of Codex), run_command of Antigravity
+      # CLI.
       def shell?
-        antigravity? ? @tool == ANTIGRAVITY_SHELL : %w[Bash PowerShell].include?(@tool)
+        antigravity? ? @tool == ANTIGRAVITY_SHELL : SHELL_TOOLS.include?(@tool)
       end
 
       # The command of a shell call (see shell?), or "".

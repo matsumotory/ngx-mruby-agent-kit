@@ -281,13 +281,21 @@ rules add to them. The built-in rules (`proxy/rules/builtin.rb`):
 
 | Rule | Stops | In force by default |
 |---|---|---|
-| `no-push-to-main` | `git push` (Bash or PowerShell) that names `main` or `master` as the branch to write, also in a refspec such as `HEAD:main` | yes: Claude Code has no setting of its own for it, and an agent rarely needs to write those branches |
+| `no-push-to-main` | `git push` (Bash, PowerShell or Monitor) that names `main` or `master` as the branch to write, also in a refspec such as `HEAD:main` | yes: Claude Code has no setting of its own for it, and an agent rarely needs to write those branches |
 | `mcp-allow-list` | an MCP tool whose server (`docs`) or tool (`docs__search`) is not in `AGENT_KIT_MCP_ALLOW` | no: it needs your list, and with an empty list it stops every MCP tool |
 | `no-write-outside-project` | `Write`, `Edit`, `MultiEdit` and `NotebookEdit` of a file outside the session's working directory and its scratchpad | no: Claude Code already asks before it edits a file outside its working directories ([permissions](https://code.claude.com/docs/en/permissions)); turn it on to stop such writes also in modes that do not ask |
 
-`no-push-to-main` reads the command only: a plain `git push` while the
-current branch is `main` is not stopped, and a command that only mentions
-`git push origin main` (in `echo`, for instance) is.
+The rules are a help against a slip of the agent, not a barrier: they read
+the text of a call before it runs. `no-push-to-main` finds the push in the
+usual forms of a shell command (after `;` or `&&`, in a subshell or a
+substitution, over several lines, with the path of `git`). It does not see
+the branch when the command does not name it: a plain `git push` while the
+current branch is `main`, `git push --all`, a variable, an alias or a script.
+A command that only mentions `git push origin main` (in `echo`, for instance)
+is stopped too. To keep every push off a branch, set that in the repository,
+where it holds for whoever pushes: on GitHub, a
+[ruleset](https://docs.github.com/en/repositories/configuring-branches-and-merges-in-your-repository/managing-rulesets/about-rulesets)
+that requires a pull request for the branch.
 
 `AGENT_KIT_RULES` in `kit.env` names the built-in rules in force. Your own
 rules go into `*.rb` files in the directory `rules` of the kit's state
@@ -305,8 +313,9 @@ The block gets the call (`tool`, `input`, `command`, `file_path`, `cwd`,
 `session`, `scratchpad`, `mcp_server`, `mcp?`, and `agent`, `shell?` and
 `antigravity?`) and returns a reason to stop it, or `nil`. The same rules
 decide the calls of Antigravity CLI (below), whose tools have other names:
-`shell?` is true for Claude Code's `Bash` and `PowerShell` and for
-Antigravity CLI's `run_command`, and `command` reads the command of either.
+`shell?` is true for Claude Code's `Bash`, `PowerShell` and `Monitor` (since
+0.2.0) and for Antigravity CLI's `run_command`, and `command` reads the
+command of either.
 `mcp-allow-list` and `no-write-outside-project` look at Claude Code's tool
 names only. The reason is shown on the dashboard, so it should not copy
 the command or the file. A file that does not load is skipped and listed

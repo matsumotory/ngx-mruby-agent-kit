@@ -6,24 +6,69 @@ module Kit
     module Builtin
       module_function
 
-      # The words of a shell command, without surrounding quotes.
-      def words(segment)
-        segment.strip.split(/\s+/).map { |w| w.sub(/\A["']/, '').sub(/["']\z/, '') }
+      # What stands between two commands: the operators, the brackets of a
+      # subshell or a substitution, and the line break. The "&" of a
+      # redirection (2>&1, &>) is not one.
+      BETWEEN = /[;|()\n]|(?<![<>])&(?!>)/
+      BETWEEN_SH = /[;|()\n`]|(?<![<>])&(?!>)/
+
+      # The commands of a command line. A line that ends with a backslash goes
+      # on in the next one, in PowerShell one that ends with a backquote. The
+      # name of the tool does not always say which shell runs the line, so a
+      # line with a backquote is read in both ways.
+      def commands(line)
+        list = line.gsub(/\\\r?\n/, '').split(BETWEEN_SH)
+        line.include?('`') ? list + line.gsub(/`\r?\n/, ' ').gsub('`', '').split(BETWEEN) : list
+      end
+
+      # The words of a command, without quotes, redirections and the braces
+      # of a block.
+      def words(command)
+        out = []
+        file = false # the next word is the file of a redirection such as ">"
+        command.split(/\s+/).each do |w|
+          if file
+            file = false
+          elsif w !~ /[<>&"'{}]/
+            out << w unless w.empty?
+          else
+            file = true if w =~ /[<>]&?\z/
+            next if w =~ /\A[0-9]*[<>&]/
+
+            w = w.sub(/[<>&].*\z/, '').gsub(/["']/, '').sub(/\A\{+/, '')
+            w = w.sub(/\}+\z/, '') unless w.include?('{')
+            out << w unless w.empty?
+          end
+        end
+        out
+      end
+
+      # True for git, also with its path, as \git and as git.exe.
+      def git?(word)
+        name = word.split(%r{[/\\]}).last.to_s.downcase
+        name == 'git' || name == 'git.exe'
       end
 
       # The branch that a refspec of git push writes: the part after ":",
-      # without "+" and "refs/heads/".
+      # without "+" and "refs/heads/" or "heads/".
       def destination(refspec)
         dst = refspec.include?(':') ? refspec.split(':', -1).last.to_s : refspec
-        dst.sub(/\A\+/, '').sub(%r{\Arefs/heads/}, '')
+        dst.gsub('\\', '').sub(/\A\+/, '').sub(%r{\A(refs/)?heads/}, '')
       end
 
-      # True when a segment of the command runs git push with a refspec
-      # whose destination is one of branches.
-      def push_to?(command, branches)
-        command.split(/;|&&|\|\||\||\n/).any? do |segment|
-          w = words(segment)
-          g = w.index('git')
+      # True when a command of the line runs git push with a refspec whose
+      # destination is one of branches. It reads the text only: not the value
+      # of a variable, an alias, a script, or the branch that git would choose.
+      # A line of more commands than an Array can hold raises ArgumentError.
+      def push_to?(line, branches)
+        return false unless line.include?('push')
+
+        commands(line).any? do |command|
+          next false unless command.include?('push')
+
+          w = words(command)
+          g = nil
+          w.each_with_index { |x, i| g ||= i if git?(x) }
           next false unless g
 
           rest = w[(g + 1)..-1] || []
@@ -59,9 +104,14 @@ module Kit
            'Stops git push that names main or master as the branch to write (Claude Code, Codex and Antigravity CLI)' do |call|
       next nil unless call.shell?
 
-      if Builtin.push_to?(call.command, %w[main master])
-        'git push to main or master is stopped by the rule no-push-to-main of ngx-mruby-agent-kit. ' \
-          'Push a topic branch and open a pull request, or ask the user to push.'
+      begin
+        if Builtin.push_to?(call.command, %w[main master])
+          'git push to main or master is stopped by the rule no-push-to-main of ngx-mruby-agent-kit. ' \
+            'Push a topic branch and open a pull request, or ask the user to push.'
+        end
+      rescue ArgumentError
+        'The command is too long for the rule no-push-to-main of ngx-mruby-agent-kit to read, and has the word push. ' \
+          'Run it in parts, or from a file.'
       end
     end
 
