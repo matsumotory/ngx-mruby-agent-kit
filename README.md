@@ -1196,6 +1196,8 @@ proxy stops.
 
 ## Security
 
+To report a vulnerability, see [SECURITY.md](SECURITY.md).
+
 The proxy listens on 127.0.0.1 only. It refuses a request whose `Host` is
 not `127.0.0.1`, `localhost` or `[::1]` (421), and a request whose
 `Origin` is another site (403), sends no CORS headers, requires the
@@ -1239,25 +1241,24 @@ share: any of its users can open the port while the kit is stopped.
 sh test/run.sh
 ```
 
-runs every check: the tracked files (`test/check_files.py`) and the tests
-of the check of what a pull request publishes
-(`test/check_public_text_test.py`), the plugins' version
-(`test/check_version.py`: a change of what they install raises it), the
-settings' setup and undo in a temporary home, what the hook command passes
-on to the agent (`test/hook_command_test.py`), the plugin manifests (`claude plugin validate` when the `claude` CLI is
-installed), the proxy against mock providers in Docker
-(`test/mock_upstream.rb`), and the subscription track
-(`test/companion_test.py`) with the telemetry events and hook inputs of
-Claude Code's documentation and of Codex's source, the plan usage and the
-status line command, the rules of `test/rules/`, and the hook
-command, Antigravity CLI's plugin (`test/antigravity_test.py`: the Gemini
-API against the mock of `test/mock_upstream.rb`, the hook endpoint with
-the hook input of the CLI's documentation, and the hook command;
-`agy plugin validate` when Antigravity CLI is installed), the relay of MCP servers (`test/mcp_test.py`) against the mock
-server of `test/mock_mcp.py`, and the setup and undo of MCP servers in a
-temporary home (`test/mcp_settings_test.sh`). No real provider, MCP server
-or agent is called. CI runs the same
-command.
+runs every check: the tracked files (`test/check_files.py`) and the tests of
+the check of what a pull request publishes (`test/check_public_text_test.py`),
+the plugins' version (`test/check_version.py`: a change of what they install
+raises it), the settings' setup and undo in a temporary home, what the hook
+command passes on to the agent (`test/hook_command_test.py`), the plugin
+manifests (`claude plugin validate` when the `claude` CLI is installed), the
+proxy against mock providers in Docker (`test/mock_upstream.rb`), and the
+subscription track (`test/companion_test.py`) with the telemetry events and
+hook inputs of Claude Code's documentation and of Codex's source, the plan
+usage and the status line command, the rules of `test/rules/`, and the hook
+command, Antigravity CLI's plugin (`test/antigravity_test.py`: the Gemini API
+against the mock of `test/mock_upstream.rb`, the hook endpoint with the hook
+input of the CLI's documentation, and the hook command; `agy plugin validate`
+when Antigravity CLI is installed), the relay of MCP servers
+(`test/mcp_test.py`) against the mock server of `test/mock_mcp.py`, and the
+setup and undo of MCP servers in a temporary home
+(`test/mcp_settings_test.sh`). No real provider, MCP server or agent is
+called. CI runs the same command.
 
 ## License
 

@@ -1,0 +1,14 @@
+version: 2
+updates:
+  # Keeps the actions of .github/workflows up to date. The workflows name an
+  # action by its full commit SHA with a "# vX.Y.Z" comment; Dependabot
+  # updates both.
+  - package-ecosystem: "github-actions"
+    directory: "/"
+    schedule:
+      interval: "weekly"
+    # A release is proposed once it is 7 days old, so that one which is
+    # withdrawn soon after its publication is not picked up. Security updates
+    # do not wait (Dependabot options reference, "cooldown").
+    cooldown:
+      default-days: 7

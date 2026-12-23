@@ -225,6 +225,12 @@ deletion.
   forms of these kinds of information, not every case of them: what it
   does not report is still left out.
 
+A possible vulnerability is reported and fixed in private
+([SECURITY.md](SECURITY.md)): nothing of it goes into an issue, a pull
+request, a commit message or a test's name before its advisory is published.
+`SECURITY.md` and `SECURITY.ja.md` say the same; a change of one changes the
+other in the same pull request.
+
 ## Build and test
 
 ```sh
