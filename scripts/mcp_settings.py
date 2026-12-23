@@ -238,6 +238,13 @@ def pin_text(value):
     return v.get("text"), v.get("at")
 
 
+def tool_shown(tool):
+    """A tool's name, which its server chose, for a terminal: as a JSON
+    string with escapes when it holds a character that a terminal acts on
+    (a control character, one that changes the direction of the text)."""
+    return tool if tool.isprintable() else json.dumps(tool)
+
+
 def show_pins(name):
     data = control("GET", "/api/mcp/pins")
     for group, label in (("pins", "pinned"), ("changes", "changed, waiting for accept")):
@@ -245,7 +252,7 @@ def show_pins(name):
             _, server, tool = key.split(":", 2)
             if name and server != name:
                 continue
-            print(f"{server} {tool}: {label}")
+            print(f"{server} {tool_shown(tool)}: {label}")
 
 
 def diff(name, tool):
@@ -279,21 +286,26 @@ def diff(name, tool):
             for c in ([entry] if entry.get("past") else []) + list(reversed(entry.get("earlier") or []))]
         for change, what in changes:
             at = time.strftime("%Y-%m-%d %H:%M UTC", time.gmtime(change.get("at") or 0))
-            print(f"== {name} {t} ({at}{what})")
+            print(f"== {name} {tool_shown(t)} ({at}{what})")
             new = change.get("text")
             if pinned is None or new is None:
                 print("The description is longer than the kit keeps; compare it in the agent or at the server.")
             else:
                 sys.stdout.write("".join(difflib.unified_diff(lines(pinned), lines(new), "pinned", "changed")))
+            if not t.isprintable():
+                print("\nThe name holds characters that a terminal acts on, so there is no command that accepts the change. "
+                      f"The kit does not pin such a tool any more; to remove its pin with the others of the server:\n"
+                      f"  {SELF} forget {name}\n")
+                continue
             print(f"\nTo accept this change, and only this one:\n  {SELF} accept {name} {shlex.quote(t)} "
                   f"{(change.get('h') or '')[:HASH_SHOWN]}\n")
         if entry.get("more"):
-            print(f"{t} changed more often than the kit keeps.")
+            print(f"{tool_shown(t)} changed more often than the kit keeps.")
         if entry.get("more") or entry.get("past") or entry.get("earlier"):
             print("To end the stop for the earlier changes without accepting them, reconnect the server in every session of "
                   f"the agent that uses it, then run:\n  {SELF} clear {name}\n")
     if not shown_any:
-        print(f"{name}" + (f" {tool}" if tool is not None else "") + ": no change waits for accept")
+        print(f"{name}" + (f" {tool_shown(tool)}" if tool is not None else "") + ": no change waits for accept")
 
 
 # Claude Code ----------------------------------------------------------------
@@ -707,7 +719,7 @@ def main():
         diff(a.name, a.tool)
     elif a.cmd == "accept":
         out = control("POST", "/api/mcp/accept", {"server": a.name, "tool": a.tool, "hash": a.hash.lower()})
-        print(f"{a.name}: accepted {', '.join(out.get('accepted', [])) or 'nothing (no change was waiting)'}"
+        print(f"{a.name}: accepted {', '.join(map(tool_shown, out.get('accepted', []))) or 'nothing (no change was waiting)'}"
               + (f"; another change of it waits: {SELF} diff {a.name} {shlex.quote(a.tool)}" if out.get("waiting") else ""))
         save_pins(quiet=True)
     elif a.cmd == "clear":

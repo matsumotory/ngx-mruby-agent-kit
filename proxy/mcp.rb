@@ -79,8 +79,13 @@ module Kit
     TEXT_MAX = 16_384
     # The longest tool name that the kit pins and names in a command: the
     # 128 characters of the MCP specification. A longer name is not pinned,
-    # so its calls are stopped.
+    # so its calls are stopped. Neither is one with a character that a
+    # terminal acts on instead of showing it: a control character, a line or
+    # paragraph separator, or one that changes the direction of the text. The
+    # user could not tell from such a name which tool runs.
     TOOL_MAX = 128
+    ODD_CHARACTERS = [0x00..0x1f, 0x7f..0x9f, 0x200e..0x200f, 0x2028..0x202e, 0x2066..0x2069].freeze
+    PLAIN_NAME = /\A[ -~]{1,128}\z/
     # The code of the error that the kit gives a stopped call: the one that
     # the MCP specification gives a call of an unknown tool.
     STOP_CODE = -32_602
@@ -213,7 +218,8 @@ module Kit
 
         entries.each do |key, value|
           next unless key.is_a?(String) && value.is_a?(String)
-          next unless @servers.key?(key.split(':')[1].to_s)
+          _, name, tool = key.split(':', 3)
+          next unless @servers.key?(name.to_s) && (tool.nil? || plain_name?(tool))
 
           dict.set(key, value) unless dict.get(key)
         end
@@ -548,19 +554,43 @@ module Kit
       hn == tool ? nil : 'Header mismatch: Mcp-Name is not the name of the tool in the body'
     end
 
+    # The code points of a tool's name, or nil when it is not UTF-8.
+    def code_points(tool)
+      tool.unpack('U*')
+    rescue ArgumentError
+      nil
+    end
+
+    def odd_character?(code)
+      (code < 0xa0 || (code >= 0x200e && code <= 0x2069)) && ODD_CHARACTERS.any? { |range| range.include?(code) }
+    end
+
+    # True for a name that the kit pins (TOOL_MAX, ODD_CHARACTERS).
+    def plain_name?(tool)
+      return true if tool =~ PLAIN_NAME
+
+      codes = code_points(tool)
+      !codes.nil? && !codes.empty? && codes.length <= TOOL_MAX && codes.none? { |c| odd_character?(c) }
+    end
+
     # A tool's name as one word of a shell command, quoted when it needs
-    # it; nil for a name longer than the specification allows.
+    # it; nil for a name that the kit does not pin.
     def shell_word(tool)
-      return nil if tool.length > TOOL_MAX || tool.empty?
+      return nil unless plain_name?(tool)
       return tool if tool =~ %r{\A[A-Za-z0-9._/:@+=,-]+\z}
 
       "'" + tool.split("'", -1).join("'\\''") + "'"
     end
 
     # A tool's name as the text of a reason or of the dashboard: the name
-    # itself, cut to the specification's length.
+    # itself, cut to the specification's length, with the code of each
+    # character that a terminal would act on.
     def shown(tool)
-      tool.length > TOOL_MAX ? tool[0, TOOL_MAX] + '...' : tool
+      return tool if plain_name?(tool)
+
+      codes = code_points(tool) || tool.bytes.map { |b| b < 0x80 ? b : 0x3f }
+      text = codes.first(TOOL_MAX).map { |c| odd_character?(c) ? format('\\u%04x', c) : [c].pack('U') }.join
+      codes.length > TOOL_MAX ? text + '...' : text
     end
 
     # [kind, reason] when the kit stops the call, or nil.
@@ -603,6 +633,10 @@ module Kit
         return ['not_pinned', "a tools/list response of #{name} is still streaming and the kit has not read it yet, so " \
                               "it cannot tell whether the description of #{text} is still the one it pinned. Call " \
                               "again when the list has arrived. #{later}"]
+      end
+      if (code_points(tool) || [0]).any? { |c| odd_character?(c) }
+        return ['not_pinned', "the name #{text} holds control characters, so the kit does not pin that tool of #{name}: a " \
+                              "terminal would not show which tool it is. #{later}"]
       end
       return nil if Nginx::SharedDict[PINS].get("pin:#{name}:#{tool}")
 
@@ -850,8 +884,14 @@ module Kit
       marks = Nginx::SharedDict[MARKS]
       now = Time.now.to_i
       stored = false
+      odd = 0
       tools.each do |t|
-        next unless t.is_a?(Hash) && t['name'].is_a?(String) && !t['name'].empty? && t['name'].length <= TOOL_MAX
+        next unless t.is_a?(Hash) && t['name'].is_a?(String)
+
+        unless plain_name?(t['name'])
+          odd += 1 if (code_points(t['name']) || [0]).any? { |c| odd_character?(c) }
+          next
+        end
 
         text = canonical({ 'description' => t['description'], 'inputSchema' => t['inputSchema'] })
         seen = { 'h' => Digest::SHA256.hexdigest(text), 'at' => now }
@@ -865,6 +905,7 @@ module Kit
           stored = dict.set("chg:#{key}", JSON.generate(with_earlier(seen, change))) unless newest?(change, seen)
         end
       end
+      odd > 0 ? marks.set("odd:#{name}", JSON.generate({ 'at' => now, 'count' => odd })) : marks.delete("odd:#{name}")
       marks.set("listed:#{name}", now)
       marks.delete('full') if stored
       true
@@ -1030,6 +1071,7 @@ module Kit
           'changed' => changed.sort { |a, b| a['tool'] <=> b['tool'] },
           'listed_at' => marks.get("listed:#{name}"),
           'oauth' => parse(marks.get("oauth:#{name}")), 'unread' => unread_mark(name),
+          'odd_names' => parse(marks.get("odd:#{name}")),
           'today' => today, 'last' => dict.get("last:#{name}")
         }
       end
@@ -1140,7 +1182,7 @@ module Kit
       end
       done = []
       %w[pin chg].each { |p| pins.keys("#{p}:#{name}:", 4096).each { |k| done << k if pins.delete(k) } }
-      %w[oauth unread listed].each do |m|
+      %w[oauth unread odd listed].each do |m|
         done << m if marks.delete("#{m}:#{name}")
         @unrecorded.delete("#{m}:#{name}")
       end

@@ -864,10 +864,14 @@ revision forbids a server to send a response on a `GET` stream unless the
 agent resumes. Closing it needs a filter that holds each event until the
 kit has read it, which ngx_mruby has after 3.0.0-rc.4.
 
-A tool that the kit has not seen in a list since it
-started, and a tool whose name is longer than the 128 characters of the
-specification, is stopped as well. `--allow-unpinned` lets these calls
-run: the tools that are not pinned, and every tool of a server that sent a
+A tool that the kit has not seen in a list since it started is stopped as
+well, and so is one that it does not pin for its name: a name longer than
+the 128 characters of the specification, or one with characters that a
+terminal acts on instead of showing them (control characters, line
+separators, changes of the text's direction), with which a tool could pass
+for another on your screen. The kit shows such a name with the codes of
+these characters, and the dashboard counts the tools. `--allow-unpinned`
+lets these calls run: the tools that are not pinned, and every tool of a server that sent a
 list which the kit could not read; a changed description that the kit did
 read still stops its tool. `agent-kit-mcp set <name> --no-allow-unpinned`,
 then `agent-kit-start`, is the way back, for example for a server that you

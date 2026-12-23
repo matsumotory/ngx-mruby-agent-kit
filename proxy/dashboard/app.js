@@ -898,6 +898,7 @@ function descriptionParts(s) {
   if (s.oauth) return ["asks for an OAuth sign-in: not relayed"];
   const list = [`${n(s.pinned)} pinned`];
   if (s.changed.length) list.push(`${s.changed.map((c) => c.tool).join(", ")} changed: stopped until accepted`);
+  if (s.odd_names) list.push(`${n(s.odd_names.count)} not pinned: control characters in the name`);
   if (s.unread) {
     list.push(`a list not read (${s.unread.why})`);
     list.push(s.allow_unpinned ? "calls run without a check of their descriptions (allowed for this server)"
