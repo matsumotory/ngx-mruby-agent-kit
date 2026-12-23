@@ -54,8 +54,9 @@ below, which leaves them out.
      and stops a tool whose description or schema changes until the user
      accepts the change (`agent-kit-mcp diff`, which prints the `accept`
      command for that change); it stops the tools that it could not pin,
-     and every call to the server after a list that it could not read
-     (such as a compressed list or a JSON list over 8 MB), unless the user
+     and every call to the server after a list that the agent got and the
+     kit could not read (such as one over 8 MB), until the user reconnects
+     the server and runs `agent-kit-mcp clear NAME`, unless the user
      chooses `--allow-unpinned`.
    - It counts the calls per server, tool and day; it keeps no argument,
      result or token.

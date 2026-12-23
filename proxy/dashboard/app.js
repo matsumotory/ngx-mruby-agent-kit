@@ -899,9 +899,9 @@ function descriptionParts(s) {
   const list = [`${n(s.pinned)} pinned`];
   if (s.changed.length) list.push(`${s.changed.map((c) => c.tool).join(", ")} changed: stopped until accepted`);
   if (s.unread) {
-    list.push(`last list not read (${s.unread.why})`);
+    list.push(`a list not read (${s.unread.why})`);
     list.push(s.allow_unpinned ? "calls run without a check of their descriptions (allowed for this server)"
-      : "every call stopped until a list is read");
+      : `every call stopped until agent-kit-mcp clear ${s.name}`);
   } else if (s.allow_unpinned) {
     list.push("tools that are not pinned run");
   }
@@ -917,8 +917,8 @@ function mcpAttention(m) {
   if (m.pins_full) {
     items.push(item("error", `The kit's memory for pinned tool descriptions was full at ${when(m.pins_full.at)}, so it stops ` +
       "every call to each server whose list it could not record.", "Free it with agent-kit-mcp forget <server> for a " +
-      "server that you no longer use (or agent-kit-mcp remove <server>, then agent-kit-start); the next list of " +
-      "each stopped server is then recorded.", m.pins_full.at));
+      "server that you no longer use (or agent-kit-mcp remove <server>, then agent-kit-start); then reconnect each " +
+      "stopped server in the agent and run agent-kit-mcp clear <server>.", m.pins_full.at));
   }
   for (const s of m.servers) {
     if (s.oauth) {
@@ -934,9 +934,9 @@ function mcpAttention(m) {
         `${shellWord(c.tool)}, which prints the command that accepts it if you trust it.`, c.at));
     }
     if (s.unread && !s.allow_unpinned) {
-      items.push(item("error", `The kit could not read the last tool list of the MCP server ${s.name} (${s.unread.why}) at ` +
-        `${when(s.unread.at)}, so it cannot tell whether a description changed, and it stops every call to this ` +
-        "server until it reads a list.", "Reconnect the server in the agent so that it lists its tools again; or, to " +
+      items.push(item("error", `The MCP server ${s.name} sent a list of tools that the kit could not read (${s.unread.why}) at ` +
+        `${when(s.unread.at)}. A session of the agent may hold its descriptions, so the kit stops every call to this ` +
+        "server.", `Reconnect the server in every session that uses it, then run agent-kit-mcp clear ${s.name}; or, to ` +
         `let the calls run without that check, run agent-kit-mcp set ${s.name} --allow-unpinned, then agent-kit-start.`,
       s.unread.at));
     }

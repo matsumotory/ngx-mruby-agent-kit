@@ -614,8 +614,9 @@ request to the server's URL. In between, the kit:
 - pins the description and the input schema of each tool the first time
   it reads them, and stops the calls of a tool whose description or
   schema changed until you accept the change;
-- stops every call to a server whose last list of tools it could not
-  read, because it cannot tell then whether a description changed;
+- stops every call to a server that sent the agent a list of tools which
+  the kit could not read, because it cannot tell then whether a
+  description changed;
 - counts the calls per server, tool and day, with their time and errors.
 
 A stopped call does not reach the server. The agent gets a JSON-RPC
@@ -713,9 +714,12 @@ server on your own machine is at `host.docker.internal`, not at
   read a list of tools. `GET` streams and `DELETE` pass as well.
 - The response comes back as it arrives and unchanged: `application/json`,
   or `text/event-stream` event by event. A stream may stay open for an
-  hour without a byte. The kit holds no response back to read it; of a
-  `tools/list` answer it keeps a copy of up to 8 MB in memory until the
-  answer ends.
+  hour without a byte. One kind of response waits in the kit until all of
+  it has come: a `tools/list` answered as JSON, which the kit reads before
+  the agent gets any of it (one larger than 8 MB goes on as it comes). The
+  kit keeps a copy of a JSON answer, and of an event, of up to 8 MB in
+  memory until it ends, and looks in it for a list of tools and for nothing
+  else.
 - Only the responses that the specification gives an MCP server pass on
   (2025-11-25 and 2026-07-28, "Streamable HTTP"): `application/json` or
   `text/event-stream` for a request, `text/event-stream` for a `GET`, and
@@ -779,23 +783,21 @@ in Claude Code.
 
 ### Pinned descriptions
 
-The kit reads each `tools/list` response with what the published image
-of ngx_mruby (3.0.0-rc.4) has: the SSE event filter for a
-`text/event-stream` response, and the body reader
-(`mruby_output_body_reader`) for an `application/json` response, with a
-`Content-Length` or in chunks, up to 8 MB (8388608 bytes). The event filter
-also reads the `GET` streams of a server, where a 2025-11-25 server may
-send the response of a list again when the agent resumes with
-`Last-Event-ID`; such a list records changes but does not count as read
-(below). For each tool it keeps the SHA-256 of its description and
-input schema (as JSON with the keys in order), and their text when it is
-up to 16 KB. When a later list gives a tool another description or
-schema, the kit stops the calls of that tool, also when the server
-changes back, until you accept the change:
+The kit reads the lists of tools with what the published image of
+ngx_mruby (3.0.0-rc.4) has: the event filter for a `text/event-stream`
+response, and the body reader (`mruby_output_body_reader`) for an
+`application/json` response, with a `Content-Length` or in chunks, up to
+8 MB (8388608 bytes). For each tool it keeps the SHA-256 of its description
+and input schema (as JSON with the keys in order), and their text when it
+is up to 16 KB: the pin. When a later list gives a tool another description
+or schema, the kit stops the calls of that tool, also when the server
+changes back, until you accept the change. It stops the calls and not the
+text: the list passes on unchanged, so the model reads the new description.
 
 ```sh
 bin/agent-kit-mcp diff <name> [<tool>]       # what changed, and the command that accepts it
 bin/agent-kit-mcp accept <name> <tool> <hash> # pin the change that diff showed
+bin/agent-kit-mcp clear <name>               # let the calls run again after a list that the kit could not read
 bin/agent-kit-mcp forget <name>              # drop the pins of the server; its next list pins them again
 ```
 
@@ -804,72 +806,72 @@ pins the change only while it still has that hash: a description that
 changed again after you read the diff is not accepted unseen, and you run
 `diff` again. Each change is accepted on its own.
 
-The kit does not read some lists: a compressed list; a JSON answer larger
-than 8 MB, or one
-that is not one JSON text, gives a name such as `tools` twice where the
-kit reads it, or holds neither a list of tools nor an error; a JSON answer
-that breaks off before its end; a list in an event larger than 8 MB,
-which the event filter passes on without running Ruby; a list stream that
-ends before the kit read a list in it (also when the server sends the
-response on another stream that the kit does not read). After such a list
-the agent may hold descriptions that the kit did not compare with its
-pins, so the kit stops every call to that server, the tools that it
-pinned before included, with a reason that says so, until it reads a list
-of the server again (reconnect the server in the agent).
+A description counts as the agent's when the agent may have got it, so the
+kit compares every list that comes from the server, and not only the one
+that answers the last `tools/list`:
 
-Only a list that comes on the stream of the agent's `tools/list` with
-its id counts as read, while that request is open and no other response
-with its id came before. The agent takes the first response with an id,
-on whatever stream it comes, and drops the others, and it stops waiting
-for a list after its own timeout (60 seconds in the TypeScript SDK of
-MCP), which the kit does not know. A server could otherwise send the old
-list again, with another id or with the id of a list that the kit could
-not read or that the agent no longer waits for, on a `GET` stream, and the
-kit would take it as read while the agent keeps the list it got. A list
-on any other stream records a change of a tool that the kit pinned
-before (which stops that tool), pins no new tool and clears no mark. When
-it carries the id of a list whose request is still open, the kit marks
-the server as one whose list it could not read, because it cannot tell
-which of the two responses the agent took, and the list's own response no
-longer counts. This includes the response that a 2025-11-25 server sends
-again on a `GET` stream after the stream of the request ended: the calls
-stay stopped until the agent lists the tools again (reconnect the
-server). While the response of a list streams in and the kit has not
-read it yet, the calls to that server are stopped as well: an SSE event
-larger than 8 MB reaches the agent before the kit can tell, and the server
-may keep the stream open after it; and the agent may have the whole JSON
-of a chunked answer before the chunk that ends it, at which the kit reads
-it. The stop ends when the kit reads the list.
+| What comes from the server | What the agent gets | What happens to the calls |
+|---|---|---|
+| a list that the kit reads: with any status of success, whole or one page of it, as the answer to the `tools/list`, on a `GET` stream (where a 2025-11-25 server sends an answer again when the agent resumes with `Last-Event-ID`), or on the stream of another request | the list | a tool that is new is pinned; a tool with another description or schema than its pin is stopped until you accept the change |
+| a response whose headers show that the kit cannot read a list in it: another type (see "The relay"), or a `Content-Encoding`, although the request accepts none | an error with the reason | nothing changes |
+| a list that the kit passed on and could not read (below) | the list | every call to the server is stopped until you run `clear` |
+| a list that is on its way: in chunks, or in a stream of events | the events as they come; a JSON list once the kit has read it | every call to the server is stopped until the list has come; the error says to call again |
+| nothing of a list, because the agent or the server closed the connection first, or the stream ended without one | nothing | nothing changes |
 
-One case is left that the published image cannot close. An event larger
-than 8 MB on a `GET` stream runs no Ruby, and the kit learns of it only at
-the next event of that stream or at its end. If a server sends such an
-event with the id of a pending list on a `GET` stream, and then the list
-on the list's own stream, the agent takes the first and the kit reads the
-second; the calls run with descriptions that the kit did not compare
-until that `GET` stream sends another event or ends, which the server
-decides. A server that answers on a `GET` stream a list that the agent
-sent on its own `POST` stream already breaks the 2025-11-25
-specification, which sends a response there only when the agent resumes.
-Closing it needs the event filter of ngx_mruby to tell the kit that an
-event is over its limit when the event starts, not at the next event.
+The kit cannot read a list that is larger than 8 MB, that is not one JSON
+text (one that breaks off, that has a byte order mark or invalid UTF-8, or
+that nests deeper than 100 levels), that gives a name twice on the way to
+the tools or inside a tool, that comes in a JSON array, or whose answer
+holds neither tools nor an error; nor one in an event that gets its name
+after its data, or that the stream does not end with an empty line. A JSON
+list that breaks off after a part of it reached the agent counts as well,
+and so does one that was streaming in when the worker of nginx ended.
+
+After such a list a session of the agent may hold descriptions that the kit
+did not compare, and the kit cannot tell the sessions apart: the revision
+2026-07-28 has none, and in 2025-11-25 the server chooses the session's id.
+A list that some session gets later says nothing about the one that holds
+the unread list, so it does not let the calls run again; you do:
+
+1. Reconnect the server in every session of the agent that uses it (`/mcp`
+   in Claude Code), or end those sessions.
+2. Run `bin/agent-kit-mcp clear <name>`. The pins stay, so that a
+   description that changed meanwhile is still a change.
+
+When the next list is unread as well, the server sends it so every time;
+allow the tools that are not pinned for it (below), or do not use it.
+
+One case is left that the image cannot close. The event filter shows an
+event to the kit when it is complete, and not at all when it is larger than
+8 MB or gets its name after its data; the kit learns of such an event from
+the count of the events, at the next read of the stream or at its end. On
+the stream of a `tools/list` the calls are stopped meanwhile. On a `GET`
+stream, or on the stream of another request, they run until then: a server
+that sends the answer to a list there, in an event of this kind, and the
+old list on the list's own stream, decides itself how long. The 2025-11-25
+revision forbids a server to send a response on a `GET` stream unless the
+agent resumes. Closing it needs a filter that holds each event until the
+kit has read it, which ngx_mruby has after 3.0.0-rc.4.
 
 A tool that the kit has not seen in a list since it
 started, and a tool whose name is longer than the 128 characters of the
-specification, is stopped in the same way. `--allow-unpinned` lets these
-calls run: the tools that are not pinned, and every tool of a server
-whose last list could not be read; a changed description that the kit
-did read still stops its tool.
+specification, is stopped as well. `--allow-unpinned` lets these calls
+run: the tools that are not pinned, and every tool of a server that sent a
+list which the kit could not read; a changed description that the kit did
+read still stops its tool. `agent-kit-mcp set <name> --no-allow-unpinned`,
+then `agent-kit-start`, is the way back, for example for a server that you
+allowed only because an earlier version of the kit could not read a list in
+chunks. If it sent an unread list meanwhile, reconnect it and run `clear`.
 
 The pins of every server share an 8 MB zone of the proxy's memory. When a
-list does not fit, the kit marks that server as one whose list it could
-not read, which stops its calls as above, and the dashboard says that the
+list does not fit, the kit treats it as one that it could not read, which
+stops the calls of that server as above, and the dashboard says that the
 zone is full. `agent-kit-mcp forget <name>` of a server that you no longer
-use frees it.
+use frees it; then reconnect the stopped server and run `clear` for it.
 
 The pins are in the proxy's memory. `agent-kit-stop` and
 `agent-kit-start` save them in `pins.json` beside `servers.json`, `accept`
-and `forget` save them too, and the proxy takes them back when it
+`clear` and `forget` save them too, and the proxy takes them back when it
 starts. Pins that the kit took after the last save are lost when the
 container ends in another way; the next list pins those tools again.
 `bin/agent-kit-mcp save-pins` saves them at any time.
@@ -880,7 +882,7 @@ Per server, tool and day (UTC): the requests, the lists, the calls, the
 stopped calls by reason, the errors, and the time of a call until its
 response ended (the total and the longest). An error is a response with
 an HTTP error status or a server that did not answer; an error inside a
-response with status 200 is not counted, because the kit does not read
+response with status 200 is not counted, because the kit does not look at
 results. The 2026-07-28 revision has no sessions; which agent session made
 a call is recorded by Claude Code's hooks (the subscription track). The
 kit keeps no token, no argument and no result, and shows a server's URL

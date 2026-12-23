@@ -4,7 +4,7 @@
 # descriptions of their tools. See scripts/mcp_settings.py:
 #   agent-kit-mcp list | add NAME URL | remove NAME | url NAME
 #   agent-kit-mcp connect claude-code|codex NAME plan|apply --yes|undo
-#   agent-kit-mcp pins | diff NAME TOOL | accept NAME [TOOL] | forget NAME | save-pins
+#   agent-kit-mcp pins | diff NAME [TOOL] | accept NAME TOOL HASH | clear NAME | forget NAME | save-pins
 set -eu
 ROOT=$(cd "$(dirname "$0")/.." && pwd -P)
 command -v python3 >/dev/null 2>&1 || { echo "agent-kit-mcp: python3 is required" >&2; exit 1; }

@@ -13,6 +13,7 @@ at the kit and back.
     agent-kit-mcp pins [NAME]
     agent-kit-mcp diff NAME [TOOL]
     agent-kit-mcp accept NAME TOOL HASH
+    agent-kit-mcp clear NAME
     agent-kit-mcp forget NAME
     agent-kit-mcp save-pins
 
@@ -23,8 +24,12 @@ changes the settings of a registered server and keeps the others.
 The registration is servers.json in the directory mcp of the kit's state
 directory; the proxy reads it when agent-kit-start runs. The pins live in
 the proxy's memory; save-pins (which agent-kit-start, agent-kit-stop,
-accept and forget run) keeps them in pins.json beside it, from where the
+accept, clear and forget run) keeps them in pins.json beside it, from where the
 proxy takes them back when it starts.
+
+clear removes the mark of a server that sent a list of tools which the kit
+could not read, and keeps the pins: run it after the server was reconnected
+in every session of the agent that uses it. forget removes the pins as well.
 
 connect never reads, prints, copies or stores the value of a header or
 any other credential of the agent's configuration. It changes only the URL
@@ -650,6 +655,8 @@ def main():
     s.add_argument("name")
     s.add_argument("tool")
     s.add_argument("hash", help="the hash that agent-kit-mcp diff printed for the change")
+    s = sub.add_parser("clear")
+    s.add_argument("name")
     s = sub.add_parser("forget")
     s.add_argument("name")
     sub.add_parser("save-pins")
@@ -686,6 +693,12 @@ def main():
     elif a.cmd == "accept":
         out = control("POST", "/api/mcp/accept", {"server": a.name, "tool": a.tool, "hash": a.hash.lower()})
         print(f"{a.name}: accepted {', '.join(out.get('accepted', [])) or 'nothing (no change was waiting)'}")
+        save_pins(quiet=True)
+    elif a.cmd == "clear":
+        out = control("POST", "/api/mcp/clear", {"server": a.name})
+        print(f"{a.name}: " + ("the mark of the list that the kit could not read is removed, and the pins stay. A session "
+                               "that has not listed the tools again since may still hold that list; reconnect the server "
+                               "in it" if out.get("cleared") else "no mark of a list that the kit could not read"))
         save_pins(quiet=True)
     elif a.cmd == "forget":
         control("POST", "/api/mcp/forget", {"server": a.name, "tool": None})
