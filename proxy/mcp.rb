@@ -49,8 +49,9 @@
 # - The keys of the open lists name the worker and the request, so that two
 #   lists of one id stay apart, and a worker that starts removes those of a
 #   worker that is gone and marks the servers whose list was streaming in.
-# - When the zone of the pins is full, the server whose list could not be
-#   recorded is marked in the same way, so that no change goes unnoticed.
+# - When the zone of the pins is full, or a server has used up its room in it
+#   (SERVER_BYTES), the server whose list could not be recorded is marked in
+#   the same way, so that no change goes unnoticed.
 # - A server that answers 401 with an OAuth challenge (resource_metadata)
 #   is marked: the kit relays nothing more to it, because an OAuth token is
 #   bound to the server and must not pass through another party.
@@ -119,6 +120,12 @@ module Kit
     # The most lists that the kit reads on one stream. An answer to a list
     # is one; a GET stream may carry it again.
     STREAM_LISTS = 3
+    # The room of one server in the zone of the pins (nginx.conf gives it
+    # 8 MB), so that a server that names its tools anew on each list does not
+    # take the room of the others: the bytes of its pins and changes with
+    # their keys, and the number of each before a list is added.
+    SERVER_BYTES = 2 * 1024 * 1024
+    SERVER_ENTRIES = 4096
     # Why a server was marked.
     NOT_READABLE = 'that is not one JSON text, or that gives a member twice where the kit reads it'
     TOO_LARGE = "larger than the #{LIST_MAX} that the kit reads"
@@ -795,7 +802,8 @@ module Kit
       # event"), so it answers nothing.
       data = e.name == 'message' ? e.data.to_s : ''
       why = data.empty? ? nil : read_answer(r, e, data.bytesize, 'an event')
-      unread(r, why) if why && (why == PINS_FULL || awaited_since?(st))
+      # A list that could not be recorded counts wherever it came.
+      unread(r, why) if why && (why.start_with?('a list ') || awaited_since?(st))
       # The kit read the answer, and every event before it.
       if st[:answer] && !st[:answered] && st[:count] == st[:seen] + st[:gap].to_i
         st[:answered] = true
@@ -865,7 +873,9 @@ module Kit
       if tools.is_a?(Array)
         st[:lists] = st[:lists].to_i + 1
         return "#{what} #{TOO_MANY}" if tools.length > TOOLS_MAX
-        return PINS_FULL unless compare(st[:mcp], tools)
+
+        full = compare(st[:mcp], tools)
+        return full if full
       elsif whole && !error
         return "#{what} with neither a list of tools nor an error"
       end
@@ -876,14 +886,14 @@ module Kit
 
     # Pins the description and the input schema of each tool the first time
     # that the kit reads them, and records a change of them, which stops the
-    # calls of that tool until the user accepts it. False when the zone of
-    # the pins is full: a change that could not be recorded must not let the
-    # tool run.
+    # calls of that tool until the user accepts it. Returns why it could not
+    # record a description, for lack of room, or nil: a change that is not
+    # recorded must not let the tool run.
     def compare(name, tools)
       dict = Nginx::SharedDict[PINS]
       marks = Nginx::SharedDict[MARKS]
       now = Time.now.to_i
-      stored = false
+      room = nil
       odd = 0
       tools.each do |t|
         next unless t.is_a?(Hash) && t['name'].is_a?(String)
@@ -899,16 +909,28 @@ module Kit
         key = "#{name}:#{t['name']}"
         pin = parse(dict.get("pin:#{key}"))
         if pin.nil?
-          stored = dict.set("pin:#{key}", JSON.generate(seen))
+          key = "pin:#{key}"
         elsif pin['h'] != seen['h']
           change = parse(dict.get("chg:#{key}"))
-          stored = dict.set("chg:#{key}", JSON.generate(with_earlier(seen, change))) unless newest?(change, seen)
+          next if newest?(change, seen)
+
+          seen = with_earlier(seen, change)
+          key = "chg:#{key}"
+        else
+          next
         end
+        value = JSON.generate(seen)
+        room ||= room_of(name)
+        room -= key.bytesize + value.bytesize
+        return "a list with more descriptions than the kit keeps for one server; agent-kit-mcp forget #{name} starts " \
+               'its pins anew' if room < 0
+
+        dict.set(key, value)
       end
       odd > 0 ? marks.set("odd:#{name}", JSON.generate({ 'at' => now, 'count' => odd })) : marks.delete("odd:#{name}")
       marks.set("listed:#{name}", now)
-      marks.delete('full') if stored
-      true
+      marks.delete('full') if room
+      nil
     rescue Nginx::SharedDict::FullError => e
       Nginx.errlogger Nginx::LOG_ERR, "agent kit: the MCP pins dictionary is full: #{e.message}"
       begin
@@ -916,7 +938,27 @@ module Kit
       rescue Nginx::SharedDict::FullError
         nil
       end
-      false
+      PINS_FULL
+    end
+
+    # The keys of the pins (pin) or of the changes (chg) of a server: all of
+    # them, which SERVER_ENTRIES and TOOLS_MAX bound.
+    def entries(kind, name)
+      Nginx::SharedDict[PINS].keys("#{kind}:#{name}:", 100_000)
+    end
+
+    # How many bytes the pins and the changes of a server may still take; 0
+    # when it has as many entries as the kit keeps.
+    def room_of(name)
+      dict = Nginx::SharedDict[PINS]
+      room = SERVER_BYTES
+      %w[pin chg].each do |kind|
+        keys = entries(kind, name)
+        return 0 if keys.length >= SERVER_ENTRIES
+
+        keys.each { |k| room -= k.bytesize + dict.get(k).to_s.bytesize }
+      end
+      room
     end
 
     # True when the change that waits is this one, and the newest.
@@ -1059,7 +1101,7 @@ module Kit
       day = Kit.today
       rows = @servers.keys.sort.map do |name|
         s = @servers[name]
-        changed = pins.keys("chg:#{name}:", 4096).map do |k|
+        changed = entries('chg', name).map do |k|
           c = parse(pins.get(k)) || {}
           { 'tool' => shown(k[(name.length + 5)..-1]), 'at' => c['at'] }
         end
@@ -1067,7 +1109,7 @@ module Kit
         %w[requests lists calls errors stopped].each { |f| today[f] = dict.get("d:#{day}:#{name}:#{f}").to_i }
         {
           'name' => name, 'where' => s['where'], 'allow' => s['allow'], 'allow_unpinned' => s['allow_unpinned'],
-          'pinned' => pins.keys("pin:#{name}:", 4096).length,
+          'pinned' => entries('pin', name).length,
           'changed' => changed.sort { |a, b| a['tool'] <=> b['tool'] },
           'listed_at' => marks.get("listed:#{name}"),
           'oauth' => parse(marks.get("oauth:#{name}")), 'unread' => unread_mark(name),
@@ -1108,8 +1150,8 @@ module Kit
       marks = Nginx::SharedDict[MARKS]
       out = { 'pins' => {}, 'changes' => {}, 'marks' => {} }
       @servers.each_key do |name|
-        pins.keys("pin:#{name}:", 4096).each { |k| out['pins'][k] = pins.get(k) }
-        pins.keys("chg:#{name}:", 4096).each { |k| out['changes'][k] = pins.get(k) }
+        entries('pin', name).each { |k| out['pins'][k] = pins.get(k) }
+        entries('chg', name).each { |k| out['changes'][k] = pins.get(k) }
         %w[oauth unread].each { |m| out['marks']["#{m}:#{name}"] = marks.get("#{m}:#{name}") if marks.get("#{m}:#{name}") }
       end
       answer(r, 200, out)
@@ -1168,7 +1210,7 @@ module Kit
       marks = Nginx::SharedDict[MARKS]
       if r.uri.end_with?('/clear')
         cleared = !unread_mark(name).nil?
-        pins.keys("chg:#{name}:", 4096).each do |k|
+        entries('chg', name).each do |k|
           entry = parse(pins.get(k)) || {}
           next unless entry['past'] || entry['earlier'] || entry['more']
 
@@ -1181,7 +1223,7 @@ module Kit
         return answer(r, 200, { 'cleared' => cleared })
       end
       done = []
-      %w[pin chg].each { |p| pins.keys("#{p}:#{name}:", 4096).each { |k| done << k if pins.delete(k) } }
+      %w[pin chg].each { |kind| entries(kind, name).each { |k| done << k if pins.delete(k) } }
       %w[oauth unread odd listed].each do |m|
         done << m if marks.delete("#{m}:#{name}")
         @unrecorded.delete("#{m}:#{name}")

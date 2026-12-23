@@ -878,8 +878,11 @@ then `agent-kit-start`, is the way back, for example for a server that you
 allowed only because an earlier version of the kit could not read a list in
 chunks. If it sent an unread list meanwhile, reconnect it and run `clear`.
 
-The pins of every server share an 8 MB zone of the proxy's memory. When a
-list does not fit, the kit treats it as one that it could not read, which
+The pins of every server share an 8 MB zone of the proxy's memory, of which
+one server gets 2 MB at most. A server that goes over its share, for example
+because it names its tools anew on each list, is stopped with a reason that
+names `forget`, and the others are not affected. When a list does not fit
+into the zone, the kit treats it as one that it could not read, which
 stops the calls of that server as above, and the dashboard says that the
 zone is full. `agent-kit-mcp forget <name>` of a server that you no longer
 use frees it; then reconnect the stopped server and run `clear` for it.
