@@ -592,6 +592,48 @@ for n, rid in enumerate((71.0, "71", None)):
     check(stopped(data, 472 + 2 * n, "changed"), f"a changed list that gives the id 71 back as {json.dumps(rid)} stops its tool",
           data.decode()[:300])
 
+# --- names that differ from those that the kit reads in upper and lower case
+# alone: some clients take them for the same, and the last one wins
+def cased(rid, what):
+    """The first list with a changed text under a name in another case."""
+    m = json.loads(tools_json(rid, 0))
+    changed = json.loads(tools_json(rid, 1))
+    if what in ("Tools", "TOOL\u017f"):
+        m["result"][what] = changed["result"]["tools"]
+    elif what == "Result":
+        m[what] = changed["result"]
+    else:
+        for tool, other in zip(m["result"]["tools"], changed["result"]["tools"]):
+            tool[what] = other[{"Name": "name", "inputschema": "inputSchema"}.get(what, "description")]
+    return m
+
+
+for n, what in enumerate(("Tools", "Result", "Description", "DE\u017fCRIPTION", "Name", "inputschema", "TOOL\u017f")):
+    for m, ascii_ in enumerate((True, False)):
+        n_ = 1200 + 10 * n + 5 * m
+        fresh_pins(n_)
+        text = json.dumps(cased(n_ + 1, what), ensure_ascii=ascii_)
+        if ascii_:
+            # The same name with an escape for its first letter.
+            text = text.replace(json.dumps(what), '"\\u%04x%s' % (ord(what[0]), json.dumps(what)[2:]))
+        answered("docs-switch", n_ + 1, type_=JSON_TYPE, body=text)
+        st, _, data = call("docs-switch", "search", n_ + 2)
+        check(json.loads(text).keys() | json.loads(text)["result"].keys() | json.loads(text)["result"]["tools"][1].keys() >= {what}
+              and stopped(data, n_ + 2, "not_pinned") and "upper and lower case" in message(data),
+              f"a list with a second member {ascii(what)}{', written with an escape,' if ascii_ else ''} stops the calls",
+              data.decode()[:300])
+# The same names elsewhere say nothing about the tools.
+fresh_pins(1290)
+m = json.loads(tools_json(1291, 0))
+m["result"]["_meta"] = {"Tools": [{"Name": "x"}], "Result": {}}
+m["result"]["tools"].append({"name": "cased", "description": "d", "annotations": {"Name": "x"}, "inputSchema": {
+    "type": "object", "properties": {"Name": {"type": "string"}, "Description": {"type": "string"}, "Result": {"type": "object"},
+                                     "Tools": {"examples": [["x"]]}}}})
+answered("docs-switch", 1291, type_=JSON_TYPE, body=json.dumps(m))
+row = server_row(summary(), "docs-switch")
+check(row["unread"] is None and row["pinned"] == 4, "such names in a schema, in annotations or in _meta change nothing", json.dumps(row))
+kit(["forget", "docs-switch"])
+
 # --- the answer to a list on the stream of another request (a client takes
 # the first response with an id, on whatever stream it comes)
 for n, (type_, unread) in enumerate(((JSON_TYPE, False), (SSE_TYPE, False), (JSON_TYPE, True), (SSE_TYPE, True))):
