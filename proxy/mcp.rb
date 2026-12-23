@@ -86,7 +86,7 @@ module Kit
     # How much of a change's hash agent-kit-mcp diff prints, and accept
     # must give back.
     HASH_SHOWN = 16
-    # How long a tools/list stays pending (pend:<server>:<id>) and in
+    # How long a tools/list stays pending (pend:<server>:<id>:<request>) and in
     # flight (fly:<server>:<id>:<request>) at most: the proxy_read_timeout
     # of the relay, and a minute more. Both last only while the request of
     # the list is open: its log handler removes them, and the time bounds
@@ -282,8 +282,12 @@ module Kit
       end
       idk = id_key(id)
       r.store[:list_id] = idk
+      # The key names the request as well: clients number their requests from
+      # the same value in each session, so that two lists of one id can be
+      # open at once, and each answer belongs to its own request.
+      r.store[:pend] = "pend:#{name}:#{idk}:#{v.request_id}"
       begin
-        Nginx::SharedDict[MARKS].set("pend:#{name}:#{idk}", Time.now.to_i, PENDING_TTL)
+        Nginx::SharedDict[MARKS].set(r.store[:pend], Time.now.to_i, PENDING_TTL)
       rescue Nginx::SharedDict::FullError => e
         Nginx.errlogger Nginx::LOG_ERR, "agent kit: the MCP marks dictionary is full: #{e.message}"
       end
@@ -297,17 +301,22 @@ module Kit
       text.length <= ID_KEY_MAX ? text : 'h' + Digest::SHA256.hexdigest(text)[0, 32]
     end
 
-    # Removes the pending list with this id key.
+    # The pending lists with this id key, one for each request that is open.
+    def pending(name, idk)
+      Nginx::SharedDict[MARKS].keys("pend:#{name}:#{idk}:", 256)
+    end
+
+    # Removes the pending lists with this id key.
     def drop_pending(name, idk)
       return unless name && idk
 
-      Nginx::SharedDict[MARKS].delete("pend:#{name}:#{idk}")
+      pending(name, idk).each { |k| Nginx::SharedDict[MARKS].delete(k) }
     end
 
     # Removes the pending list of this request and its mark in flight, and
-    # no other request's: the key of the mark names the request.
+    # no other request's: the keys name the request.
     def drop_own_list(r)
-      drop_pending(r.store[:mcp], r.store[:list_id])
+      Nginx::SharedDict[MARKS].delete(r.store[:pend]) if r.store[:pend]
       Nginx::SharedDict[MARKS].delete(r.store[:fly]) if r.store[:fly]
     end
 
@@ -564,7 +573,7 @@ module Kit
     # this is the stream of the list.
     def list_error(r, id)
       idk = id_key(id)
-      return unless Nginx::SharedDict[MARKS].get("pend:#{r.store[:mcp]}:#{idk}")
+      return if pending(r.store[:mcp], idk).empty?
       return answered_elsewhere(r.store[:mcp], idk) unless own_list?(r, idk)
 
       drop_own_list(r)
@@ -631,8 +640,8 @@ module Kit
 
       idk = id_key(id)
       marks = Nginx::SharedDict[MARKS]
-      pending = !marks.get("pend:#{name}:#{idk}").nil?
-      answer = pending && own_list?(r, idk)
+      pending = !pending(name, idk).empty?
+      answer = own_list?(r, idk) && !marks.get(r.store[:pend]).nil?
       dict = Nginx::SharedDict[PINS]
       now = Time.now.to_i
       tools.each do |t|
