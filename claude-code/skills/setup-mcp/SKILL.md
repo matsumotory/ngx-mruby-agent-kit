@@ -55,7 +55,7 @@ below, which leaves them out.
      accepts the change (`agent-kit-mcp diff`, which prints the `accept`
      command for that change); it stops the tools that it could not pin,
      and every call to the server after a list that it could not read
-     (such as a list sent without a Content-Length), unless the user
+     (such as a compressed list or a JSON list over 8 MB), unless the user
      chooses `--allow-unpinned`.
    - It counts the calls per server, tool and day; it keeps no argument,
      result or token.

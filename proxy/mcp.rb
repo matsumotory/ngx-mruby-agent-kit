@@ -19,11 +19,12 @@
 # - The kit reads each tools/list response to pin the description and the
 #   input schema of each tool: an SSE response with the event filter (also
 #   on a GET stream, where a 2025-11-25 server may send the response of a
-#   list again), a JSON response with a Content-Length with the body
-#   filter. A JSON response without a Content-Length passes unread (the
-#   body filter of the ngx_mruby image does not read it), and so does a
-#   compressed one; the server is then marked, and its calls are stopped
-#   until a list is read.
+#   list again), a JSON response, with a Content-Length or in chunks, with
+#   the body reader, up to LIST_MAX. Neither holds the response back. A
+#   compressed response, a larger one, one that is not one JSON text or
+#   does not end, and one that holds neither a list of tools nor an error
+#   is not read; the server is then marked, and its calls are stopped until
+#   a list is read.
 # - A list counts as read only when it comes on the stream of the
 #   tools/list that it answers, while that list is pending (the kit relayed
 #   it and has not seen another answer to it). The agent takes the first
@@ -39,10 +40,11 @@
 #   on a GET stream after the stream of the request ended (Last-Event-ID)
 #   is read in the same way, and the agent lists the tools again to let
 #   the calls run.
-# - While the response of a list streams in as SSE and the kit has not read
-#   it, the calls of that server are stopped: an event larger than the
-#   filter reads reaches the agent without running Ruby, and the stream may
-#   stay open after it.
+# - While the response of a list streams in and the kit has not read it,
+#   the calls of that server are stopped: an event larger than the filter
+#   reads reaches the agent without running Ruby, and the stream may stay
+#   open after it; a JSON response in chunks may have reached the agent
+#   whole before the chunk that ends it, at which the kit reads it.
 # - When the zone of the pins is full, the server whose list could not be
 #   recorded is marked in the same way, so that no change goes unnoticed.
 # - A server that answers 401 with an OAuth challenge (resource_metadata)
@@ -92,6 +94,10 @@ module Kit
     PENDING_TTL = 3660
     # A JSON-RPC id longer than this is kept as a hash in the keys above.
     ID_KEY_MAX = 128
+    # The largest response of a list that the kit reads, as nginx.conf gives
+    # it to the body reader and, for one event, to the event filter
+    # (max_size=8m).
+    LIST_MAX = '8 MB'
 
     @servers = {}
     @load_errors = []
@@ -245,8 +251,8 @@ module Kit
                                   { 'stoppedBy' => 'ngx-mruby-agent-kit', 'reason' => kind }))
       when 'tools/list'
         # The response is read in a location of its own, which has the body
-        # filter; the other responses pass without one, so that they are
-        # not held until their end.
+        # reader; the reader keeps each response that it reads in memory, so
+        # the other responses pass without one.
         Nginx.redirect "/__kit/mcp-list/#{name}"
       else
         Nginx.return Nginx::DECLINED
@@ -498,8 +504,6 @@ module Kit
         json = type.start_with?('application/json')
         why = if compressed
                 'a compressed response'
-              elsif json && v.sent_http_content_length.to_s.empty?
-                'a JSON response without a Content-Length'
               elsif !json && !sse
                 'a response that is neither JSON nor an event stream'
               end
@@ -507,8 +511,8 @@ module Kit
           unread(r, why)
           # The agent gets this response: no later list with its id counts.
           drop_own_list(r)
-        elsif sse
-          r.store[:sse] = true
+        else
+          r.store[sse ? :sse : :json] = true
           r.store[:fly] = "fly:#{name}:#{r.store[:list_id]}:#{v.request_id}"
           Nginx::SharedDict[MARKS].set(r.store[:fly], Time.now.to_i, PENDING_TTL)
         end
@@ -527,18 +531,44 @@ module Kit
       Nginx.errlogger Nginx::LOG_ERR, "agent kit: the MCP marks dictionary is full: #{e.message}"
     end
 
-    # The body filter of the tools/list location: reads a JSON response
-    # with a Content-Length. It does not change the body.
+    # The body reader of the tools/list location: reads a JSON response, with
+    # a Content-Length or in chunks, once it has ended. It does not change
+    # the response. Nginx::Filter::Body#json refuses a body that is not one
+    # JSON text and a name on its path that is given twice, as the event
+    # filter does for the data of an event.
     def read_list_body(r)
       return if r.store[:unread] || !r.content_type.to_s.downcase.start_with?('application/json')
       return unless Nginx::Var.new.status.to_i == 200
 
-      data = JSON.parse(Nginx::Filter.new.body)
-      tools = data.is_a?(Hash) && data['result'].is_a?(Hash) ? data['result']['tools'] : nil
-      read_list(r, tools, data['id']) if tools.is_a?(Array)
+      body = Nginx::Filter::Body.new
+      if body.truncated?
+        unread(r, "a JSON response larger than the #{LIST_MAX} that the kit reads")
+        return drop_own_list(r)
+      end
+
+      tools = body.json('result', 'tools')
+      if tools.is_a?(Array)
+        read_list(r, tools, body.json('id'))
+      elsif !body.json('error').nil?
+        list_error(r, body.json('id'))
+      else
+        unread(r, 'a JSON response with neither a list of tools nor an error')
+        drop_own_list(r)
+      end
     rescue StandardError => e
       unread(r, "a JSON response that the kit could not read (#{e.class})")
       drop_own_list(r)
+    end
+
+    # A list that ended in an error: the agent got no tools from it, when
+    # this is the stream of the list.
+    def list_error(r, id)
+      idk = id_key(id)
+      return unless Nginx::SharedDict[MARKS].get("pend:#{r.store[:mcp]}:#{idk}")
+      return answered_elsewhere(r.store[:mcp], idk) unless own_list?(r, idk)
+
+      drop_own_list(r)
+      r.store[:list_answered] = true
     end
 
     # The event filter of both locations: reads the response of a list in
@@ -560,17 +590,7 @@ module Kit
       if tools.is_a?(Array)
         read_list(r, tools, e.json('id'))
       elsif !e.json('error').nil?
-        # A list that ended in an error: the agent got no tools from it,
-        # when this is the stream of the list.
-        idk = id_key(e.json('id'))
-        if Nginx::SharedDict[MARKS].get("pend:#{r.store[:mcp]}:#{idk}")
-          if own_list?(r, idk)
-            drop_own_list(r)
-            r.store[:list_answered] = true
-          else
-            answered_elsewhere(r.store[:mcp], idk)
-          end
-        end
+        list_error(r, e.json('id'))
       end
     rescue StandardError => e
       unread(r, "an event that the kit could not read (#{e.class})")
@@ -687,16 +707,18 @@ module Kit
         oversize_seen(r)
       end
       if st[:list]
-        # A stream that ended without the response: the server may still
-        # send it on a GET stream (2025-11-25), which the kit reads but does
-        # not count, so the server stays marked until the agent lists the
-        # tools again. The list is no longer pending in any case, so that
-        # no later list with its id counts, however long after the agent
-        # stopped waiting for it.
-        clean = status == 200 && st[:sse] && !st[:list_read] && !st[:list_answered] && !st[:unread]
-        if clean
-          unread(r, 'its stream ended before the kit read a list in it: the server may send the response on ' \
-                    'another stream')
+        # A response that ended without the kit reading the list in it. A
+        # stream: the server may still send the list on a GET stream
+        # (2025-11-25), which the kit reads but does not count. A JSON
+        # response: it broke off, so the body reader did not run, or it
+        # answered another id. The server stays marked until the agent
+        # lists the tools again. The list is no longer pending in any case,
+        # so that no later list with its id counts, however long after the
+        # agent stopped waiting for it.
+        if status == 200 && (st[:sse] || st[:json]) && !st[:list_read] && !st[:list_answered] && !st[:unread]
+          unread(r, st[:sse] ? 'its stream ended before the kit read a list in it: the server may send the ' \
+                               'response on another stream' :
+                               'its JSON response ended before the kit read the list that it asked for')
         end
         drop_own_list(r)
       end

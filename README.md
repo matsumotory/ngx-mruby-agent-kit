@@ -713,9 +713,9 @@ server on your own machine is at `host.docker.internal`, not at
   read a list of tools. `GET` streams and `DELETE` pass as well.
 - The response comes back as it arrives and unchanged: `application/json`,
   or `text/event-stream` event by event. A stream may stay open for an
-  hour without a byte. The one response that the kit holds until its end
-  is a `tools/list` answered as JSON with a `Content-Length`, because the
-  body filter that reads it needs the whole body.
+  hour without a byte. The kit holds no response back to read it; of a
+  `tools/list` answer it keeps a copy of up to 8 MB in memory until the
+  answer ends.
 - The kit decides by the body, not by the headers: a request whose
   `Mcp-Method` or `Mcp-Name` says something else than its body is refused
   with 400 and `HeaderMismatch` (`-32020`), as the specification asks of a
@@ -755,8 +755,9 @@ in Claude Code.
 
 The kit reads each `tools/list` response with what the published image
 of ngx_mruby (3.0.0-rc.4) has: the SSE event filter for a
-`text/event-stream` response, and `mruby_output_body_filter` for an
-`application/json` response with a `Content-Length`. The event filter
+`text/event-stream` response, and the body reader
+(`mruby_output_body_reader`) for an `application/json` response, with a
+`Content-Length` or in chunks, up to 8 MB (8388608 bytes). The event filter
 also reads the `GET` streams of a server, where a 2025-11-25 server may
 send the response of a list again when the agent resumes with
 `Last-Event-ID`; such a list records changes but does not count as read
@@ -777,10 +778,11 @@ pins the change only while it still has that hash: a description that
 changed again after you read the diff is not accepted unseen, and you run
 `diff` again. Each change is accepted on its own.
 
-Some lists cannot be read with that image: a JSON list without a
-`Content-Length` (sent in chunks), which the body filter passes on
-unread; a compressed list; a list that does not parse; a list that is
-neither JSON nor an event stream; a list in an event larger than 8 MB,
+The kit does not read some lists: a compressed list; a list that is
+neither JSON nor an event stream; a JSON answer larger than 8 MB, or one
+that is not one JSON text, gives a name such as `tools` twice where the
+kit reads it, or holds neither a list of tools nor an error; a JSON answer
+that breaks off before its end; a list in an event larger than 8 MB,
 which the event filter passes on without running Ruby; a list stream that
 ends before the kit read a list in it (also when the server sends the
 response on another stream that the kit does not read). After such a list
@@ -806,11 +808,12 @@ which of the two responses the agent took, and the list's own response no
 longer counts. This includes the response that a 2025-11-25 server sends
 again on a `GET` stream after the stream of the request ended: the calls
 stay stopped until the agent lists the tools again (reconnect the
-server). While the response of a list streams in as SSE and the
-kit has not read it yet, the calls to that server are stopped as well,
-because an event larger than 8 MB reaches the agent before the kit can
-tell, and the server may keep the stream open after it; the stop ends
-when the kit reads the list, which is before the agent gets it.
+server). While the response of a list streams in and the kit has not
+read it yet, the calls to that server are stopped as well: an SSE event
+larger than 8 MB reaches the agent before the kit can tell, and the server
+may keep the stream open after it; and the agent may have the whole JSON
+of a chunked answer before the chunk that ends it, at which the kit reads
+it. The stop ends when the kit reads the list.
 
 One case is left that the published image cannot close. An event larger
 than 8 MB on a `GET` stream runs no Ruby, and the kit learns of it only at
@@ -830,11 +833,7 @@ started, and a tool whose name is longer than the 128 characters of the
 specification, is stopped in the same way. `--allow-unpinned` lets these
 calls run: the tools that are not pinned, and every tool of a server
 whose last list could not be read; a changed description that the kit
-did read still stops its tool. ngx_mruby's body reader
-([pull request #968 of matsumotory/ngx_mruby](https://github.com/matsumotory/ngx_mruby/pull/968),
-`mruby_output_body_reader` and `Nginx::Filter::Body`) reads the chunked
-responses as they pass; the kit will use it once an image of ngx_mruby
-has it.
+did read still stops its tool.
 
 The pins of every server share an 8 MB zone of the proxy's memory. When a
 list does not fit, the kit marks that server as one whose list it could
@@ -887,7 +886,8 @@ are `echo`, `search` and `delete_everything`; start it with
 `--changed-description`, or post `{"changed": true}` (or `2`, for a third
 text) to `/__mock/description`, to change the description of `search`.
 Post `{"mode": "chunked"}` to `/__mock/mode` to send the next lists in
-chunks. The docstring of `test/mock_mcp.py` lists its other paths.
+chunks, which the kit reads like the others; `{"mode": "text"}` sends
+them in a form that it does not read. The docstring of `test/mock_mcp.py` lists its other paths.
 
 Not in this step: matching a `tool_use` of the model's stream with the
 `tools/call` that follows (the proposal keeps it for later).
