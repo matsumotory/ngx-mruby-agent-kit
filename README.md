@@ -717,10 +717,9 @@ server on your own machine is at `host.docker.internal`, not at
   hour without a byte. One kind of response waits in the kit until all of
   it has come: a `tools/list` answered as JSON, which the kit reads before
   the agent gets any of it (one larger than 1 MB, whose length the server
-  did not say, goes on as it comes). The
-  kit keeps a copy of a JSON answer, and of an event, of up to 8 MB in
-  memory until it ends, and looks in it for a list of tools and for nothing
-  else.
+  did not say, goes on as it comes). The kit keeps a copy of a JSON answer,
+  and of an event, of up to 8 MB in memory until it ends, and looks in it
+  for a list of tools and for nothing else.
 - Only the responses that the specification gives an MCP server pass on
   (2025-11-25 and 2026-07-28, "Streamable HTTP"): `application/json` or
   `text/event-stream` for a request, `text/event-stream` for a `GET`, and
@@ -791,9 +790,9 @@ response, and the body reader (`mruby_output_body_reader`) for an
 is read up to 1 MB (1048576 bytes) and 2000 tools, far more than a model
 has room for, and at most three lists on one stream: one worker of nginx
 reads them and answers the agents' hooks and model requests as well, so a
-server must not be able to keep it busy. For each tool it keeps the SHA-256 of its description
-and input schema (as JSON with the keys in order), and their text when it
-is up to 16 KB: the pin. When a later list gives a tool another description
+server must not be able to keep it busy. For each tool it keeps the
+SHA-256 of its description and input schema (as JSON with the keys in
+order), and their text when it is up to 16 KB: the pin. When a later list gives a tool another description
 or schema, the kit stops the calls of that tool, also when the server
 changes back, until you accept the change. It stops the calls and not the
 text: the list passes on unchanged, so the model reads the new description.
@@ -862,7 +861,8 @@ that sends the answer to a list there, in an event of this kind, and the
 old list on the list's own stream, decides itself how long. The 2025-11-25
 revision forbids a server to send a response on a `GET` stream unless the
 agent resumes. Closing it needs a filter that holds each event until the
-kit has read it, which ngx_mruby has after 3.0.0-rc.4.
+kit has read it, which the image does not have yet (`change` of
+`mruby_output_event_filter` on the development branch of ngx_mruby).
 
 A tool that the kit has not seen in a list since it started is stopped as
 well, and so is one that it does not pin for its name: a name longer than
@@ -871,9 +871,9 @@ terminal acts on instead of showing them (control characters, line
 separators, changes of the text's direction), with which a tool could pass
 for another on your screen. The kit shows such a name with the codes of
 these characters, and the dashboard counts the tools. `--allow-unpinned`
-lets these calls run: the tools that are not pinned, and every tool of a server that sent a
-list which the kit could not read; a changed description that the kit did
-read still stops its tool. `agent-kit-mcp set <name> --no-allow-unpinned`,
+lets these calls run: the tools that are not pinned, and every tool of a
+server that sent a list which the kit could not read; a changed
+description that the kit did read still stops its tool. `agent-kit-mcp set <name> --no-allow-unpinned`,
 then `agent-kit-start`, is the way back, for example for a server that you
 allowed only because an earlier version of the kit could not read a list in
 chunks. If it sent an unread list meanwhile, reconnect it and run `clear`.
@@ -888,7 +888,7 @@ zone is full. `agent-kit-mcp forget <name>` of a server that you no longer
 use frees it; then reconnect the stopped server and run `clear` for it.
 
 The pins are in the proxy's memory. `agent-kit-stop` and
-`agent-kit-start` save them in `pins.json` beside `servers.json`, `accept`
+`agent-kit-start` save them in `pins.json` beside `servers.json`, `accept`,
 `clear` and `forget` save them too, and the proxy takes them back when it
 starts. Pins that the kit took after the last save are lost when the
 container ends in another way; the next list pins those tools again.
@@ -914,12 +914,11 @@ The dashboard's section "MCP servers behind the kit" lists the servers
 (allowed tools, the state of the pins, today's counts), the tool calls of
 the day, and the calls that the kit stopped, with the reason that the
 agent got. "Needs attention" lists a changed description, a server that
-asked for OAuth, a list that could not be read, a full zone of pins, and
-a response that the kit did not pass on in the last hour, and the calls
+asked for OAuth, a list that could not be read, a full zone of pins, a
+response that the kit did not pass on in the last hour, and the calls
 stopped in that hour (one item per server, tool and reason, with their
-count), each with what to do and the command
-for it (reconnecting a server is done in the agent, `/mcp` in Claude
-Code).
+count), each with what to do and the command for it (reconnecting a server
+is done in the agent, `/mcp` in Claude Code).
 
 ### Trying it with a real agent
 
