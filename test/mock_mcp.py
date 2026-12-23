@@ -31,6 +31,11 @@ calls nothing else.
   the request's), and padded (the answer is padded to the
   "size" bytes that the request of the mode gives; json-padded sends the
   same with a Content-Length).
+- POST /__mock/answer with {"method": "POST", "status": 200, "type":
+  "text/html", "headers": {...}, "body": "...", "chunked": true} makes the
+  next requests of that method to /mcp get exactly this answer (no
+  Content-Type when "type" is null); {} ends it. The answers of a server
+  that is not an MCP server, or not one all the time, are made with it.
 - POST /__mock/hold with {"hold": true} makes a stream of sse or big
   that reaches its pause (the --sse-pause between the two events of sse,
   the --big-hold after the event of big) wait there until {"hold": false},
@@ -72,7 +77,8 @@ import threading
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-STATE = {"changed": 0, "last": None, "mode": None, "size": 0, "resume": {}, "seq": 0, "batch": 0, "push": [], "hold": None}
+STATE = {"changed": 0, "last": None, "mode": None, "size": 0, "resume": {}, "seq": 0, "batch": 0, "push": [], "hold": None,
+         "answer": {}}
 # The longest wait of a held stream, so that a test that stops before it
 # releases the stream does not keep the mock's thread forever.
 HOLD_MAX = 120
@@ -187,6 +193,24 @@ class Handler(BaseHTTPRequestHandler):
         return path in ("/mcp", "/mcp/json", "/mcp/chunked", "/mcp/sse", "/mcp/resume", "/mcp/accel", "/mcp/many",
                         "/mcp/text", "/oauth/mcp")
 
+    def fixed(self):
+        """Sends the answer that /__mock/answer set for this method, if any."""
+        a = STATE["answer"]
+        if self.path.split("?", 1)[0] != "/mcp" or a.get("method") != self.command:
+            return False
+        headers = list((a.get("headers") or {}).items())
+        if a.get("type") is not None:
+            headers.append(("Content-Type", a["type"]))
+        body = (a.get("body") or "").encode()
+        if a.get("chunked"):
+            self.send(a["status"], headers + [("Transfer-Encoding", "chunked")])
+            for i in range(0, len(body), 16):
+                self.chunk(body[i:i + 16])
+            self.chunk(b"")
+        else:
+            self.send(a["status"], headers, body)
+        return True
+
     def authorized(self):
         if self.path.startswith("/oauth/"):
             self.send(401, [("WWW-Authenticate",
@@ -208,7 +232,7 @@ class Handler(BaseHTTPRequestHandler):
         if not self.mcp_path():
             return self.send(404, [("Content-Type", "text/plain")], b"not found\n")
         self.remember()
-        if not self.authorized():
+        if not self.authorized() or self.fixed():
             return
         self.send_response(200)
         self.send_header("Content-Type", "text/event-stream")
@@ -239,7 +263,7 @@ class Handler(BaseHTTPRequestHandler):
         if not self.mcp_path():
             return self.send(404, [("Content-Type", "text/plain")], b"not found\n")
         self.remember()
-        if not self.authorized():
+        if not self.authorized() or self.fixed():
             return
         self.send(200, [("Content-Type", "application/json")], b"{}")
 
@@ -299,6 +323,9 @@ class Handler(BaseHTTPRequestHandler):
             STATE["size"] = int(req.get("size") or 0)
             STATE["mode"] = mode if mode in ("json", "chunked", "sse", "big", "text", "resume") + LIST_MODES else None
             return self.send(200, [("Content-Type", "application/json")], json.dumps({"mode": self.mode()}).encode())
+        if self.path == "/__mock/answer":
+            STATE["answer"] = json.loads(body or b"{}")
+            return self.send(200, [("Content-Type", "application/json")], b"{}")
         if self.path == "/__mock/hold":
             with LOCK:
                 if json.loads(body or b"{}").get("hold"):
@@ -316,7 +343,7 @@ class Handler(BaseHTTPRequestHandler):
         if not self.mcp_path():
             return self.send(404, [("Content-Type", "text/plain")], b"not found\n")
         self.remember(body)
-        if not self.authorized():
+        if not self.authorized() or self.fixed():
             return
         try:
             msg = json.loads(body)

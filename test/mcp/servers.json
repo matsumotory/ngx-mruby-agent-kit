@@ -3,7 +3,7 @@
     "docs": {"url": "http://mcp:9100/mcp/json"},
     "docs-sse": {"url": "http://mcp:9100/mcp/sse"},
     "docs-chunked": {"url": "http://mcp:9100/mcp/chunked"},
-    "docs-open": {"url": "http://mcp:9100/mcp/text", "allow_unpinned": true},
+    "docs-open": {"url": "http://mcp:9100/mcp", "allow_unpinned": true},
     "docs-text": {"url": "http://mcp:9100/mcp/text"},
     "docs-shape": {"url": "http://mcp:9100/mcp"},
     "limited-chunked": {"url": "http://mcp:9100/mcp/chunked", "allow": ["echo", "search"]},

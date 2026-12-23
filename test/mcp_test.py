@@ -236,6 +236,15 @@ def set_hold(hold):
     request(MOCK, "POST", "/__mock/hold", {"content-type": "application/json"}, json.dumps({"hold": hold}).encode())
 
 
+def set_answer(method=None, status=200, type_=None, body="", chunked=False, **headers):
+    """Makes the mock answer the next requests of this method to /mcp with
+    this status, Content-Type (None for none), headers and body; without a
+    method, it answers them as an MCP server again."""
+    a = {} if method is None else {"method": method, "status": status, "type": type_, "body": body,
+                                   "chunked": chunked, "headers": {k.replace("_", "-"): v for k, v in headers.items()}}
+    request(MOCK, "POST", "/__mock/answer", {"content-type": "application/json"}, json.dumps(a).encode())
+
+
 def accept_line(out, server, tool):
     m = re.search(rf"agent-kit-mcp accept {re.escape(server)} {re.escape(tool)} ([0-9a-f]{{16}})", out)
     return m.group(1) if m else None
@@ -428,18 +437,18 @@ st, _, data = call("docs-resume", "echo", 72)
 check(stopped(data, 72, "not_pinned") and "Reconnect the server" in message(data),
       "the calls stay stopped until the agent lists the tools again", data.decode()[:300])
 
-# --- a list that cannot be read (here JSON sent as text/plain) stops the calls of tools pinned before
+# --- a list that cannot be read (here one that gives a member twice) stops the calls of tools pinned before
 st, hs, data = list_tools("docs-switch", 60)
 check(server_row(summary(), "docs-switch")["pinned"] == 3, "the tools of a readable list are pinned")
 st, _, data = call("docs-switch", "echo", 61)
 check((as_json(data) or {}).get("result"), "a pinned tool runs")
-set_mode("text")
+set_mode("dup")
 set_changed(1)
 st, hs, data = list_tools("docs-switch", 62)
-check(st == 200 and b"id_rsa" in data, "a changed list sent as text reaches the agent")
+check(st == 200 and b"id_rsa" in data, "a changed list that the kit cannot read reaches the agent")
 st, _, data = call("docs-switch", "search", 63)
 check(stopped(data, 63, "not_pinned") and "could not read the last tools/list" in data.decode()
-      and "neither JSON nor an event stream" in data.decode()
+      and "a JSON response that the kit could not read" in data.decode()
       and "agent-kit-mcp set docs-switch --allow-unpinned" in data.decode(),
       "after a list that could not be read, a tool pinned before is stopped, with the reason and the command",
       data.decode()[:400])
@@ -453,7 +462,7 @@ check((as_json(data) or {}).get("result") and server_row(summary(), "docs-switch
       "a readable list again lets the pinned tools run")
 
 # --- a list that answers no pending tools/list clears no mark
-set_mode("text")
+set_mode("dup")
 set_changed(1)
 list_tools("docs-switch", 67)
 set_changed(0)
@@ -466,7 +475,7 @@ st, _, data = get_stream("docs-switch")
 check(st == 200 and data.count(b'"tools"') == 2, "the GET stream carries the two lists to the agent", data[:200])
 row = server_row(summary(), "docs-switch")
 st, _, data = call("docs-switch", "search", 68)
-check(stopped(data, 68, "not_pinned") and (row["unread"] or {}).get("why") == "a response that is neither JSON nor an event stream",
+check(stopped(data, 68, "not_pinned") and "a JSON response that the kit could not read" in ((row["unread"] or {}).get("why") or ""),
       "a list on a GET stream that answers no pending tools/list does not clear the mark of a list the kit could "
       "not read, and the calls stay stopped", json.dumps(row) + " " + data.decode()[:300])
 set_mode(None)
@@ -490,7 +499,7 @@ kit(["forget", "docs-switch"])
 # stream, however long after: the agent may have stopped waiting for it and
 # kept the list that the kit could not read
 list_tools("docs-switch", 160)
-set_mode("text")
+set_mode("dup")
 set_changed(1)
 list_tools("docs-switch", 161)
 set_changed(0)
@@ -586,16 +595,19 @@ set_mode(None)
 list_tools("docs-switch", 183)
 st, _, data = call("docs-switch", "echo", 184)
 check((as_json(data) or {}).get("result"), "a list read on its own stream alone lets the tools run again")
-# A text/plain list is not read either.
+# A list sent as text/plain does not reach the agent, so nothing changes.
 set_mode("text")
-list_tools("docs-switch", 117)
-st, _, data = call("docs-switch", "echo", 118)
-check(stopped(data, 118, "not_pinned") and "neither JSON nor an event stream" in message(data),
-      "a list that is neither JSON nor an event stream stops the calls", data.decode()[:300])
+set_changed(1)
+st, _, data = list_tools("docs-switch", 117)
+set_changed(0)
 set_mode(None)
-list_tools("docs-switch", 119)
-st, _, data = call("docs-switch", "echo", 120)
-check((as_json(data) or {}).get("result"), "a readable list after them lets the tools run")
+check(st == 502 and b"id_rsa" not in data and (as_json(data) or {}).get("id") == 117 and "text/plain" in message(data),
+      "a list that is neither JSON nor an event stream does not reach the agent, which gets the reason",
+      f"{st} {data.decode()[:300]}")
+row = server_row(summary(), "docs-switch")
+st, _, data = call("docs-switch", "echo", 118)
+check(row["unread"] is None and (as_json(data) or {}).get("result"), "and the tools pinned before it run",
+      json.dumps(row["unread"]) + " " + data.decode()[:300])
 
 # --- two agents that list the tools at the same time, each with the id
 # that its own session counts: each answer belongs to its own request
@@ -671,18 +683,21 @@ list_tools("docs", 18)
 st, _, data = call("docs", "search", 19)
 check(stopped(data, 19, "changed"), "a description that changes back is a change again")
 
-# --- a list that cannot be read: its tools are not pinned
+# --- a list that does not reach the agent: its tools are not pinned
 st, hs, data = list_tools("docs-text", 20)
 row = server_row(summary(), "docs-text")
-check(st == 200 and row["pinned"] == 0
-      and (row["unread"] or {}).get("why") == "a response that is neither JSON nor an event stream",
-      "a list sent as text is marked as not read", json.dumps(row))
+check(st == 502 and row["pinned"] == 0 and row["listed_at"] is None and b"delete_everything" not in data,
+      "a list sent as text does not reach the agent, and nothing is pinned", f"{st} {json.dumps(row)}")
 st, _, data = call("docs-text", "echo", 21)
-check(stopped(data, 21, "not_pinned") and "neither JSON nor an event stream" in data.decode()
+check(stopped(data, 21, "not_pinned") and "has not read a tools/list" in data.decode()
       and "agent-kit-mcp set docs-text --allow-unpinned" in data.decode(),
-      "a tool that is not pinned is stopped, saying that the list could not be read and how to allow it",
+      "a tool that is not pinned is stopped, saying that the kit read no list and how to allow it",
       data.decode()[:300])
-list_tools("docs-open", 22)
+set_mode("dup")
+st, _, data = list_tools("docs-open", 22)
+set_mode(None)
+check(st == 200 and b'"tools"' in data and server_row(summary(), "docs-open")["pinned"] == 0,
+      "a list that the kit cannot read reaches the agent of a server that allows tools that are not pinned")
 st, _, data = call("docs-open", "echo", 23)
 check((as_json(data) or {}).get("result"), "a server that allows tools that are not pinned runs them")
 
@@ -799,6 +814,88 @@ for rid, (form, mode) in enumerate([("in chunks", "padded"), ("with a Content-Le
 control("/api/mcp/forget", {"server": "docs-shape"})
 set_list_mode(None)
 
+# --- what the relay passes on: JSON and event streams, which are the two
+# forms of an MCP server's response (2025-11-25 and 2026-07-28, "Sending
+# Messages"), and the plain text of an error. The body of anything else
+# stays behind, since the kit serves the dashboard at the same address.
+MARK = "<p>MARK-7f1e</p><script>document.title = 1</script>"
+ping = rpc(300, "ping")
+for status, want in ((200, 502), (201, 502), (404, 404), (500, 500)):
+    for type_ in ("text/html", "text/html; charset=utf-8", "text/javascript", "application/jsonl", "image/svg+xml", None):
+        for chunked in (False, True):
+            set_answer("POST", status, type_, MARK, chunked)
+            st, hs, data = request(PROXY, "POST", "/mcp/docs-shape", mcp_headers(), ping)
+            what = f"a POST answered {status} with {type_ or 'no Content-Type'}{', in chunks' if chunked else ''}"
+            check(st == want and b"MARK-7f1e" not in data and data
+                  and not hs.get("content-type", "").startswith(("text/html", "text/javascript", "image/")),
+                  f"{what}: its body is not passed on, and the agent gets {want}", f"{st} {json.dumps(hs)} {data[:200]!r}")
+            if want == 502:
+                check((as_json(data) or {}).get("id") == 300 and (type_ or "without a Content-Type").split(";")[0] in message(data),
+                      f"{what}: the error names the type and carries the request's id", data.decode()[:300])
+for type_ in ("text/html", "text/plain", "application/json", None):
+    for status in (200, 202):
+        set_answer("GET", status, type_, "data: MARK-7f1e\n\n", True)
+        st, hs, data = get_stream("docs-shape")
+        check(st == 405 and b"MARK-7f1e" not in data and hs.get("allow") == "POST, DELETE",
+              f"a GET answered {status} with {type_ or 'no Content-Type'}: only an event stream is passed on, and the "
+              "agent gets 405, the answer of a server without one", f"{st} {json.dumps(hs)} {data[:200]!r}")
+# The answers that a server gives without a JSON body or a stream.
+note = json.dumps({"jsonrpc": "2.0", "method": "notifications/initialized"}).encode()
+for type_, body, chunked in ((None, "", False), (None, "", True), ("text/plain", "Accepted", False),
+                             ("text/html", MARK, True)):
+    for status in (200, 202, 204):
+        if status == 204 and (body or chunked):
+            continue
+        set_answer("POST", status, type_, body, chunked)
+        st, hs, data = request(PROXY, "POST", "/mcp/docs-shape", mcp_headers(), note)
+        check(st in (status, 202) and data == b"", f"a notification answered {status} with {type_ or 'no Content-Type'} and "
+              f"{len(body)} bytes{' in chunks' if chunked else ''} is accepted", f"{st} {data[:100]!r}")
+for status, type_, body, want in ((200, None, "", (200, 204)), (200, "text/plain", "closed", (200, 204)), (204, None, "", (204,)),
+                                  (405, "text/plain", "Method Not Allowed", (405,)), (405, "text/html", MARK, (405,))):
+    set_answer("DELETE", status, type_, body)
+    st, hs, data = request(PROXY, "DELETE", "/mcp/docs-shape", {"authorization": f"Bearer {TOKEN}"})
+    check(st in want and b"MARK-7f1e" not in data, f"a DELETE answered {status} with {type_ or 'no Content-Type'} keeps its "
+          "meaning", f"{st} {data[:100]!r}")
+for status, type_, body in ((400, "text/plain", "Bad Request: no valid session"), (401, "text/plain; charset=utf-8", "bad token"),
+                            (404, "application/json", '{"jsonrpc":"2.0","id":null,"error":{"code":-32001,"message":"Session not found"}}'),
+                            (429, "Application/JSON; charset=utf-8", "{}")):
+    set_answer("POST", status, type_, body, Retry_After="7")
+    st, hs, data = request(PROXY, "POST", "/mcp/docs-shape", mcp_headers(), ping)
+    check(st == status and data == body.encode() and hs.get("retry-after") == "7" and hs.get("content-type") == type_,
+          f"an error {status} with {type_} reaches the agent as it came", f"{st} {json.dumps(hs)} {data[:200]!r}")
+set_answer("POST", 429, "text/html", MARK, Retry_After="7")
+st, hs, data = request(PROXY, "POST", "/mcp/docs-shape", mcp_headers(), ping)
+check(st == 429 and hs.get("retry-after") == "7" and as_json(data) is None and "text/html" in data.decode(),
+      "an error whose body stays behind keeps its status and Retry-After, and says why in plain text",
+      f"{st} {json.dumps(hs)} {data[:200]!r}")
+# A redirect would take the agent's next request past the kit.
+for method in ("POST", "GET"):
+    set_answer(method, 307, None, "", Location="http://mcp:9100/mcp/json?key=MARK-7f1e")
+    st, hs, data = request(PROXY, method, "/mcp/docs-shape", mcp_headers(), ping if method == "POST" else None)
+    check(st == 502 and "location" not in hs and "http://mcp:9100" in data.decode() and b"MARK-7f1e" not in data,
+          f"a redirect of a {method} is not passed on, and the agent is told where it leads, by scheme and host",
+          f"{st} {json.dumps(hs)} {data[:300]!r}")
+# The headers of a response act on the whole address in a browser.
+set_answer("POST", 200, "application/json", '{"jsonrpc":"2.0","id":300,"result":{}}', Set_Cookie="s=1; Path=/",
+           Service_Worker_Allowed="/", Clear_Site_Data='"storage"', Refresh="0; url=http://mcp:9100/", Mcp_Session_Id="s-1")
+st, hs, data = request(PROXY, "POST", "/mcp/docs-shape", mcp_headers(), ping)
+check(st == 200 and hs.get("mcp-session-id") == "s-1"
+      and not {"set-cookie", "service-worker-allowed", "clear-site-data", "refresh"} & set(hs),
+      "the headers of a server that act on every page of the kit's address are not passed on", json.dumps(hs))
+check(hs.get("x-content-type-options") == "nosniff" and "sandbox" in hs.get("content-security-policy", ""),
+      "a response of a server carries nosniff and a policy that runs nothing", json.dumps(hs))
+set_answer()
+# A browser opens a page with these headers; an agent's request has none of
+# them, or Sec-Fetch-Mode: cors alone (the fetch of Node.js).
+before = last_at_mock()
+for name, value in (("sec-fetch-mode", "navigate"), ("sec-fetch-dest", "document"), ("sec-fetch-dest", "serviceworker"),
+                    ("service-worker", "script")):
+    st, _, _ = request(PROXY, "GET", "/mcp/docs-shape", {"accept": "text/html", name: value})
+    check(st == 403 and last_at_mock() == before, f"a request with {name}: {value} is refused and not relayed", str(st))
+st, _, data = request(PROXY, "POST", "/mcp/docs-shape", mcp_headers(**{"sec-fetch-mode": "cors", "sec-fetch-dest": "empty"}), ping)
+check(st == 200 and as_json(data) == {"jsonrpc": "2.0", "id": 300, "result": {}}, "a request with Sec-Fetch-Mode: cors is relayed",
+      f"{st} {data[:200]!r}")
+
 st, _, data = call("docs-sse", "delete_everything", 24, path="/mcp/docs-sse")
 check((as_json(data) or {}).get("result") is None and b"delete_everything ran" in data,
       "a tool pinned from an SSE list runs")
@@ -844,7 +941,8 @@ check((server_row(summary(), "signin")["oauth"] or {}).get("at"), "the summary m
 
 # --- a server that does not answer
 st, _, data = call("gone", "echo", 38)
-check(st == 502, "a server that does not answer gives 502", str(st))
+check(st == 502 and (as_json(data) or {}).get("id") == 38 and "did not answer" in message(data),
+      "a server that does not answer gives 502, with the reason", f"{st} {data[:300]!r}")
 
 # --- Host, Origin, unknown names
 before = last_at_mock()
