@@ -306,12 +306,16 @@ read on 2026-12-24).
 The rules are a help against a slip of the agent, not a barrier: they read
 the text of a call before it runs. `no-push-to-main` finds the push in the
 usual forms of a shell command (after `;` or `&&`, in a subshell or a
-substitution, over several lines, with the path of `git`). It does not see
-the branch when the command does not name it: a plain `git push` while the
-current branch is `main`, `git push --all`, a variable, an alias or a script.
-A command that only mentions `git push origin main` (in `echo`, for instance)
-is stopped too. To keep every push off a branch, set that in the repository,
-where it holds for whoever pushes: on GitHub, a
+substitution, over several lines, with the path of `git`), and the branch
+after a substitution or a quoted value, as in
+`git push origin $(git rev-parse HEAD):main`. It does not see the branch when
+the command does not name it, or not as a word: a plain `git push` while the
+current branch is `main`, `git push --all`, `{main,topic}`, a variable, an
+alias or a script. A command that only mentions `git push origin main` (in
+`echo`, for instance) is stopped too, and so is one with the word `push` that
+is too long for the rule to read, which its reason says. To keep every push
+off a branch, set that in the repository, where it holds for whoever pushes:
+on GitHub, a
 [ruleset](https://docs.github.com/en/repositories/configuring-branches-and-merges-in-your-repository/managing-rulesets/about-rulesets)
 that requires a pull request for the branch.
 

@@ -9,16 +9,56 @@ module Kit
       # What stands between two commands: the operators, the brackets of a
       # subshell or a substitution, and the line break. The "&" of a
       # redirection (2>&1, &>) is not one.
-      BETWEEN = /[;|()\n]|(?<![<>])&(?!>)/
-      BETWEEN_SH = /[;|()\n`]|(?<![<>])&(?!>)/
+      BETWEEN = /[;|()\n`]|(?<![<>])&(?!>)/
+      # A quoted string, and a pair of brackets or backquotes that holds no
+      # other pair, each on one line.
+      QUOTED = /"[^"\n]*"|'[^'\n]*'/
+      ENCLOSED = /\([^()\n]*\)|`[^`\n]*`/
+      # How deep such pairs in pairs are read, and how many quotes and
+      # brackets the lines of a command may have: a hook waits for 3 seconds.
+      DEPTH = 4
+      PAIRS_MAX = 10_000
 
-      # The commands of a command line. A line that ends with a backslash goes
-      # on in the next one, in PowerShell one that ends with a backquote. The
-      # name of the tool does not always say which shell runs the line, so a
-      # line with a backquote is read in both ways.
-      def commands(line)
-        list = line.gsub(/\\\r?\n/, '').split(BETWEEN_SH)
-        line.include?('`') ? list + line.gsub(/`\r?\n/, ' ').gsub('`', '').split(BETWEEN) : list
+      # The text with each part that pattern finds as a part of one word: "_"
+      # stands for each character that would end the word or the command.
+      def in_one_word(text, pattern)
+        text.gsub(pattern) { |part| part.gsub(/[\s;|&<>()`]/, '_') }
+      end
+
+      # The lines of a command that may push to one of branches: those that
+      # have the word push and the name of a branch, which may have quotes or a
+      # backslash in it. A line that ends with a backslash goes on in the next
+      # one, in PowerShell one that ends with a backquote. The name of the tool
+      # does not always say which shell runs the command, so one with a
+      # backquote is read in both ways.
+      def push_lines(command, branches)
+        texts = [command.gsub(/\\\r?\n/, '')]
+        texts << command.gsub(/`\r?\n/, ' ').gsub('`', '') if command.include?('`')
+        texts.map { |text| text.split("\n") }.flatten.select do |line|
+          next false unless line.include?('push')
+
+          plain = line.delete('"\'\\\\')
+          branches.any? { |name| plain.include?(name) }
+        end
+      end
+
+      # The ways to read a line. What quotes, brackets and backquotes hold may
+      # be a command of its own (a subshell, a substitution, the command after
+      # bash -c), or a part of a word of the command around it, like the source
+      # of git push origin $(git rev-parse HEAD):main. So the line is read as
+      # it is, then with each pair as a part of a word, the inner ones first,
+      # and both again with the quoted strings as parts of words.
+      def readings(line)
+        [line, in_one_word(line, QUOTED)].uniq.map do |text|
+          levels = [text]
+          DEPTH.times do
+            outer = in_one_word(levels.last, ENCLOSED)
+            break if outer == levels.last
+
+            levels << outer
+          end
+          levels
+        end.flatten
       end
 
       # The words of a command, without quotes, redirections and the braces
@@ -56,28 +96,35 @@ module Kit
         dst.gsub('\\', '').sub(/\A\+/, '').sub(%r{\A(refs/)?heads/}, '')
       end
 
-      # True when a command of the line runs git push with a refspec whose
+      # True when a command of the text runs git push with a refspec whose
       # destination is one of branches. It reads the text only: not the value
       # of a variable, an alias, a script, or the branch that git would choose.
-      # A line of more commands than an Array can hold raises ArgumentError.
-      def push_to?(line, branches)
-        return false unless line.include?('push')
+      # A text of more lines, commands or words than an Array can hold, or of
+      # more quotes and brackets than PAIRS_MAX, raises ArgumentError.
+      def push_to?(text, branches)
+        return false unless text.include?('push')
 
-        commands(line).any? do |command|
-          next false unless command.include?('push')
+        lines = push_lines(text, branches)
+        raise ArgumentError, 'too many quotes and brackets' if lines.map { |l| l.count('"\'(`') }.inject(0, :+) > PAIRS_MAX
 
-          w = words(command)
-          g = nil
-          w.each_with_index { |x, i| g ||= i if git?(x) }
-          next false unless g
+        lines.any? { |line| readings(line).any? { |t| t.split(BETWEEN).any? { |c| pushes_to?(c, branches) } } }
+      end
 
-          rest = w[(g + 1)..-1] || []
-          p = rest.index('push')
-          next false unless p
+      # The same for one command without operators and brackets.
+      def pushes_to?(command, branches)
+        return false unless command.include?('push')
 
-          args = (rest[(p + 1)..-1] || []).reject { |a| a.start_with?('-') }
-          (args[1..-1] || []).any? { |ref| branches.include?(destination(ref)) }
-        end
+        w = words(command)
+        g = nil
+        w.each_with_index { |x, i| g ||= i if git?(x) }
+        return false unless g
+
+        rest = w[(g + 1)..-1] || []
+        p = rest.index('push')
+        return false unless p
+
+        args = (rest[(p + 1)..-1] || []).reject { |a| a.start_with?('-') }
+        (args[1..-1] || []).any? { |ref| branches.include?(destination(ref)) }
       end
 
       # True when the list allows the MCP tool <server>__<tool>: an entry
