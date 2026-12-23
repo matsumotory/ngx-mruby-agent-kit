@@ -294,6 +294,15 @@ The rule compares names only: a server that a repository defines in its
 `.mcp.json` under a name of your list passes it, so look at such a server
 before you approve it in Claude Code.
 
+`no-write-outside-project` compares the text of the path with the working
+directory and the scratchpad, also for the paths of Windows. It stops a
+write whose path does not say where the file is. It does not follow symbolic
+links, which the kit cannot see from its container: a write through a
+directory of the project that is a link to a place outside it is not
+stopped. Claude Code's own permission check looks at the place that a link
+leads to ([Writes through a symlink](https://code.claude.com/docs/en/permissions#writes-through-a-symlink),
+read on 2026-12-24).
+
 The rules are a help against a slip of the agent, not a barrier: they read
 the text of a call before it runs. `no-push-to-main` finds the push in the
 usual forms of a shell command (after `;` or `&&`, in a subshell or a

@@ -100,23 +100,47 @@ module Kit
         end
       end
 
-      # The path without "." and "..", or nil for a relative path.
-      def normalize(path)
-        return nil unless path.start_with?('/')
+      # The start of an absolute path of Windows: a drive, or a network share.
+      WINDOWS_PATH = %r{\A([A-Za-z]:[/\\]|\\\\)}
 
+      # Where path is, by its text: without "." and "..", and for a path of
+      # Windows with "/" and in lower case. A relative path starts at cwd. nil
+      # for a path that the text does not place: none, one from the home
+      # directory, or one relative to a drive (C:a.rb). Symbolic links are
+      # not followed: the kit runs in a container and does not see the files.
+      def place(path, cwd = '')
+        if path =~ WINDOWS_PATH
+          path = path.tr('\\', '/').downcase
+          start = path.start_with?('//') ? '//' : path[0, 3]
+        elsif path.start_with?('/')
+          start = '/'
+        else
+          return nil if path.empty? || cwd.empty? || path =~ /\A(~|[A-Za-z]:)/
+
+          return place("#{cwd}/#{path}")
+        end
         out = []
-        path.split('/').each do |part|
+        path[start.length..-1].split('/').each do |part|
           next if part.empty? || part == '.'
 
           part == '..' ? out.pop : out << part
         end
-        '/' + out.join('/')
+        start + out.join('/')
+      end
+
+      # The same for a directory that a path is compared with. For a path of a
+      # drive, a directory that Git Bash writes as /c/work is c:/work.
+      def root_for(path, dir)
+        root = place(dir)
+        return root unless root && path =~ /\A[a-z]:/ && root =~ %r{\A/[A-Za-z](/|\z)}
+
+        "#{root[1].downcase}:/#{root[3..-1].to_s.downcase}"
       end
 
       def under?(path, root)
         return false if root.nil? || root.empty?
 
-        path == root || path.start_with?(root == '/' ? '/' : root + '/')
+        path == root || path.start_with?(root.end_with?('/') ? root : "#{root}/")
       end
     end
 
@@ -148,14 +172,16 @@ module Kit
     end
 
     define 'no-write-outside-project',
-           'Stops Write, Edit and NotebookEdit of a file outside the working directory and the scratchpad (Claude Code)' do |call|
+           'Stops Write, Edit and NotebookEdit of a file outside the working directory and the scratchpad, by the text ' \
+           'of its path: symbolic links are not followed (Claude Code)' do |call|
       next nil if call.antigravity? || !%w[Write Edit MultiEdit NotebookEdit].include?(call.tool)
 
-      path = Builtin.normalize(call.file_path.tr('\\', '/'))
-      next nil if path.nil?
-
-      roots = [call.cwd, call.scratchpad].map { |d| Builtin.normalize(d.tr('\\', '/')) }
-      unless roots.any? { |root| Builtin.under?(path, root) }
+      path = Builtin.place(call.file_path, call.cwd)
+      if path.nil?
+        next 'The path of the file does not say where it is, so the rule no-write-outside-project of ' \
+             'ngx-mruby-agent-kit stopped the write. Name the file with its whole path.'
+      end
+      unless [call.cwd, call.scratchpad].any? { |dir| Builtin.under?(path, Builtin.root_for(path, dir)) }
         'The file is outside the working directory of this session, so the rule no-write-outside-project ' \
           'of ngx-mruby-agent-kit stopped the write. Ask the user to make the change.'
       end
