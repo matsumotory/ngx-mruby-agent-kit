@@ -28,9 +28,10 @@
 # not pass it on, and takes it for no answer.
 #
 # When the proxy does not answer within 3 seconds, or answers with an error
-# or in another form, the call goes on (fail open): for Claude Code and
-# Codex, the hook prints nothing and exits 0; for Antigravity CLI, it prints
-# {"decision":"allow"}, which defers to the CLI's own permission settings.
+# (a rule could not judge the call, for one) or in another form, the call
+# goes on (fail open): for Claude Code and Codex, the hook prints nothing and
+# exits 0; for Antigravity CLI, it prints {"decision":"allow"}, which defers
+# to the CLI's own permission settings.
 # When the setup was asked to block instead, it writes hook-block-on-failure
 # beside hook.curl, and the hook then stops the call: Claude Code and Codex
 # by exit status 2 with the reason on the standard error, Antigravity CLI
@@ -72,6 +73,7 @@ kit_answer() {
   printf '%s\n' "$1" | LC_ALL=C grep -Eqx -e "$forms"
 }
 what="the local proxy did not answer the hook"
+todo="Start the kit with agent-kit-start"
 if out=$(curl -q -sS --fail --noproxy '*' --connect-timeout 1 --max-time 3 -K "$data/hook.curl" \
     -H 'Content-Type: application/json' --data-binary @- 2>/dev/null); then
   if kit_answer "$out"; then
@@ -79,8 +81,12 @@ if out=$(curl -q -sS --fail --noproxy '*' --connect-timeout 1 --max-time 3 -K "$
     exit 0
   fi
   what="the answer to the hook is not one that the kit gives (another program may listen on its port)"
+elif [ $? = 22 ]; then
+  # curl --fail: an HTTP status of 400 or more (proxy/hooks.rb).
+  what="the local proxy answered the hook with an error (a rule needs a part of the input that the kit cannot read, or the hook token is not the one of kit.env)"
+  todo="Write the input of the call anew"
 fi
-message="ngx-mruby-agent-kit: $what, and the hook is set to block when that happens. Start the kit with agent-kit-start, or run the setup again to let calls go on."
+message="ngx-mruby-agent-kit: $what, and the hook is set to block when that happens. $todo, or run the setup again to change that."
 if [ -f "$data/hook-block-on-failure" ]; then
   if [ "$agent" = antigravity ]; then
     printf '{"decision":"deny","reason":"%s"}\n' "$message"

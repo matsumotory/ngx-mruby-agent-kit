@@ -525,6 +525,7 @@ function telAttention(t, b) {
       `the stop threshold of ${planStop}%, so the kit stops each prompt of Claude Code until the window resets at ` +
       `${when(w.resets_at)}.`, "To go on now, raise or clear AGENT_KIT_PLAN_STOP_PERCENT in kit.env and run agent-kit-start."));
   }
+  items.push(...unjudgedItems([[t.day, "Claude Code"], [t.codex_day, "Codex"]]));
   for (const g of recentGroups(t.stopped_calls || [], (c) => `${c.session}\n${c.rule}\n${c.tool}`)) {
     const who = agentName(g.c);
     items.push(item("warning", `the rule ${g.c.rule} stopped ${callsText(g)}.`,
@@ -532,6 +533,25 @@ function telAttention(t, b) {
       { id: g.c.session, agent: g.c.agent || "claude-code" }));
   }
   return items;
+}
+
+// The tool calls that a rule could not judge, because the kit could not
+// read the part of their input that the rule looks at (JSON can hold values
+// that it cannot read): one item for each agent's day, while the last one is
+// recent.
+function unjudgedItems(days) {
+  const hourAgo = Date.now() / 1000 - 3600;
+  return days.filter(([d]) => d && d.input_unjudged && d.input_unjudged_at >= hourAgo).map(([d, who]) =>
+    item("warning", `The rules could not judge ${count(d.input_unjudged, "tool call", "tool calls")} of ${who} today, the last ` +
+      `at ${when(d.input_unjudged_at)}: the kit could not read the part of the input that a rule looks at.`,
+    "Check what the agent ran. Such a call goes on under the agent's own permissions, or stops if you chose at setup to " +
+      "stop calls when the kit does not answer.", d.input_unjudged_at));
+}
+
+// The calls of a day whose input the kit could not read whole, as a
+// sentence, or nothing.
+function unreadText(d) {
+  return d.input_unread ? ` The kit could not read the whole input of ${count(d.input_unread, "tool call", "tool calls")}.` : "";
 }
 
 // A value of an agent's day against a warning and a stop threshold: how far
@@ -584,7 +604,8 @@ function renderTelDay(t, b) {
     if (d.warned || d.plan_warned) prompts.push(`${count((d.warned || 0) + (d.plan_warned || 0), "warning", "warnings")} given`);
     lines.push(el("p", `${both ? `${who}: ` : ""}${count(d.prompts, "prompt", "prompts")}: ${prompts.join(", ")}. ` +
       `${count(d.tools, "tool run", "tool runs")}; ` +
-      (d.denied ? `${count(d.denied, "tool call", "tool calls")} stopped by the rules.` : "no tool call stopped by the rules.")));
+      (d.denied ? `${count(d.denied, "tool call", "tool calls")} stopped by the rules.` : "no tool call stopped by the rules.") +
+      unreadText(d)));
   }
   if (both) lines.push(el("p", "Each agent's day is compared with the thresholds apart, before each of its prompts."));
   document.getElementById("tel-day-more").replaceChildren(...lines);
@@ -764,10 +785,11 @@ function renderTelemetry(t, b) {
 // and the four figures of the page stay those of the two tracks above.
 
 function agAttention(a) {
-  return recentGroups(a.stopped_calls || [], (c) => `${c.session}\n${c.rule}\n${c.tool}`).map((g) =>
-    item("warning", `the rule ${g.c.rule} stopped ${callsText(g)} (Antigravity CLI).`,
-      "The agent was told the reason; if the call was right, change the rule or make the change yourself.", g.c.at,
-      { id: g.c.session }));
+  return unjudgedItems([[a.day, "Antigravity CLI"]]).concat(
+    recentGroups(a.stopped_calls || [], (c) => `${c.session}\n${c.rule}\n${c.tool}`).map((g) =>
+      item("warning", `the rule ${g.c.rule} stopped ${callsText(g)} (Antigravity CLI).`,
+        "The agent was told the reason; if the call was right, change the rule or make the change yourself.", g.c.at,
+        { id: g.c.session })));
 }
 
 // The tools of a session, most calls first: one line each.
@@ -792,7 +814,8 @@ function renderAgDay(a, b) {
   const d = a.day;
   document.getElementById("ag-today-h").textContent = `Today, ${dayRange(b)}`;
   document.getElementById("ag-day").textContent = `${count(d.calls, "tool call", "tool calls")}; ` +
-    (d.denied ? `${count(d.denied, "tool call", "tool calls")} stopped by the rules.` : "no tool call stopped by the rules.");
+    (d.denied ? `${count(d.denied, "tool call", "tool calls")} stopped by the rules.` : "no tool call stopped by the rules.") +
+    unreadText(d);
 }
 
 // The rules in force, each with its summary, which names the agents whose

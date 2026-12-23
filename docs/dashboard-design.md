@@ -33,11 +33,12 @@ The reader is the developer who runs the agent. They open the page:
 1. to learn whether something stops or fails the agent now, and what to do
    about it (a budget used up, a provider's error, a refused credential, a
    prompt stopped at the day's threshold or at the plan usage, a tool call
-   of Claude Code, Codex or Antigravity CLI stopped by a rule, an MCP tool
-   whose description changed, an MCP server that asks for OAuth, an MCP
-   server whose list of tools the kit could not read, a full store of
-   pinned descriptions, a response of an MCP server that the kit did not
-   pass on, an MCP tool call that the kit stopped);
+   of Claude Code, Codex or Antigravity CLI stopped by a rule, one that a
+   rule could not judge, an MCP tool whose description changed, an MCP
+   server that asks for OAuth, an MCP server whose list of tools the kit
+   could not read, a full store of pinned descriptions, a response of an MCP
+   server that the kit did not pass on, an MCP tool call that the kit
+   stopped);
 2. to see what today's work used: requests, tokens, and for the
    subscription track the estimated cost and, for Claude Code, the used
    share of the plan's windows;
@@ -110,7 +111,9 @@ text was not at hand. Nothing here rests on them.
    the item names both causes and where to look. "Warning:" means that it
    may clear by itself (a provider's 5xx or 529, which the agent may
    retry), or that the kit did what it was set to do and the reader checks
-   it (a tool call that a rule or the allow-list stopped). Errors come
+   it (a tool call that a rule or the allow-list stopped), or that the kit
+   could not do it (a tool call that a rule could not judge, because the kit
+   could not read the part of the input that the rule looks at). Errors come
    first; within a state, first the items without a time, which hold now
    (a file that was not loaded, a refused credential), then the others
    newest first. A window of Claude Code's plan at or above the stop
@@ -122,7 +125,9 @@ text was not at hand. Nothing here rests on them.
    and the time of the newest, so that the count of items is a count of
    things to act on and repeated stops do not fill the first screen. When
    the list that `/api/summary` returned is full and all of it is recent,
-   the count says "at least". Older stops stay in their own list.
+   the count says "at least". Older stops stay in their own list. The calls
+   that a rule could not judge are one item per agent's day, for an hour
+   after the last one: the kit keeps no list of them, only their count.
 2. **Red only on the word "Error:", never as the only mark.** The word is
    the mark; red is added to it in "Needs attention" and in the line under
    the title, and nowhere else (WCAG 1.4.1; Few, rules 3 to 5). "Warning:"
@@ -210,7 +215,8 @@ text was not at hand. Nothing here rests on them.
     the kit warns only when a prompt is submitted. The other counts of the day (the requests that were not
     forwarded by reason, the provider errors of the forwarded requests, the
     prompts with their model requests, API errors and warnings, the tool
-    runs and the calls that the rules stopped) follow in one line of text
+    runs, the calls that the rules stopped and, when there are any, those
+    whose input the kit could not read whole) follow in one line of text
     under the figures. Antigravity CLI's hook gives counts of tool calls only, with no limit or
     threshold to compare them with, so its day is one line of text and adds
     no figure. A figure that has a limit has a bar from 0 to the
@@ -316,7 +322,8 @@ In order, each section shown only when it has something to show:
      (Claude Code, Codex), tokens and estimated cost against the day's
      thresholds for the prompts; under them, one line per agent with the
      prompts and their model requests and API errors, and the tool runs
-     with the calls that the rules stopped;
+     with the calls that the rules stopped and, when there are any, those
+     whose input the kit could not read whole;
    - plan usage of Claude Code, when the status line option sends it: each
      window with its used share, where it stands against the thresholds,
      and its reset time;
@@ -330,8 +337,9 @@ In order, each section shown only when it has something to show:
      its agent, tool, rule, reason;
    - the rules in force, with where each comes from.
 5. **Reported by Antigravity CLI (hooks)**:
-   - today, with the span of the day: one line, the tool calls and the
-     calls that the rules stopped. It has no figure: the hook gives no
+   - today, with the span of the day: one line, the tool calls, the calls
+     that the rules stopped and, when there are any, those whose input the
+     kit could not read whole. It has no figure: the hook gives no
      tokens or cost and the day has no limit or threshold for its calls to
      be compared with, and the page keeps four figures (principle 11). Why
      the section has no tokens is in "About the figures";

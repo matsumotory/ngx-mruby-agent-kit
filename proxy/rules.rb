@@ -38,10 +38,19 @@ module Kit
     # command in tool_input.command, as Claude Code does
     # (codex-rs/hooks/src/events/pre_tool_use.rs of openai/codex); Antigravity
     # CLI names its tools differently.
+    #
+    # unread names what the kit could not read (hooks.rb): cwd, scratchpad or
+    # mcp_server; input, when it could not read the whole input of the tool,
+    # which then holds only fields of FIELDS; and the fields of FIELDS that it
+    # could not read either. missed? says whether a rule looked at one of
+    # them: it saw nothing there, and could not judge the call by it.
     class Call
-      attr_reader :tool, :input, :cwd, :session, :scratchpad, :mcp_server, :agent
+      # The fields of the input that the methods below read.
+      FIELDS = ['command', 'file_path', 'notebook_path', ANTIGRAVITY_COMMAND].freeze
 
-      def initialize(tool, input, cwd, session, scratchpad, mcp_server, agent = 'claude-code')
+      attr_reader :tool, :session, :agent
+
+      def initialize(tool, input, cwd, session, scratchpad, mcp_server, agent = 'claude-code', unread = [])
         @tool = tool.to_s
         @input = input.is_a?(Hash) ? input : {}
         @cwd = cwd.to_s
@@ -49,6 +58,34 @@ module Kit
         @scratchpad = scratchpad.to_s
         @mcp_server = mcp_server.to_s
         @agent = agent.to_s
+        @unread = unread
+        @missed = false
+      end
+
+      def input
+        look('input', @input)
+      end
+
+      def cwd
+        look('cwd', @cwd)
+      end
+
+      def scratchpad
+        look('scratchpad', @scratchpad)
+      end
+
+      def mcp_server
+        look('mcp_server', @mcp_server)
+      end
+
+      def missed?
+        @missed
+      end
+
+      # value, after noting whether the kit could not read name.
+      def look(name, value)
+        @missed = true if @unread.include?(name)
+        value
       end
 
       def antigravity?
@@ -63,12 +100,17 @@ module Kit
 
       # The command of a shell call (see shell?), or "".
       def command
-        antigravity? ? @input[ANTIGRAVITY_COMMAND].to_s : @input['command'].to_s
+        field(antigravity? ? ANTIGRAVITY_COMMAND : 'command').to_s
       end
 
       # The file that a Write, Edit, Read or NotebookEdit call names, or "".
       def file_path
-        (@input['file_path'] || @input['notebook_path']).to_s
+        (field('file_path') || field('notebook_path')).to_s
+      end
+
+      # One of FIELDS, or nil.
+      def field(name)
+        look(name, @input[name])
       end
 
       # True for an MCP tool of Claude Code (mcp__<server>__<tool>). The kit

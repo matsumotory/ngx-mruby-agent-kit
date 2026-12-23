@@ -313,6 +313,15 @@ the command or the file. A file that does not load is skipped and listed
 under "Needs attention"; a rule that raises lets the call go on. Each tool
 call waits for the rules, so a rule must not wait for anything.
 
+JSON allows inputs that the kit cannot read whole: half of a surrogate
+pair in an escape (an emoji that was cut in two), a name twice in one
+object, a string of more than 7 MB. The rules then judge by the values that
+the kit could read. When a rule looks at one that it could not read (`cwd`,
+`command` and so on, or `input`, of which it could not read all), and no rule
+stops the call, the endpoint answers with an error, and the call goes on or
+stops as you chose at setup for the case that ngx_mruby does not answer. The
+dashboard counts these calls.
+
 ### Thresholds of the day
 
 Before each prompt, the kit compares the day's work (UTC) that the agent
