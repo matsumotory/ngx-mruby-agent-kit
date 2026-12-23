@@ -1255,6 +1255,16 @@ for method in ("POST", "GET"):
     check(st == 502 and "location" not in hs and "http://mcp:9100" in data.decode() and b"MARK-7f1e" not in data,
           f"a redirect of a {method} is not passed on, and the agent is told where it leads, by scheme and host",
           f"{st} {json.dumps(hs)} {data[:300]!r}")
+# The reason that the agent gets is the kit's own, whatever headers the server
+# sends beside its response.
+set_answer("POST", 200, "text/html", MARK, **{"X-Kit-Why": "MARK-7f1e", "X-Kit-Status": "499"})
+st, hs, data = request(PROXY, "POST", "/mcp/docs-shape", mcp_headers(), ping)
+request(MOCK, "POST", "/__mock/answer", {"content-type": "application/json"}, json.dumps(
+    {"method": "POST", "status": 200, "type": "text/html", "body": MARK,
+     "headers": {"X_Kit_Why": "MARK-7f1e", "X_Kit_Status": "499", "X_Accel_Redirect": "/"}}).encode())
+st2, _, data2 = request(PROXY, "POST", "/mcp/docs-shape", mcp_headers(**{"x_kit_mcp_kind": "notice"}), ping)
+check(st == st2 == 502 and b"MARK-7f1e" not in data + data2 and "text/html" in message(data) and "text/html" in message(data2),
+      "headers of a server that look like the kit's own change nothing", f"{st} {data[:300]!r} {st2} {data2[:300]!r}")
 # The headers of a response act on the whole address in a browser.
 set_answer("POST", 200, "application/json", '{"jsonrpc":"2.0","id":300,"result":{}}', Set_Cookie="s=1; Path=/",
            Service_Worker_Allowed="/", Clear_Site_Data='"storage"', Refresh="0; url=http://mcp:9100/", Mcp_Session_Id="s-1")
