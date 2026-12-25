@@ -10,6 +10,14 @@
 # - PreToolUse: the rules in force (rules.rb) may stop the call; the answer
 #   is then a "deny" with the rule's reason. Otherwise the answer is {}, and
 #   the agent's own permission settings decide.
+#   JSON allows inputs that the kit cannot read whole (body_json of
+#   ngx_mruby: half of a surrogate pair in an escape, a name twice in one
+#   object, a string of more than 7 MB). The rules then judge by the fields
+#   that it could read. When a rule looked at another one, and none stopped
+#   the call, the answer is the status 400: bin/agent-kit-hook does what the
+#   user chose for a kit that does not answer. The answer is an error also
+#   for an input of which the kit can read nothing: one with arrays or
+#   objects nested more than 100 deep (400), or of more than 32 MB (413).
 # - UserPromptSubmit: when the day's work that the agent reported in its
 #   telemetry reaches a threshold that the user set in kit.env, the answer
 #   warns the user, or stops the prompt. Each agent is compared with its
@@ -23,9 +31,10 @@
 # - PreToolUse: the same rules decide. A stop is answered with
 #   {"decision": "deny", "reason": ...}; a call that goes on with
 #   {"decision": "allow"}, which defers to the next hook and to the CLI's
-#   own permission settings and prompts (the CLI's hooks page). The kit
-#   records each call by tool, since Antigravity CLI exports no telemetry
-#   that would count them.
+#   own permission settings and prompts (the CLI's hooks page). An input
+#   that cannot be read whole is judged as above. The kit records each call
+#   by tool, since Antigravity CLI exports no telemetry that would count
+#   them.
 #
 # The input of a tool call and the text of a prompt are read in memory
 # only, by the rules; nothing of them is stored, logged or shown. The kit
@@ -39,6 +48,11 @@ module Kit
     # The windows of Claude Code's plan usage (the status line's
     # rate_limits), with the words that the answers and the dashboard use.
     PLAN_WINDOWS = { 'five_hour' => 'five-hour', 'seven_day' => 'seven-day' }.freeze
+    # What read gives for a value that the kit cannot read (nil is a value
+    # that is not there, or null).
+    UNREAD = Object.new
+    NOT_READ = 'the body is not the JSON input of a hook, or it is nested too deep for the kit to read'
+    UNJUDGED = { 'error' => 'the kit could not read the part of the input that a rule looks at' }.freeze
 
     module_function
 
@@ -105,19 +119,85 @@ module Kit
       true
     end
 
+    # The value of the body at path, or UNREAD.
+    def read(r, *path)
+      r.body_json(*path)
+    rescue Nginx::JSONError, ArgumentError, RuntimeError
+      UNREAD
+    end
+
+    # The value at path, or nil when it is not there or cannot be read; name
+    # goes into unread then (Rules::Call says what it does with it).
+    def read_or_note(r, unread, name, *path)
+      value = read(r, *path)
+      return value unless value.equal?(UNREAD)
+
+      unread << name
+      nil
+    end
+
+    # The input of the tool at path: whole, or the fields that the rules name,
+    # those of them that can be read.
+    def read_input(r, unread, *path)
+      whole = read_or_note(r, unread, 'input', *path)
+      return whole unless unread.include?('input')
+
+      input = {}
+      Rules::Call::FIELDS.each do |name|
+        value = read_or_note(r, unread, name, *path, name)
+        input[name] = value unless value.nil?
+      end
+      input
+    end
+
+    # Counts, in the agent's day, a call whose input the kit could not read
+    # whole, and whether a rule could not judge it.
+    def record_unread(dict, day, unjudged)
+      dict.incr("#{day}input_unread", 1, Kit::DAY_TTL)
+      return unless unjudged
+
+      dict.incr("#{day}input_unjudged", 1, Kit::DAY_TTL)
+      dict.set("#{day}input_unjudged_at", Time.now.to_i, Kit::DAY_TTL)
+    rescue Nginx::SharedDict::FullError
+      nil
+    end
+
+    # Answers an input of which the kit can read nothing with an error, and
+    # counts it as a call that no rule could judge.
+    def unreadable(r, agent, status, reason)
+      day = agent == 'antigravity' ? "#{AG}d:#{Kit.today}:" : Telemetry.day_prefix(agent, Kit.today)
+      record_unread(Nginx::SharedDict[Telemetry::DICT], day, true)
+      answer(r, status, { 'error' => reason })
+    end
+
+    # The agent of a hook's path: "claude-code", "codex" or "antigravity".
+    def agent_of(r)
+      r.uri.split('/').last
+    end
+
+    # A hook's input over client_max_body_size, which nginx does not read.
+    def too_large(r)
+      v = Nginx::Var.new
+      v.kit_api = 'hook'
+      return unless admitted?(r, v)
+
+      unreadable(r, agent_of(r), 413, 'the input of the hook is larger than the kit reads')
+    end
+
     # POST /hooks/claude-code, /hooks/codex and /hooks/antigravity.
     def handle(r)
       v = Nginx::Var.new
       v.kit_api = 'hook'
-      agent = r.uri == '/hooks/codex' ? 'codex' : 'claude-code'
+      agent = agent_of(r)
       return unless admitted?(r, v)
-      return antigravity(r, v) if r.uri == '/hooks/antigravity'
+      return antigravity(r, v) if agent == 'antigravity'
 
-      event, sid, cwd = begin
-        [r.body_json('hook_event_name'), r.body_json('session_id'), r.body_json('cwd')]
-      rescue Nginx::JSONError, ArgumentError, RuntimeError
-        return answer(r, 400, { 'error' => 'the body is not the JSON input of a hook' })
-      end
+      event = read(r, 'hook_event_name')
+      return unreadable(r, agent, 400, NOT_READ) if event.equal?(UNREAD)
+
+      unread = []
+      sid = read_or_note(r, [], 'session_id', 'session_id')
+      cwd = read_or_note(r, unread, 'cwd', 'cwd')
       sid = sid.is_a?(String) && sid =~ Kit::SESSION_ID ? sid : "#{agent}-without-session"
       v.kit_session = sid
       dict = Nginx::SharedDict[Telemetry::DICT]
@@ -130,11 +210,11 @@ module Kit
       end
 
       out = case event
-            when 'PreToolUse' then pre_tool_use(r, dict, sid, cwd, agent)
+            when 'PreToolUse' then pre_tool_use(r, dict, sid, cwd, agent, unread)
             when 'UserPromptSubmit' then user_prompt_submit(dict, sid, agent)
             else {}
             end
-      answer(r, 200, out)
+      answer(r, out.equal?(UNJUDGED) ? 400 : 200, out)
     end
 
     # POST /hooks/claude-code/plan-usage: the plan usage that Claude Code
@@ -211,15 +291,22 @@ module Kit
       Nginx.return status
     end
 
-    def pre_tool_use(r, dict, sid, cwd, agent)
-      tool, input, scratchpad, server = begin
-        [r.body_json('tool_name'), r.body_json('tool_input'), r.body_json('scratchpad_dir'),
-         r.body_json('mcp_server', 'name')]
-      rescue Nginx::JSONError, ArgumentError, RuntimeError
-        return {}
+    # unread names what could not be read so far.
+    def pre_tool_use(r, dict, sid, cwd, agent, unread)
+      day = Telemetry.day_prefix(agent, Kit.today)
+      tool = read(r, 'tool_name')
+      if tool.equal?(UNREAD)
+        record_unread(dict, day, true)
+        return UNJUDGED
       end
-      call = Rules::Call.new(tool, input, cwd, sid, scratchpad, server, agent)
+      input = read_input(r, unread, 'tool_input')
+      scratchpad = read_or_note(r, unread, 'scratchpad', 'scratchpad_dir')
+      server = read_or_note(r, unread, 'mcp_server', 'mcp_server', 'name')
+      call = Rules::Call.new(tool, input, cwd, sid, scratchpad, server, agent, unread)
       hit = Rules.evaluate(call)
+      unjudged = !hit && call.missed?
+      record_unread(dict, day, unjudged) unless unread.empty?
+      return UNJUDGED if unjudged
       return {} unless hit
 
       rule, reason = hit
@@ -272,24 +359,32 @@ module Kit
     # hookEventName names the event (the CLI's hooks page). Only PreToolUse
     # is wired (hooks.json).
     def antigravity(r, v)
-      event, sid, cwd = begin
-        [r.body_json('hookEventName'), r.body_json('conversationId'), r.body_json('cwd')]
-      rescue Nginx::JSONError, ArgumentError, RuntimeError
-        return answer(r, 400, { 'error' => 'the body is not the JSON input of a hook' })
-      end
+      event = read(r, 'hookEventName')
+      return unreadable(r, 'antigravity', 400, NOT_READ) if event.equal?(UNREAD)
+
+      unread = []
+      sid = read_or_note(r, [], 'conversationId', 'conversationId')
+      cwd = read_or_note(r, unread, 'cwd', 'cwd')
       sid = sid.is_a?(String) && sid =~ Kit::SESSION_ID ? sid : 'antigravity-without-session'
       v.kit_session = sid
       return answer(r, 200, {}) unless event == 'PreToolUse'
 
-      tool, input = begin
-        [r.body_json('toolCall', 'name'), r.body_json('toolCall', 'args')]
-      rescue Nginx::JSONError, ArgumentError, RuntimeError
-        [nil, nil]
-      end
-      name = Telemetry.name(tool)
+      tool = read(r, 'toolCall', 'name')
+      named = !tool.equal?(UNREAD)
+      name = Telemetry.name(named ? tool : nil)
       dict = Nginx::SharedDict[Telemetry::DICT]
       ag_record_call(dict, sid, cwd, name)
-      hit = Rules.evaluate(Rules::Call.new(tool, input, cwd, sid, nil, nil, 'antigravity'))
+      day = "#{AG}d:#{Kit.today}:"
+      unless named
+        record_unread(dict, day, true)
+        return answer(r, 400, UNJUDGED)
+      end
+      input = read_input(r, unread, 'toolCall', 'args')
+      call = Rules::Call.new(tool, input, cwd, sid, nil, nil, 'antigravity', unread)
+      hit = Rules.evaluate(call)
+      unjudged = !hit && call.missed?
+      record_unread(dict, day, unjudged) unless unread.empty?
+      return answer(r, 400, UNJUDGED) if unjudged
       return answer(r, 200, { 'decision' => 'allow' }) unless hit
 
       rule, reason = hit
@@ -325,7 +420,10 @@ module Kit
       day = Kit.today
       {
         'day' => { 'date' => day, 'calls' => dict.get("#{AG}d:#{day}:calls").to_i,
-                   'denied' => dict.get("#{AG}d:#{day}:denied").to_i },
+                   'denied' => dict.get("#{AG}d:#{day}:denied").to_i,
+                   'input_unread' => dict.get("#{AG}d:#{day}:input_unread").to_i,
+                   'input_unjudged' => dict.get("#{AG}d:#{day}:input_unjudged").to_i,
+                   'input_unjudged_at' => dict.get("#{AG}d:#{day}:input_unjudged_at") },
         'sessions' => rows,
         'truncated' => seen.length > Telemetry::SUMMARY_SESSIONS || ids.length >= 1024,
         'stopped_calls' => recent_denials(dict, "#{AG}dn")

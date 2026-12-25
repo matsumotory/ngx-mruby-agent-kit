@@ -318,6 +318,32 @@ const fixture = (p) => p.clock && summary(Math.floor(p.clock.now / 1000));
     check(mcp.length === 0, "MCP stops older than an hour are not items");
   }
   {
+    // The calls whose input the kit could not read in full are counted in
+    // the line of the day, and those that a rule could not judge are an item
+    // for an hour.
+    const p = load({ answer: () => summary(Math.floor(p.clock.now / 1000), (s) => {
+      Object.assign(s.telemetry.day, { input_unread: 3, input_unjudged: 2, input_unjudged_at: s.generated_at - 120 });
+      s.antigravity = { truncated: false, day: { date: "d", calls: 21, denied: 0, input_unread: 1, input_unjudged: 1,
+        input_unjudged_at: s.generated_at - 4000 }, sessions: [{ id: "a", project: null, calls: 21, denied: 0,
+        first: s.generated_at - 5000, last: s.generated_at - 60, tools_by_name: [] }], stopped_calls: [] };
+      return s;
+    }) });
+    await advance(p.clock, 0);
+    const texts = p.el("attention-list").children.map((li) => li.textContent).filter((t) => t.includes("could not judge"));
+    check(texts.length === 1 && texts[0].startsWith("Warning: ") && texts[0].includes("2 tool calls of Claude Code"),
+      "calls that a rule could not judge are one item for an hour, with their count and agent", JSON.stringify(texts));
+    check(p.el("tel-day-more").textContent.includes("could not read the whole input of 3 tool calls"),
+      "the line of the day counts the calls whose input the kit could not read in full", p.el("tel-day-more").textContent);
+    check(p.el("ag-day").textContent.includes("could not read the whole input of 1 tool call."),
+      "and so does the line of Antigravity CLI's day", p.el("ag-day").textContent);
+  }
+  {
+    const p = load({ answer: () => fixture(p) });
+    await advance(p.clock, 0);
+    check(!p.el("tel-day-more").textContent.includes("could not read"), "without such a call, the line of the day does not mention them",
+      p.el("tel-day-more").textContent);
+  }
+  {
     // The list of stops is full (20) and all of it is recent: older stops may
     // be missing from it, so the count is "at least".
     const p = load({ answer: () => summary(Math.floor(p.clock.now / 1000), (s) => {
@@ -329,6 +355,43 @@ const fixture = (p) => p.clock && summary(Math.floor(p.clock.now / 1000));
     const texts = p.el("attention-list").children.map((li) => li.textContent).filter((t) => t.includes("search_docs"));
     check(texts.length === 1 && texts[0].includes("stopped at least 20 calls of the tool search_docs"),
       "a full list of recent stops is counted as at least its length", JSON.stringify(texts));
+  }
+
+  {
+    // A list of tools that the kit could not read: what the user does next.
+    const p = load({ answer: () => summary(Math.floor(p.clock.now / 1000), (s) => {
+      s.mcp.servers[0].unread = { at: s.generated_at - 60, why: "an event larger than the kit reads" };
+      return s;
+    }) });
+    await advance(p.clock, 0);
+    const texts = p.el("attention-list").children.map((li) => li.textContent).filter((t) => t.includes("could not read"));
+    check(texts.length === 1 && texts[0].startsWith("Error: ") && texts[0].includes("an event larger than the kit reads")
+      && texts[0].includes("agent-kit-mcp clear docs") && texts[0].includes("every session"),
+      "a list that the kit could not read is an error that names the command that ends the stop", JSON.stringify(texts));
+    check(!p.el("mcp-rows").children[0].textContent.includes("control characters"), "no word of names without control characters");
+    check(p.el("mcp-rows").children[0].textContent.includes("every call stopped until agent-kit-mcp clear docs"),
+      "the server's row says until when its calls are stopped", p.el("mcp-rows").children[0].textContent);
+  }
+
+  for (const [age, items] of [[60, 1], [3700, 0]]) {
+    const p = load({ answer: () => summary(Math.floor(p.clock.now / 1000), (s) => {
+      s.mcp.servers[0].kept_back = { at: s.generated_at - age, why: "answered 200 with text/html instead of JSON" };
+      return s;
+    }) });
+    await advance(p.clock, 0);
+    const texts = p.el("attention-list").children.map((li) => li.textContent).filter((t) => t.includes("text/html"));
+    check(texts.length === items && texts.every((t) => t.startsWith("Warning: ") && t.includes("agent-kit-mcp url docs")),
+      items ? "a response that the kit did not pass on in the last hour is a warning with its reason"
+        : "one that is older than an hour is not", JSON.stringify(texts));
+  }
+  {
+    const p = load({ answer: () => summary(Math.floor(p.clock.now / 1000), (s) => {
+      s.mcp.servers[0].odd_names = { at: s.generated_at - 60, count: 2 };
+      return s;
+    }) });
+    await advance(p.clock, 0);
+    check(p.el("mcp-rows").children[0].textContent.includes("2 not pinned: control characters in the name"),
+      "the server's row counts the tools that are not pinned for their name", p.el("mcp-rows").children[0].textContent);
   }
 
   // --- Records: newest first, ten at most, and what /api/summary has

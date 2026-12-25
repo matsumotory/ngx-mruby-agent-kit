@@ -115,10 +115,45 @@ The design and the reasons for it are in
 
 Docker with the Compose plugin, `curl` and `python3`. The proxy runs on
 the image that ngx_mruby publishes,
-`ghcr.io/matsumotory/ngx_mruby:3.0.0-rc.4-nginx1.31.11`, which Docker
+`ghcr.io/matsumotory/ngx_mruby:3.0.0-rc.5-nginx1.31.11`, which Docker
 pulls on the first start. An API key of the provider: an Anthropic API key
 for Claude Code, an OpenAI API key for Codex, a Gemini API key for
 Antigravity CLI.
+
+## Updating
+
+An agent keeps the copy of the plugin that it installed until you update
+it, and the local ngx_mruby keeps running on the files and the image of
+that copy until you start it again. So an update has two steps.
+
+1. Update the plugin:
+   - Claude Code: in your shell, run
+
+     ```sh
+     claude plugin marketplace update ngx-mruby-agent-kit
+     claude plugin update ngx-mruby-agent-kit@ngx-mruby-agent-kit
+     ```
+
+     then start a new session, or run `/reload-plugins` in an open one.
+     Claude Code does not update plugins of a marketplace like this one by
+     itself unless you turn that on
+     ([Keep plugins updated](https://code.claude.com/docs/en/plugins/install#keep-plugins-updated),
+     read on 2026-12-24).
+   - Codex: run `codex plugin marketplace upgrade ngx-mruby-agent-kit`
+     ([Build plugins](https://developers.openai.com/plugins/build/plugins),
+     read on 2026-12-24). Codex asks you to review the hooks again when
+     they changed.
+   - Antigravity CLI: its pages name no command that updates a plugin
+     installed from a URL; install it again with the command below, and
+     compare the version that `agy plugin list` shows.
+2. Run `bin/agent-kit-start` of the updated plugin. It starts ngx_mruby
+   again with the new files, saves the pins of the MCP tools first and
+   takes them back; the records of the sessions start again from zero.
+   The setup skills show the full path of `bin`, and running one of them
+   again also starts ngx_mruby.
+
+The update has been checked by reading these pages, not by running it with
+the agents.
 
 ## Claude Code
 
@@ -148,6 +183,17 @@ undo, run `/ngx-mruby-agent-kit:undo`, or, from a shell, the command
 line that setup added and keeps what Claude Code saved in the file since
 (such as permission grants); when nothing else changed the file, it is
 byte for byte what it was, or removed if setup created it.
+
+The setup changes a file of the project only when it really is inside the
+project. A repository can hold symbolic links, so when
+`.claude/settings.local.json`, or `.claude`, leads to a place outside it,
+the plan names that place and stops. If that file is the one you want to
+change (a settings file that several worktrees share, for example), run the
+plan and the apply with `--outside-project`. Undo needs the option only
+when the link leads somewhere else than when apply ran, or when a version
+before 0.2.0 made the change. When a link leads to another file inside the
+project, and for your own files such as `config.toml` in `CODEX_HOME`, the
+plan names the file and the setup writes it.
 
 ## Claude Code: the subscription track
 
@@ -218,7 +264,9 @@ hook's input to `POST /hooks/claude-code` with the hook token from
 `hook.curl`, with a timeout of 3 seconds (the hook's own timeout is 5),
 and prints the answer. Until the setup writes `hook.curl`, the hooks do
 nothing. When ngx_mruby does not answer, the call or the prompt goes on,
-unless you chose to stop it at setup.
+unless you chose to stop it at setup. The command passes on only the forms
+of answer that the kit gives (go on, a deny, a stop of a prompt, a message
+to you) and takes any other for no answer.
 
 The hooks are command hooks, not `http` hooks: Claude Code resolves only
 environment variables in the headers of an `http` hook, and the plugin's
@@ -233,13 +281,49 @@ rules add to them. The built-in rules (`proxy/rules/builtin.rb`):
 
 | Rule | Stops | In force by default |
 |---|---|---|
-| `no-push-to-main` | `git push` (Bash or PowerShell) that names `main` or `master` as the branch to write, also in a refspec such as `HEAD:main` | yes: Claude Code has no setting of its own for it, and an agent rarely needs to write those branches |
+| `no-push-to-main` | `git push` (Bash, PowerShell or Monitor) that names `main` or `master` as the branch to write, also in a refspec such as `HEAD:main` | yes: Claude Code has no setting of its own for it, and an agent rarely needs to write those branches |
 | `mcp-allow-list` | an MCP tool whose server (`docs`) or tool (`docs__search`) is not in `AGENT_KIT_MCP_ALLOW` | no: it needs your list, and with an empty list it stops every MCP tool |
 | `no-write-outside-project` | `Write`, `Edit`, `MultiEdit` and `NotebookEdit` of a file outside the session's working directory and its scratchpad | no: Claude Code already asks before it edits a file outside its working directories ([permissions](https://code.claude.com/docs/en/permissions)); turn it on to stop such writes also in modes that do not ask |
 
-`no-push-to-main` reads the command only: a plain `git push` while the
-current branch is `main` is not stopped, and a command that only mentions
-`git push origin main` (in `echo`, for instance) is.
+`mcp-allow-list` compares the names of servers whole: `docs` in the list
+does not allow a server named `docs__extra`. In the list, write a server as
+the names of its tools have it: Claude Code puts `_` there for each character
+that is not a letter, a digit, `_` or `-`. Where several `_` come together,
+write one, and write none at the end, so the connector "Docs (Team)" of
+claude.ai is `claude_ai_Docs_Team`.
+
+Claude Code 2.1.274 and later tell the hook the server of a tool. Without
+that (an older version, or Codex), the tool's name `docs__extra__run` does not
+say whether the server is `docs` or `docs__extra`, so such a tool runs only
+with an entry of its own.
+The rule compares names only: a server that a repository defines in its
+`.mcp.json` under a name of your list passes it, so look at such a server
+before you approve it in Claude Code.
+
+`no-write-outside-project` compares the text of the path with the working
+directory and the scratchpad, also for the paths of Windows. It stops a
+write whose path does not say where the file is. It does not follow symbolic
+links, which the kit cannot see from its container: a write through a
+directory of the project that is a link to a place outside it is not
+stopped. Claude Code's own permission check looks at the place that a link
+leads to ([Writes through a symlink](https://code.claude.com/docs/en/permissions#writes-through-a-symlink),
+read on 2026-12-24).
+
+The rules are a help against a slip of the agent, not a barrier: they read
+the text of a call before it runs. `no-push-to-main` finds the push in the
+usual forms of a shell command (after `;` or `&&`, in a subshell or a
+substitution, over several lines, with the path of `git`), and the branch
+after a substitution or a quoted value, as in
+`git push origin $(git rev-parse HEAD):main`. It does not see the branch when
+the command does not name it, or not as a word: a plain `git push` while the
+current branch is `main`, `git push --all`, `{main,topic}`, a variable, an
+alias or a script. A command that only mentions `git push origin main` (in
+`echo`, for instance) is stopped too, and so is one with the word `push` that
+is too long for the rule to read, which its reason says. To keep every push
+off a branch, set that in the repository, where it holds for whoever pushes:
+on GitHub, a
+[ruleset](https://docs.github.com/en/repositories/configuring-branches-and-merges-in-your-repository/managing-rulesets/about-rulesets)
+that requires a pull request for the branch.
 
 `AGENT_KIT_RULES` in `kit.env` names the built-in rules in force. Your own
 rules go into `*.rb` files in the directory `rules` of the kit's state
@@ -257,13 +341,26 @@ The block gets the call (`tool`, `input`, `command`, `file_path`, `cwd`,
 `session`, `scratchpad`, `mcp_server`, `mcp?`, and `agent`, `shell?` and
 `antigravity?`) and returns a reason to stop it, or `nil`. The same rules
 decide the calls of Antigravity CLI (below), whose tools have other names:
-`shell?` is true for Claude Code's `Bash` and `PowerShell` and for
-Antigravity CLI's `run_command`, and `command` reads the command of either.
-`mcp-allow-list` and `no-write-outside-project` look at Claude Code's tool
-names only. The reason is shown on the dashboard, so it should not copy
-the command or the file. A file that does not load is skipped and listed
-under "Needs attention"; a rule that raises lets the call go on. Each tool
-call waits for the rules, so a rule must not wait for anything.
+`shell?` is true for Claude Code's `Bash`, `PowerShell` and `Monitor` (since
+0.2.0) and for Antigravity CLI's `run_command`, and `command` reads the
+command of either. `mcp-allow-list` looks at the MCP tools of Claude Code and
+Codex, `no-write-outside-project` at the file tools of Claude Code, and
+neither at those of Antigravity CLI. The reason is shown on the dashboard, so
+it should not copy the command or the file. A file that does not load is
+skipped and listed under "Needs attention"; a rule that raises lets the call
+go on. Each tool call waits for the rules, so a rule must not wait for
+anything.
+
+JSON allows inputs that the kit cannot read whole: half of a surrogate
+pair in an escape (an emoji that was cut in two), a name twice in one
+object, a string of more than 7 MB. The rules then judge by the values that
+the kit could read. When a rule looks at one that it could not read (`cwd`,
+`command` and so on, or `input`, of which it could not read all), and no rule
+stops the call, the endpoint answers with an error, and the call goes on or
+stops as you chose at setup for the case that ngx_mruby does not answer. Of an
+input with arrays or objects nested more than 100 deep, or of more than 32 MB,
+the kit reads nothing, so no rule judges the call, and it goes on or stops in
+the same way. The dashboard counts all of these calls.
 
 ### Thresholds of the day
 
@@ -614,8 +711,9 @@ request to the server's URL. In between, the kit:
 - pins the description and the input schema of each tool the first time
   it reads them, and stops the calls of a tool whose description or
   schema changed until you accept the change;
-- stops every call to a server whose last list of tools it could not
-  read, because it cannot tell then whether a description changed;
+- stops every call to a server that sent the agent a list of tools which
+  the kit could not read, because it cannot tell then whether a
+  description changed;
 - counts the calls per server, tool and day, with their time and errors.
 
 A stopped call does not reach the server. The agent gets a JSON-RPC
@@ -675,6 +773,9 @@ sign in with OAuth, and an OAuth token is bound to its server and must
 not pass through anyone else (the MCP specification's Security Best
 Practices forbid token passthrough). A server whose URL holds a variable
 (`${VAR}`) is refused too, because the kit needs the URL itself.
+A `.mcp.json` that a symbolic link leads out of the project is not changed
+either: the setup names the place and stops, and `--outside-project` goes
+on, as for `.claude/settings.local.json` (above).
 
 The registration looks like this; a server without `allow` allows every
 tool:
@@ -713,9 +814,39 @@ server on your own machine is at `host.docker.internal`, not at
   read a list of tools. `GET` streams and `DELETE` pass as well.
 - The response comes back as it arrives and unchanged: `application/json`,
   or `text/event-stream` event by event. A stream may stay open for an
-  hour without a byte. The one response that the kit holds until its end
-  is a `tools/list` answered as JSON with a `Content-Length`, because the
-  body filter that reads it needs the whole body.
+  hour without a byte. One kind of response waits in the kit until all of
+  it has come: a `tools/list` answered as JSON, which the kit reads before
+  the agent gets any of it (one larger than 1 MB, whose length the server
+  did not say, goes on as it comes); it reaches the agent in chunks, without
+  a `Content-Length`. The kit keeps a copy of a JSON answer, and of an event,
+  of up to 8 MB in memory until it ends, and looks in it for a list of tools
+  and for nothing else.
+- Only the responses that the specification gives an MCP server pass on
+  (2025-11-25 and 2026-07-28, "Streamable HTTP"): `application/json` or
+  `text/event-stream` for a request, `text/event-stream` for a `GET`, and
+  `text/plain` as well for an error (a status of 400 or more). A response
+  of another type, or without one, stays behind with its body:
+
+  | The server's answer | What the agent gets |
+  |---|---|
+  | a request, 2xx, another type | 502 with a JSON-RPC error that names the type |
+  | a `GET`, 2xx, not an event stream | 405, the answer of a server without such a stream |
+  | a message without an id (a notification), 2xx, another type | 202, without a body |
+  | a `DELETE`, 2xx, another type | 204 |
+  | an error, another type | the same status and `Retry-After`, with a reason in plain text |
+  | a redirect | 502 with a reason that names the scheme and host where it leads; register the URL that answers |
+  | no answer, or none in time | 502 or 504 with a JSON-RPC error |
+
+  The kit serves its dashboard at the same address, and an agent has no use
+  for a page. For the same reason the headers of a server that act on a
+  whole address in a browser (`Set-Cookie`, `Service-Worker-Allowed`,
+  `Clear-Site-Data`, `Refresh`) are removed, a response carries
+  `X-Content-Type-Options: nosniff` and a `Content-Security-Policy` that
+  runs nothing, and a page that a browser opens under `/mcp/` is refused
+  with 403. If you opened such a page with an earlier version of the kit,
+  remove what it may have stored: in the browser's developer tools, on
+  `http://127.0.0.1:18420/`, clear the site data and unregister the
+  service workers.
 - The kit decides by the body, not by the headers: a request whose
   `Mcp-Method` or `Mcp-Name` says something else than its body is refused
   with 400 and `HeaderMismatch` (`-32020`), as the specification asks of a
@@ -753,98 +884,134 @@ in Claude Code.
 
 ### Pinned descriptions
 
-The kit reads each `tools/list` response with what the published image
-of ngx_mruby (3.0.0-rc.4) has: the SSE event filter for a
-`text/event-stream` response, and `mruby_output_body_filter` for an
-`application/json` response with a `Content-Length`. The event filter
-also reads the `GET` streams of a server, where a 2025-11-25 server may
-send the response of a list again when the agent resumes with
-`Last-Event-ID`; such a list records changes but does not count as read
-(below). For each tool it keeps the SHA-256 of its description and
-input schema (as JSON with the keys in order), and their text when it is
-up to 16 KB. When a later list gives a tool another description or
-schema, the kit stops the calls of that tool, also when the server
-changes back, until you accept the change:
+The kit reads the lists of tools with what the published image of
+ngx_mruby (3.0.0-rc.5) has: the event filter for a `text/event-stream`
+response, and the body reader (`mruby_output_body_reader`) for an
+`application/json` response, with a `Content-Length` or in chunks. A list
+is read up to 1 MB (1048576 bytes) and 2000 tools, far more than a model
+has room for, and the kit reads 3 MB of the lists of one server at once and
+256 KB more each second, counting 16 KB for a smaller list: one worker of
+nginx reads them and answers the agents' hooks and model requests as well, so
+a server must not be able to keep it busy. For each tool it keeps the
+SHA-256 of its description and input schema (as JSON with the keys in
+order), and their text when it is up to 16 KB: the pin. When a later list
+gives a tool another description or schema, the kit stops the calls of that
+tool, also when the server changes back, until you accept the change. It
+stops the calls and not the text: the list passes on unchanged, so the model
+reads the new description.
 
 ```sh
 bin/agent-kit-mcp diff <name> [<tool>]       # what changed, and the command that accepts it
 bin/agent-kit-mcp accept <name> <tool> <hash> # pin the change that diff showed
+bin/agent-kit-mcp clear <name>               # after reconnecting the server in every session: end the stop for a list
+                                             # that the kit could not read, and for changes that a newer one replaced
 bin/agent-kit-mcp forget <name>              # drop the pins of the server; its next list pins them again
 ```
 
-`accept` takes the hash that `diff` printed for the change, and the proxy
-pins the change only while it still has that hash: a description that
-changed again after you read the diff is not accepted unseen, and you run
-`diff` again. Each change is accepted on its own.
+`accept` takes the hash that `diff` printed for the change, and accepts that
+change alone: a description that changed again after you read the diff is
+not accepted unseen, and you run `diff` again. When a tool changed more than
+once, `diff` shows each change since the pin, the newest first, because a
+session that listed the tools in between may hold an earlier one. Accepting
+the newest makes it the pin; the tool runs again when you have accepted the
+earlier ones as well, or have reconnected the server in every session that
+uses it and run `clear`.
 
-Some lists cannot be read with that image: a JSON list without a
-`Content-Length` (sent in chunks), which the body filter passes on
-unread; a compressed list; a list that does not parse; a list that is
-neither JSON nor an event stream; a list in an event larger than 8 MB,
-which the event filter passes on without running Ruby; a list stream that
-ends before the kit read a list in it (also when the server sends the
-response on another stream that the kit does not read). After such a list
-the agent may hold descriptions that the kit did not compare with its
-pins, so the kit stops every call to that server, the tools that it
-pinned before included, with a reason that says so, until it reads a list
-of the server again (reconnect the server in the agent).
+A description counts as the agent's when the agent may have got it, so the
+kit compares every list that comes from the server, wherever and whenever it
+comes, and not only the one that answers the last `tools/list`. An agent takes
+the first answer to its request on whatever stream it comes, also when that
+is before the kit has seen the request:
 
-Only a list that comes on the stream of the agent's `tools/list` with
-its id counts as read, while that request is open and no other response
-with its id came before. The agent takes the first response with an id,
-on whatever stream it comes, and drops the others, and it stops waiting
-for a list after its own timeout (60 seconds in the TypeScript SDK of
-MCP), which the kit does not know. A server could otherwise send the old
-list again, with another id or with the id of a list that the kit could
-not read or that the agent no longer waits for, on a `GET` stream, and the
-kit would take it as read while the agent keeps the list it got. A list
-on any other stream records a change of a tool that the kit pinned
-before (which stops that tool), pins no new tool and clears no mark. When
-it carries the id of a list whose request is still open, the kit marks
-the server as one whose list it could not read, because it cannot tell
-which of the two responses the agent took, and the list's own response no
-longer counts. This includes the response that a 2025-11-25 server sends
-again on a `GET` stream after the stream of the request ended: the calls
-stay stopped until the agent lists the tools again (reconnect the
-server). While the response of a list streams in as SSE and the
-kit has not read it yet, the calls to that server are stopped as well,
-because an event larger than 8 MB reaches the agent before the kit can
-tell, and the server may keep the stream open after it; the stop ends
-when the kit reads the list, which is before the agent gets it.
+| What comes from the server | What the agent gets | What happens to the calls |
+|---|---|---|
+| a list that the kit reads: with any status of success, whole or one page of it, as the answer to the `tools/list`, on a `GET` stream (where a 2025-11-25 server sends an answer again when the agent resumes with `Last-Event-ID`), or on the stream of another request | the list | a tool that is new is pinned; a tool with another description or schema than its pin is stopped until you accept the change |
+| a response whose headers show that the kit cannot read a list in it: another type (see "The relay"), a `Content-Encoding`, although the request accepts none, or a length of more than 1 MB | an error with the reason | nothing changes |
+| a list that the kit passed on and could not read (below) | the list | every call to the server is stopped until you run `clear` |
+| a list that is on its way: in chunks, or in a stream of events | the events as they come; a JSON list once the kit has read it | every call to the server is stopped until the list has come, or until the stream has ended when it has an event whose name the kit does not know; the error says to call again |
+| nothing of a list, because the agent or the server closed the connection first, or the stream ended without one | nothing | nothing changes |
 
-One case is left that the published image cannot close. An event larger
-than 8 MB on a `GET` stream runs no Ruby, and the kit learns of it only at
-the next event of that stream or at its end. If a server sends such an
-event with the id of a pending list on a `GET` stream, and then the list
-on the list's own stream, the agent takes the first and the kit reads the
-second; the calls run with descriptions that the kit did not compare
-until that `GET` stream sends another event or ends, which the server
-decides. A server that answers on a `GET` stream a list that the agent
-sent on its own `POST` stream already breaks the 2025-11-25
-specification, which sends a response there only when the agent resumes.
-Closing it needs the event filter of ngx_mruby to tell the kit that an
-event is over its limit when the event starts, not at the next event.
+The kit cannot read a list that is larger than 1 MB, that has more than 2000
+tools or more than 500 names in one object, that comes when the server sent
+more lists in a short time than the kit reads (above), that is not one JSON
+text (one that has a byte order mark or invalid UTF-8, or that nests deeper
+than 100 levels), that gives a name twice on the way to the tools or inside a
+tool, that gives a name there which differs from the one that the kit reads
+in upper and lower case alone (`Description`), since some clients take the two
+for one, that comes in a JSON array, or whose answer holds neither tools nor an
+error; nor one in an event that has another name than `message` when its data
+comes, or that the stream does not end with an empty line. A list that was
+streaming in when the worker of nginx ended counts as well, and so does the
+answer to another request that the kit cannot read, for example because it is
+larger than 1 MB, when it has a member `tools` with an array in it.
 
-A tool that the kit has not seen in a list since it
-started, and a tool whose name is longer than the 128 characters of the
-specification, is stopped in the same way. `--allow-unpinned` lets these
-calls run: the tools that are not pinned, and every tool of a server
-whose last list could not be read; a changed description that the kit
-did read still stops its tool. ngx_mruby's body reader
-([pull request #968 of matsumotory/ngx_mruby](https://github.com/matsumotory/ngx_mruby/pull/968),
-`mruby_output_body_reader` and `Nginx::Filter::Body`) reads the chunked
-responses as they pass; the kit will use it once an image of ngx_mruby
-has it.
+What a client cannot read, or passes over, stops nothing: a list whose JSON
+ends too early, for example because the connection to the server broke, an
+event of another name beside the list (`event: status`), or a message that is
+not JSON (`ping`, `[DONE]`). The kit looks through the events whose name it
+does not know when the stream has ended, and the calls wait until then.
 
-The pins of every server share an 8 MB zone of the proxy's memory. When a
-list does not fit, the kit marks that server as one whose list it could
-not read, which stops its calls as above, and the dashboard says that the
+After a list that the kit could not read, a session of the agent may hold
+descriptions that the kit did not compare, and the kit cannot tell the
+sessions apart: the revision 2026-07-28 has none, and in 2025-11-25 the
+server chooses the session's id. A list that some session gets later says
+nothing about the one that holds the unread list, so it does not let the
+calls run again; you do:
+
+1. Reconnect the server in every session of the agent that uses it (`/mcp`
+   in Claude Code), or end those sessions.
+2. Run `bin/agent-kit-mcp clear <name>`. The pins stay, so that a
+   description that changed meanwhile is still a change.
+
+When the next list is unread as well, the server sends it so every time;
+allow the tools that are not pinned for it (below), or do not use it.
+
+One case is left that the image cannot close. The event filter shows an
+event to the kit when it is complete, and not at all when it is larger than
+the kit reads (1 MB on the stream of a `tools/list`, 8 MB on another) or when
+it has a name that the kit does not know while its data comes; such an event
+may still get the name `message` after that. The kit learns of it from the
+count of the events, at one of the next events of the stream or at its end. On
+the stream of a `tools/list` the calls are stopped meanwhile. On a `GET`
+stream, or on the stream of another request, they run until then: a server
+that sends the answer to a list there, in an event of this kind, and the
+old list on the list's own stream, decides itself how long. Then such an event
+stops the calls when an agent waited for a list: one that is too large until
+you run `clear`, also when an agent asks for a list within ten seconds after
+it, and one with a name of its own until its stream has ended and the kit has
+looked through it for a list. The 2025-11-25 revision forbids a server to send
+a response on a `GET` stream unless the agent resumes. Closing the case needs
+a filter that holds each event until the kit has read it, which the image does
+not have yet (`change` of `mruby_output_event_filter` on the development
+branch of ngx_mruby).
+
+A tool that the kit has not seen in a list since it started is stopped as
+well, and so is one that it does not pin for its name: a name longer than
+the 128 characters of the specification, or one with characters that a
+terminal acts on instead of showing them (control characters, line
+separators, changes of the text's direction), with which a tool could pass
+for another on your screen. The kit shows such a name with the codes of
+these characters, and the dashboard counts the tools. `--allow-unpinned`
+lets these calls run: the tools that are not pinned, and every tool of a
+server that sent a list which the kit could not read; a changed
+description that the kit did read still stops its tool.
+`agent-kit-mcp set <name> --no-allow-unpinned`, then `agent-kit-start`, is
+the way back, for example for a server that you
+allowed only because an earlier version of the kit could not read a list in
+chunks. If it sent an unread list meanwhile, reconnect it and run `clear`.
+
+The pins of every server share an 8 MB zone of the proxy's memory, of which
+one server gets 2 MB at most. A server that goes over its share, for example
+because it names its tools anew on each list, is stopped with a reason that
+names `forget`, and the others are not affected. When a list does not fit
+into the zone, the kit treats it as one that it could not read, which
+stops the calls of that server as above, and the dashboard says that the
 zone is full. `agent-kit-mcp forget <name>` of a server that you no longer
-use frees it.
+use frees it; then reconnect the stopped server and run `clear` for it.
 
 The pins are in the proxy's memory. `agent-kit-stop` and
-`agent-kit-start` save them in `pins.json` beside `servers.json`, `accept`
-and `forget` save them too, and the proxy takes them back when it
+`agent-kit-start` save them in `pins.json` beside `servers.json`, `accept`,
+`clear` and `forget` save them too, and the proxy takes them back when it
 starts. Pins that the kit took after the last save are lost when the
 container ends in another way; the next list pins those tools again.
 `bin/agent-kit-mcp save-pins` saves them at any time.
@@ -855,23 +1022,25 @@ Per server, tool and day (UTC): the requests, the lists, the calls, the
 stopped calls by reason, the errors, and the time of a call until its
 response ended (the total and the longest). An error is a response with
 an HTTP error status or a server that did not answer; an error inside a
-response with status 200 is not counted, because the kit does not read
+response with status 200 is not counted, because the kit does not look at
 results. The 2026-07-28 revision has no sessions; which agent session made
 a call is recorded by Claude Code's hooks (the subscription track). The
 kit keeps no token, no argument and no result, and shows a server's URL
 as its scheme and host only. The log line of a request names the server, the
-method and the tool. nginx's own errors of the relay are not logged,
-because they name the URL with its query.
+method and the tool. nginx's own errors about the connection to a server,
+a failed TLS handshake included, are not logged, because they name the URL
+with its path and query; the agent gets the kind of the failure (no answer,
+or none in time), and the counts show it.
 
 The dashboard's section "MCP servers behind the kit" lists the servers
 (allowed tools, the state of the pins, today's counts), the tool calls of
 the day, and the calls that the kit stopped, with the reason that the
 agent got. "Needs attention" lists a changed description, a server that
-asked for OAuth, a list that could not be read, a full zone of pins, and
-the calls stopped in the last hour (one item per server, tool and reason,
-with their count), each with what to do and the command
-for it (reconnecting a server is done in the agent, `/mcp` in Claude
-Code).
+asked for OAuth, a list that could not be read, a full zone of pins, a
+response that the kit did not pass on in the last hour, and the calls
+stopped in that hour (one item per server, tool and reason, with their
+count), each with what to do and the command for it (reconnecting a server
+is done in the agent, `/mcp` in Claude Code).
 
 ### Trying it with a real agent
 
@@ -887,7 +1056,9 @@ are `echo`, `search` and `delete_everything`; start it with
 `--changed-description`, or post `{"changed": true}` (or `2`, for a third
 text) to `/__mock/description`, to change the description of `search`.
 Post `{"mode": "chunked"}` to `/__mock/mode` to send the next lists in
-chunks. The docstring of `test/mock_mcp.py` lists its other paths.
+chunks, which the kit reads like the others; `{"mode": "padded", "size":
+1048577}` sends one that is a byte larger than it reads, which stops the
+calls. The docstring of `test/mock_mcp.py` lists its other paths.
 
 Not in this step: matching a `tool_use` of the model's stream with the
 `tools/call` that follows (the proposal keeps it for later).
@@ -1007,7 +1178,7 @@ does not document the form of a key, so the proxy does not check it.
 | `AGENT_KIT_CONTROL_TOKEN` | the token of the control endpoint `POST /api/reset`, generated on the first run |
 | `AGENT_KIT_HOOK_TOKEN` | the token of the hook endpoint, generated on the first run; the subscription setup copies it into the plugin's data directory |
 | `AGENT_KIT_RULES` | the built-in rules in force, separated by commas (`no-push-to-main` by default; `none` for none) |
-| `AGENT_KIT_MCP_ALLOW` | for `mcp-allow-list`: the MCP servers and tools (`server__tool`) that may run, separated by commas |
+| `AGENT_KIT_MCP_ALLOW` | for `mcp-allow-list`: the MCP servers (`server`, a name without `__`) and tools (`server__tool`) that may run, separated by commas |
 | `AGENT_KIT_DAY_WARN_TOKENS`, `AGENT_KIT_DAY_STOP_TOKENS` | thresholds of the prompts in the day's tokens that the agent reported, each agent's day apart |
 | `AGENT_KIT_DAY_WARN_COST_USD`, `AGENT_KIT_DAY_STOP_COST_USD` | thresholds of the prompts in the day's estimated cost that the agent reported, in US dollars |
 | `AGENT_KIT_PLAN_WARN_PERCENT`, `AGENT_KIT_PLAN_STOP_PERCENT` | thresholds of Claude Code's prompts on the used share of its plan's five-hour or seven-day window, from 1 to 100 (the plan usage option) |
@@ -1037,19 +1208,50 @@ proxy stops.
 
 ## Security
 
+To report a vulnerability, see [SECURITY.md](SECURITY.md).
+
 The proxy listens on 127.0.0.1 only. It refuses a request whose `Host` is
 not `127.0.0.1`, `localhost` or `[::1]` (421), and a request whose
 `Origin` is another site (403), sends no CORS headers, requires the
 control token for `/api/reset` and the hook token for `/hooks/claude-code`,
 `/hooks/codex`, `/hooks/antigravity` and `/hooks/claude-code/plan-usage`.
 The relay of an MCP server needs no token of the kit: it passes the
-agent's own header, and the `Host` and `Origin` checks keep web pages out.
-`/api/mcp/pins`, `/api/mcp/accept` and `/api/mcp/forget` need the control
-token. The telemetry receiver needs no token: a token there would have to be
-written into `~/.claude/settings.json` or Codex's `config.toml` in clear text, and the `Host` and
-`Origin` checks keep web pages out; a local program could still add events
-to the counts. It never stores, logs or displays a key or
-a token, and logs no prompt or response.
+agent's own header, the `Host` and `Origin` checks and the refusal of a
+page that a browser opens keep web pages out, and no page of a server
+passes on. A server that takes its key in a header stays closed to whoever
+does not have the key. One whose URL holds the key in its path or query does
+not: the kit adds the registered URL to every request, so whoever reaches
+the port, another user of the machine, a container or a program, can use the
+server and its tools without the key. `agent-kit-mcp add` and the plan of
+`connect` say so for a URL that may hold one; prefer the header where the
+server takes both, and do not put such a server behind the kit on a machine
+that you share.
+`/api/mcp/pins`, `/api/mcp/accept`, `/api/mcp/clear` and `/api/mcp/forget`
+need the control token. The telemetry receiver needs no token: a token there
+would have to be written into `~/.claude/settings.json` or Codex's
+`config.toml` in clear text, and the `Host` and `Origin` checks keep web
+pages out; a local program could still add events to the counts. The proxy
+never stores, logs or displays a key or a token, and logs no prompt or
+response.
+
+The agents' settings point at the kit's port also while the kit is stopped,
+and nothing starts the kit again after `agent-kit-stop` or a restart of the
+machine. Another program that listens on the port then receives what the
+agent sends there: your API key and the requests on the API key track, the
+headers of the MCP servers behind the kit, and, from the hooks, the hook
+token and the input of the tool calls and prompts.
+
+It can also answer in the kit's place. `bin/agent-kit-hook` passes on only the
+forms of answer that the kit gives, so an answer to a hook cannot let a tool
+call run without your permission or change its input. It can still say that no
+rule stops the call, or stop the call with a reason that the agent reads. On
+the API key track, and at the address of an MCP server behind the kit, the
+agent takes the answer for that of the model or of the server: it acts on it,
+the tool calls that it holds included, within its own permission settings.
+
+So start the kit before the agent, and undo the setups when you leave the kit
+stopped. Do not leave them in place on a machine that you share: any of its
+users can open the port while the kit is stopped.
 
 ## Tests
 
@@ -1057,24 +1259,24 @@ a token, and logs no prompt or response.
 sh test/run.sh
 ```
 
-runs every check: the tracked files (`test/check_files.py`) and the tests
-of the check of what a pull request publishes
-(`test/check_public_text_test.py`), the settings' setup and undo in a
-temporary home, the
-plugin manifests (`claude plugin validate` when the `claude` CLI is
-installed), the proxy against mock providers in Docker
-(`test/mock_upstream.rb`), and the subscription track
-(`test/companion_test.py`) with the telemetry events and hook inputs of
-Claude Code's documentation and of Codex's source, the plan usage and the
-status line command, the rules of `test/rules/`, and the hook
-command, Antigravity CLI's plugin (`test/antigravity_test.py`: the Gemini
-API against the mock of `test/mock_upstream.rb`, the hook endpoint with
-the hook input of the CLI's documentation, and the hook command;
-`agy plugin validate` when Antigravity CLI is installed), the relay of MCP servers (`test/mcp_test.py`) against the mock
-server of `test/mock_mcp.py`, and the setup and undo of MCP servers in a
-temporary home (`test/mcp_settings_test.sh`). No real provider, MCP server
-or agent is called. CI runs the same
-command.
+runs every check: the tracked files (`test/check_files.py`) and the tests of
+the check of what a pull request publishes (`test/check_public_text_test.py`),
+the plugins' version (`test/check_version.py`: a change of what they install
+raises it), the settings' setup and undo in a temporary home, what the hook
+command passes on to the agent (`test/hook_command_test.py`), the plugin
+manifests (`claude plugin validate` when the `claude` CLI is installed), the
+proxy against mock providers in Docker (`test/mock_upstream.rb`), and the
+subscription track (`test/companion_test.py`) with the telemetry events and
+hook inputs of Claude Code's documentation and of Codex's source, the plan
+usage and the status line command, the rules of `test/rules/`, and the hook
+command, Antigravity CLI's plugin (`test/antigravity_test.py`: the Gemini API
+against the mock of `test/mock_upstream.rb`, the hook endpoint with the hook
+input of the CLI's documentation, and the hook command; `agy plugin validate`
+when Antigravity CLI is installed), the relay of MCP servers
+(`test/mcp_test.py`) against the mock server of `test/mock_mcp.py`, and the
+setup and undo of MCP servers in a temporary home
+(`test/mcp_settings_test.sh`). No real provider, MCP server or agent is
+called. CI runs the same command.
 
 ## License
 

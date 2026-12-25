@@ -564,5 +564,115 @@ m=$(ls -l "$A/hook.curl" | cut -c1-10)
 rm "$AGENT_KIT_STATE_DIR/kit.env"
 if "$CONNECT" antigravity-hooks apply --yes >/dev/null 2>&1; then not_ok "antigravity-hooks apply needs the hook token"; else ok "antigravity-hooks apply needs the hook token"; fi
 
+# --- the temporary file of a write is a new file of the setup's own: a link
+# that is in the directory already, under any name, is left alone, and so
+# is the file that it points to
+P4="$T/project4"
+mkdir -p "$P4/.claude"
+printf 'kept\n' > "$T/kept.txt"
+cp "$T/kept.txt" "$T/kept.before"
+ln -s "$T/kept.txt" "$P4/.claude/settings.local.json.agent-kit.tmp"
+"$CONNECT" claude-code apply --yes --project "$P4" >/dev/null
+same "$T/kept.txt" "$T/kept.before" "apply leaves the file that another link of the directory points to"
+[ -f "$P4/.claude/settings.local.json" ] && [ ! -L "$P4/.claude/settings.local.json" ] && ok "apply writes settings.local.json as a file" || not_ok "apply writes settings.local.json as a file"
+[ -L "$P4/.claude/settings.local.json.agent-kit.tmp" ] && ok "apply leaves that link" || not_ok "apply leaves that link"
+"$CONNECT" claude-code undo --project "$P4" >/dev/null
+[ -e "$T/kept.txt" ] && ok "undo leaves the file that the link points to" || not_ok "undo leaves the file that the link points to"
+v=$(ls -A "$P4/.claude" 2>/dev/null || true)
+[ "$v" = settings.local.json.agent-kit.tmp ] && ok "apply and undo leave no file of their own behind" || not_ok "apply and undo leave no file of their own behind ($v)"
+
+# --- a file is private from the moment it exists until it has its content:
+# the mode that a write asks for is set on a file that only the user can read
+v=$(umask 022; python3 -I -B -c '
+import os, stat, sys
+sys.path.insert(0, sys.argv[1])
+import agent_settings as a
+seen = []
+def spy(real):
+    def change(f, mode, *args, **kw):
+        seen.append(stat.S_IMODE(os.stat(f).st_mode))
+        return real(f, mode, *args, **kw)
+    return change
+os.chmod, os.fchmod = spy(os.chmod), spy(os.fchmod)
+path = os.path.join(sys.argv[2], "written")
+a.write_file(path, b"x\n", 0o640)
+print(" ".join(oct(m) for m in seen) or "none", oct(stat.S_IMODE(os.stat(path).st_mode)), open(path).read().strip())
+' "$ROOT/scripts" "$T")
+[ "$v" = "0o600 0o640 x" ] && ok "a file that the setup writes is private until it is complete" || not_ok "a file that the setup writes is private until it is complete ($v)"
+# Python has os.fchmod on Windows only since 3.13: a setup does without it.
+mkdir -p "$T/project8"
+v=$(python3 -I -B -c '
+import json, os, runpy, sys
+if hasattr(os, "fchmod"):
+    del os.fchmod
+script, project = sys.argv[1:]
+sys.argv = [script, "claude-code", "apply", "--yes", "--project", project]
+try:
+    runpy.run_path(script, run_name="__main__")
+except SystemExit as e:
+    if e.code:
+        raise
+print(json.load(open(os.path.join(project, ".claude", "settings.local.json")))["env"]["ANTHROPIC_BASE_URL"])
+' "$ROOT/scripts/agent_settings.py" "$T/project8" 2>&1 | tail -1) || true
+[ "$v" = "http://127.0.0.1:18499" ] && ok "a setup works with a Python that has no os.fchmod" || not_ok "a setup works with a Python that has no os.fchmod ($v)"
+"$CONNECT" claude-code undo --project "$T/project8" >/dev/null 2>&1 || true
+v=$(find "$AGENT_KIT_STATE_DIR/records" -type f ! -perm 600 | wc -l | tr -d ' ')
+"$CONNECT" claude-code apply --yes --project "$P2" >/dev/null
+w=$(find "$AGENT_KIT_STATE_DIR/records" -type f ! -perm 600 | wc -l | tr -d ' ')
+"$CONNECT" claude-code undo --project "$P2" >/dev/null
+[ "$v $w" = "0 0" ] && ok "the records of the setups have mode 600" || not_ok "the records of the setups have mode 600 ($v $w)"
+
+# --- a project's settings file whose real place is outside the project: the
+# plan names that place and stops, and only --outside-project goes on
+R=$(cd "$T" && pwd -P)
+mkdir -p "$T/shared" "$T/project5/.claude" "$T/project6" "$T/project7/.claude" "$T/project7/conf"
+printf '{"model": "m"}' > "$T/shared/settings.local.json"
+cp "$T/shared/settings.local.json" "$T/shared.before"
+ln -s "../../shared/settings.local.json" "$T/project5/.claude/settings.local.json"
+ln -s "../shared" "$T/project6/.claude"
+printf '{"model": "m"}' > "$T/project7/conf/own.json"
+ln -s "../conf/own.json" "$T/project7/.claude/settings.local.json"
+for n in 5 6; do
+  D="$T/project$n"
+  what=$([ $n = 5 ] && echo "a settings file that is a link out of the project" || echo "a .claude that is a link out of the project")
+  if out=$("$CONNECT" claude-code plan --project "$D" 2>&1); then not_ok "plan stops at $what"; else
+    case $out in *"$R/shared/settings.local.json"*"--outside-project"*) ok "plan stops at $what, and names the file" ;; *) not_ok "plan stops at $what, and names the file ($out)" ;; esac
+  fi
+  if "$CONNECT" claude-code apply --yes --project "$D" >/dev/null 2>&1; then not_ok "apply stops at $what"; else ok "apply stops at $what"; fi
+  same "$T/shared/settings.local.json" "$T/shared.before" "that file stays as it was"
+done
+D="$T/project5"
+out=$("$CONNECT" claude-code plan --outside-project --project "$D" 2>&1) || true
+case $out in *"ANTHROPIC_BASE_URL"*"$R/shared/settings.local.json"*) ok "plan --outside-project shows the lines and the file that they go into" ;; *) not_ok "plan --outside-project shows the lines and the file that they go into ($out)" ;; esac
+"$CONNECT" claude-code apply --yes --outside-project --project "$D" >/dev/null 2>&1 || true
+[ -L "$D/.claude/settings.local.json" ] && grep -q ANTHROPIC_BASE_URL "$T/shared/settings.local.json" && ok "apply --outside-project writes that file and keeps the link" || not_ok "apply --outside-project writes that file and keeps the link"
+# After apply, the link leads to another file: undo does not touch it.
+mkdir -p "$T/elsewhere"
+printf 'kept\n' > "$T/elsewhere/other"
+cp "$T/elsewhere/other" "$T/other.before"
+ln -sf "../../elsewhere/other" "$D/.claude/settings.local.json"
+for f in "" --force; do
+  if "$CONNECT" claude-code undo $f --project "$D" >/dev/null 2>&1; then not_ok "undo${f:+ $f} stops when the link leads out of the project to another file than at apply"; else ok "undo${f:+ $f} stops when the link leads out of the project to another file than at apply"; fi
+  same "$T/elsewhere/other" "$T/other.before" "that other file stays as it was"
+done
+ln -sf "../../shared/settings.local.json" "$D/.claude/settings.local.json"
+"$CONNECT" claude-code undo --project "$D" >/dev/null 2>&1 || true
+same "$T/shared/settings.local.json" "$T/shared.before" "undo gives the file that apply wrote back byte for byte"
+# A link inside the project is followed, and the plan names the file.
+out=$("$CONNECT" claude-code plan --project "$T/project7" 2>&1) || true
+case $out in *"$R/project7/conf/own.json"*) ok "plan names the file of the project that a link leads to" ;; *) not_ok "plan names the file of the project that a link leads to ($out)" ;; esac
+"$CONNECT" claude-code apply --yes --project "$T/project7" >/dev/null 2>&1 || true
+[ -L "$T/project7/.claude/settings.local.json" ] && grep -q ANTHROPIC_BASE_URL "$T/project7/conf/own.json" && ok "apply follows a link inside the project" || not_ok "apply follows a link inside the project"
+"$CONNECT" claude-code undo --project "$T/project7" >/dev/null 2>&1 || true
+same "$T/project7/conf/own.json" "$T/shared.before" "undo follows a link inside the project"
+# The user's own files may be links to anywhere: the plan names the place.
+mkdir -p "$CODEX_HOME" "$T/dotfiles2"
+printf 'model = "m"\n' > "$T/dotfiles2/config.toml"
+rm -f "$CODEX_HOME/config.toml"
+ln -s "$T/dotfiles2/config.toml" "$CODEX_HOME/config.toml"
+out=$("$CONNECT" codex plan)
+case $out in *"$R/dotfiles2/config.toml"*) ok "codex plan names the file that config.toml links to" ;; *) not_ok "codex plan names the file that config.toml links to" ;; esac
+rm -f "$CODEX_HOME/config.toml"
+
 echo "settings_test: $fails failure(s)"
 [ "$fails" -eq 0 ]

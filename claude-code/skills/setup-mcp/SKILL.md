@@ -38,7 +38,10 @@ below, which leaves them out.
    refuses the server (no header token, so it may sign in with OAuth; not
    an HTTP server; a URL with a variable; a name that more than one scope
    defines, of which Claude Code uses only one), tell the user why, in your
-   own words, and stop.
+   own words, and stop. If it stops because `.mcp.json` is really outside the
+   project, show the user the place that it names; only when the user says
+   that this file is the one to change, run the plan again with
+   `--outside-project`, and add the option to `apply` as well.
 
 4. Before asking, tell the user these points, in your own words:
 
@@ -54,8 +57,9 @@ below, which leaves them out.
      and stops a tool whose description or schema changes until the user
      accepts the change (`agent-kit-mcp diff`, which prints the `accept`
      command for that change); it stops the tools that it could not pin,
-     and every call to the server after a list that it could not read
-     (such as a list sent without a Content-Length), unless the user
+     and every call to the server after a list that the agent got and the
+     kit could not read (such as one over 1 MB), until the user reconnects
+     the server and runs `agent-kit-mcp clear NAME`, unless the user
      chooses `--allow-unpinned`.
    - It counts the calls per server, tool and day; it keeps no argument,
      result or token.

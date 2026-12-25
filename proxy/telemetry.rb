@@ -458,9 +458,10 @@ module Kit
       prefix = day_prefix(agent, day)
       %w[requests prompts api_errors tools input_tokens output_tokens cache_read_tokens cache_write_tokens
          cost_micros denied warned prompts_stopped responses cost_turns plan_warned plan_stopped
-         model_list_requests].each do |f|
+         model_list_requests input_unread input_unjudged].each do |f|
         totals[f] = dict.get("#{prefix}#{f}").to_i
       end
+      totals['input_unjudged_at'] = dict.get("#{prefix}input_unjudged_at")
       totals['total_tokens'] = budget.get("#{threshold_prefix(agent, day)}tokens").to_i
       totals['threshold_cost_micros'] = budget.get("#{threshold_prefix(agent, day)}cost_micros").to_i
       totals

@@ -6,9 +6,10 @@ starts the proxy).
 
 The proxy runs with the settings that test/run.sh exports: the control
 and hook tokens that it makes for the run, every built-in rule in force,
-AGENT_KIT_MCP_ALLOW=docs,tracker__read_issue, a warning at 5000 tokens of
-the day and a stop at an estimated 0.5 USD, a warning at 70% and a stop at
-90% of the plan usage, and the user rules of test/rules/. The events and
+AGENT_KIT_MCP_ALLOW=docs,tracker__read_issue,plugin_p_db,claude_ai_Docs_Team,
+a warning at 5000 tokens of the day and a stop at an estimated 0.5 USD, a
+warning at 70% and a stop at 90% of the plan usage, and the user rules of
+test/rules/. The events and
 hook inputs of Claude Code follow the examples and field lists of its
 documentation (monitoring-usage, hooks and statusline, read on
 2026-12-09); those of Codex follow the source of openai/codex at commit
@@ -595,6 +596,12 @@ with tempfile.TemporaryDirectory() as state:
         f.write(f'url = "http://127.0.0.1:{PROXY}/hooks/codex"\nheader = "Authorization: Bearer {HOOK_TOKEN}"\n')
     code, out, err = run_codex_hook(push)
     check(code == 0 and denied(as_json(out)), "codex hook command: prints the deny of /hooks/codex", f"{code} {out!r} {err!r}")
+    # Codex's day is over its warning threshold here, and a session sees the
+    # warning once.
+    code, out, err = run_codex_hook(dict(CXBASE, session_id="019b0000-0000-7000-8000-00000000c0f0",
+                                         hook_event_name="UserPromptSubmit", prompt=PROMPT_MARKER))
+    check(code == 0 and "reported by Codex" in (as_json(out) or {}).get("systemMessage", ""),
+          "codex hook command: prints the warning of a threshold", f"{code} {out!r} {err!r}")
     with open(os.path.join(state, "codex", "hook.curl"), "w") as f:
         f.write('url = "http://127.0.0.1:9/hooks/codex"\nheader = "Authorization: Bearer x"\n')
     open(os.path.join(state, "codex", "hook-block-on-failure"), "w").close()
@@ -625,6 +632,16 @@ with tempfile.TemporaryDirectory() as data_dir:
     check(code == 0 and denied(as_json(out)), "hook command: prints the deny of the endpoint", f"{code} {out!r} {err!r}")
     code, out, _ = run_hook(dict(push, tool_input={"command": "ls"}))
     check(code == 0 and as_json(out) == {}, "hook command: prints {} for a call that goes on", repr(out))
+    # Every form of answer that the endpoint gives passes the command: a
+    # deny whose reason JSON escapes, a stop of a prompt and a warning.
+    code, out, _ = run_hook(dict(push, tool_input={"command": "reason-test"}))
+    reason = ((as_json(out) or {}).get("hookSpecificOutput") or {}).get("permissionDecisionReason", "")
+    check(code == 0 and reason == 'a "quoted" word, a \\ backslash, a / slash,\na line break, a tab\t, \x1b, \x7f and 日本語',
+          "hook command: prints a reason with characters that JSON escapes", repr(out))
+    code, out, _ = run_hook({"session_id": "s-prompt-1", "cwd": "/work/app", "hook_event_name": "UserPromptSubmit",
+                             "prompt": PROMPT_MARKER})
+    check(code == 0 and (as_json(out) or {}).get("decision") == "block" and "stop threshold" in as_json(out)["reason"],
+          "hook command: prints the stop of a prompt", repr(out))
     with open(os.path.join(data_dir, "hook.curl"), "w") as f:
         f.write('url = "http://127.0.0.1:9/hooks/claude-code"\nheader = "Authorization: Bearer x"\n')
     code, out, err = run_hook(push)
@@ -634,6 +651,312 @@ with tempfile.TemporaryDirectory() as data_dir:
     code, out, err = run_hook(push)
     check(code == 2 and "did not answer" in err, "hook command: with hook-block-on-failure, it exits 2 to block",
           f"{code} {err!r}")
+
+# --- the rule no-push-to-main: the forms in which a shell command names main
+# as the branch to write, and commands that name it for something else.
+push_forms = [
+    ("Bash", "git push \\\n  origin main", True, "a line that goes on after a backslash"),
+    ("Bash", "git push origin \\\n  main", True, "the branch on the next line"),
+    ("Bash", "(git push origin main)", True, "a subshell"),
+    ("Bash", "(cd sub && git push origin main)", True, "the end of a subshell"),
+    ("Bash", "{ git push origin main; }", True, "a group"),
+    ("Bash", "echo $(git push origin main)", True, "a command substitution"),
+    ("Bash", "echo `git push origin main`", True, "a command substitution with backquotes"),
+    ("Bash", "/usr/bin/git push origin main", True, "git by its path"),
+    ("Bash", "'/opt/my tools/git' push origin main", True, "git by a path in quotes"),
+    ("Bash", "\\git push origin main", True, "git without an alias"),
+    ("Bash", "git push origin HEAD:heads/main", True, "heads/main"),
+    ("Bash", "git push origin 'HEAD':\"main\"", True, "quotes inside the refspec"),
+    ("Bash", "git push origin main&", True, "a command in the background"),
+    ("Bash", "git push origin main & wait", True, "a command in the background, before another"),
+    ("Bash", "git push origin main 2>&1 | tail -1", True, "a redirection after the branch"),
+    ("Bash", "git push 2>&1 origin main", True, "a redirection before the branch"),
+    ("Bash", "git push origin main>push.log", True, "a redirection without a space"),
+    ("Bash", "git push origin main &>push.log", True, "a redirection of both outputs"),
+    ("Bash", "git push -o ci.skip origin main", True, "an option with a value"),
+    ("Bash", "bash -c 'git push origin main'", True, "a command for another shell"),
+    ("Bash", "ssh host \"bash -c 'git push origin main'\"", True, "a command for a shell in another"),
+    ("Bash", "if true; then git push origin main; fi", True, "a condition"),
+    ("Bash", "true;\n" * 140000 + "git push origin main", True, "the end of a long command"),
+    ("PowerShell", "git push origin main", True, "PowerShell"),
+    ("PowerShell", "git.exe push origin main", True, "git.exe"),
+    ("PowerShell", "& 'C:\\Program Files\\Git\\cmd\\git.exe' push origin main", True, "git.exe by its path"),
+    ("PowerShell", "git push `\n  origin main", True, "a line that goes on after a backquote"),
+    ("PowerShell", "if ($ok) {git push origin main}", True, "a block"),
+    ("Monitor", "git push origin main", True, "a command that Monitor runs"),
+    # A substitution, a quoted value or brackets may stand among the words of
+    # the push: they are a part of it, whatever characters they hold.
+    ("Bash", "git push origin $(git rev-parse HEAD):main", True, "a substitution as the source of the refspec"),
+    ("Bash", "git push origin \"$(git rev-parse HEAD):refs/heads/main\"", True, "a substitution in a quoted refspec"),
+    ("Bash", "git push origin `git rev-parse HEAD`:main", True, "a substitution with backquotes as the source"),
+    ("Bash", "git push origin $(git branch --show-current):main", True, "a substitution that ends with an option"),
+    ("Bash", "git push origin \"$(git branch --show-current)\":main", True, "the same in quotes"),
+    ("Bash", "git push origin $(git -C $(pwd) rev-parse HEAD):main", True, "a substitution in another"),
+    ("Bash", "git -C \"$(git rev-parse --show-toplevel)\" push origin main", True, "a substitution before the push"),
+    ("Bash", "git push \"$(git remote)\" main", True, "a substitution as the remote"),
+    ("Bash", "git push \"$(git remote | head -1)\" main", True, "a substitution of two commands as the remote"),
+    ("Bash", "git push --force-with-lease=\"main:$(git rev-parse origin/main)\" origin main", True, "a substitution in an option"),
+    ("Bash", "git push origin topic $(true) main", True, "a substitution between two branches"),
+    ("Bash", "(cd sub; git push origin $(git rev-parse HEAD):main)", True, "a substitution in a subshell"),
+    ("Bash", "bash -c 'cd sub; git push origin $(git rev-parse HEAD):main'", True, "a substitution in a command for another shell"),
+    ("Bash", "git push origin <(true) main", True, "a process substitution"),
+    ("Bash", "git -C \"/work/My Project (copy)\" push origin main", True, "a directory with brackets in its name"),
+    ("Bash", "git -C '/work/a(b' push origin main", True, "a directory with one bracket in its name"),
+    ("Bash", "git -c user.name=\"A Bot (ci)\" push origin main", True, "a setting with brackets"),
+    ("Bash", "git push \"https://example.test/a.git?x=1&y=2\" main", True, "a URL with & in quotes"),
+    ("Bash", "git push -o \"note=a;b\" origin main", True, "an option with a semicolon in quotes"),
+    ("Bash", "git push \"https://example.test/a.git?x=1&y=2\" $(git rev-parse HEAD):main", True, "a URL in quotes and a substitution"),
+    ("PowerShell", "git push origin \"$(git rev-parse HEAD):main\"", True, "a substitution in a refspec of PowerShell"),
+    ("PowerShell", "git -C $(Get-Location) push origin main", True, "a substitution of PowerShell before the push"),
+    ("PowerShell", "git -C (Get-Location).Path push origin main", True, "an expression of PowerShell before the push"),
+    ("PowerShell", "git push `\n  origin $(git rev-parse HEAD):main", True, "a substitution on a line that goes on after a backquote"),
+    ("Bash", "git push origin $(git rev-parse main):topic", False, "main in the substitution of a source"),
+    ("Bash", "git push origin $(git merge-base main HEAD):refs/heads/topic", False, "main among the words of a substitution"),
+    ("Bash", "git push -u origin \"$(git branch --show-current)\" && git checkout main", False, "main after a push with a substitution"),
+    ("Bash", "bash -c 'git push origin topic; git checkout main'", False, "main in a later command for another shell"),
+    ("Bash", "# don't wait\ngit push origin topic\n# it's behind main", False, "main in a comment on another line"),
+    # What a command writes into a file may be long.
+    ("Bash", "cat > a.txt <<'X'\n" + "f(x) && push(y);\n" * 30000 + "X\ngit push origin topic", False,
+     "a push of a topic branch after a long file"),
+    ("Bash", "cat > a.txt <<'X'\n" + "f(x) && push(y);\n" * 30000 + "X\ngit push origin main", True, "a push after a long file"),
+    ("Bash", "git push origin topic # " + "''" * 20000 + " main", True, "a line with more quotes than the rule reads"),
+    ("Bash", "git push origin topic; git log main", False, "main in a later command"),
+    ("Bash", "git push origin topic & git log main", False, "main in a command after one in the background"),
+    ("Bash", "(git push origin topic) && git checkout main", False, "main after a subshell"),
+    ("Bash", "git push origin topic \\\n  && git checkout main", False, "main after a line that goes on"),
+    ("Bash", "git push origin topic > main", False, "main as the file of a redirection"),
+    ("Bash", "git push origin topic >main 2>&1", False, "main as the file of a redirection without a space"),
+    ("Bash", "git push origin main2>push.log", False, "a branch whose name starts with main, before a redirection"),
+    ("Bash", "git push origin 'HEAD@{1}:topic'", False, "a refspec with braces"),
+    ("Bash", "git pull origin main", False, "git pull"),
+    # README.md names these among what the rule does not see.
+    ("Bash", "git push", False, "git push without a branch"),
+    ("Bash", "B=main; git push origin $B", False, "a branch in a variable"),
+    ("Bash", "git push --all origin", False, "every branch"),
+    ("Bash", "git push origin {main,topic}", False, "a list of branches in braces"),
+]
+for tool, command, stop, name in push_forms:
+    st, answer = pre_tool("s-push", tool, {"command": command})
+    check(st == 200 and (denied(answer) if stop else answer == {}),
+          f"no-push-to-main: {name} {'is stopped' if stop else 'goes on'}", f"{st} {json.dumps(answer)}")
+for command, stop, name in (("git push `\n  origin main", True, "a line that goes on after a backquote, in the Bash of Codex on Windows"),
+                            ("x=`git remote`\ngit push origin main", True, "a push after a line that ends with a backquote"),
+                            ("x=`git remote`\ngit push origin topic", False, "a push of a topic branch after such a line")):
+    st, answer = codex_hook({"session_id": "s-push-codex", "cwd": "/work/cx", "hook_event_name": "PreToolUse",
+                             "tool_name": "Bash", "tool_use_id": "call_12", "tool_input": {"command": command}})
+    check(st == 200 and (denied(answer) if stop else answer == {}),
+          f"no-push-to-main: {name} {'is stopped' if stop else 'goes on'}", f"{st} {json.dumps(answer)}")
+st, answer = pre_tool("s-push", "Monitor", {"url": "wss://example.test/", "description": "watch"})
+check(st == 200 and answer == {}, "no-push-to-main: a Monitor call without a command goes on", json.dumps(answer))
+
+# --- the rule mcp-allow-list, with docs, tracker__read_issue, plugin_p_db
+# and claude_ai_Docs_Team in the list.
+# Claude Code 2.1.274 and later name the server of a tool in mcp_server.
+mcp_cases = [
+    ("mcp__docs__search", {"name": "docs", "source": "user"}, False, "a tool of the server docs"),
+    ("mcp__docs__get__page", {"name": "docs", "source": "user"}, False, "a tool of the server docs whose name has __"),
+    ("mcp__docs__extra__run", {"name": "docs__extra", "source": "project"}, True, "a tool of another server whose name starts with docs__"),
+    ("mcp__docs__run", {"name": "other", "source": "project"}, True, "a tool whose server has another name than its prefix"),
+    ("mcp__tracker__read_issue", {"name": "tracker", "source": "user"}, False, "a tool in the list"),
+    ("mcp__tracker__read_issue__all", {"name": "tracker", "source": "user"}, True, "a tool whose name starts with one in the list"),
+    # The server db of the plugin p: its name in the tool's name has "_" for
+    # each other character (Claude Code's MCP page).
+    ("mcp__plugin_p_db__query", {"name": "plugin:p:db", "source": "plugin"}, False, "a tool of a plugin's server"),
+    # A name with several other characters together: the pages of Claude Code
+    # say "_" for each. The list has one "_", and allows the server whether
+    # its tools have one or several there.
+    ("mcp__claude_ai_Docs_Team__search", {"name": "claude.ai Docs (Team)", "source": "claudeai"}, False,
+     "a tool of a connector whose name has a space and a bracket"),
+    ("mcp__claude_ai_Docs__Team___search", {"name": "claude.ai Docs (Team)", "source": "claudeai"}, False,
+     "the same tool with _ for each of them"),
+    ("mcp__claude_ai_Docs_Team_B__search", {"name": "claude.ai Docs (Team B)", "source": "claudeai"}, True,
+     "a tool of a connector whose name goes on"),
+    ("mcp__claude_ai_Docs__Team__search", {"name": "claude_ai_Docs", "source": "project"}, True,
+     "a tool whose name completes the name of another server"),
+    # An older version, and Codex, send no mcp_server: the name alone does
+    # not say where the server's name ends.
+    ("mcp__docs__search", None, False, "without the server's name, a tool of docs"),
+    ("mcp__docs__extra__run", None, True, "without the server's name, a tool name that may be of another server"),
+]
+for tool, server, stop, name in mcp_cases:
+    st, answer = pre_tool("s-mcp", tool, {"q": 1}, **({"mcp_server": server} if server else {}))
+    check(st == 200 and (denied(answer) if stop else answer == {}),
+          f"mcp-allow-list: {name} {'is stopped' if stop else 'goes on'}", f"{st} {json.dumps(answer)}")
+for tool, stop in (("mcp__docs__search", False), ("mcp__other__x", True)):
+    st, answer = codex_hook({"session_id": "s-mcp-codex", "cwd": "/work/cx", "hook_event_name": "PreToolUse", "tool_name": tool,
+                             "tool_use_id": "call_11", "tool_input": {}})
+    check(st == 200 and (denied(answer) if stop else answer == {}),
+          f"mcp-allow-list: Codex's {tool} {'is stopped' if stop else 'goes on'}", f"{st} {json.dumps(answer)}")
+st, answer = pre_tool("s-mcp", "mcp__docs__extra__run", {"q": 1})
+reason = ((answer or {}).get("hookSpecificOutput") or {}).get("permissionDecisionReason", "")
+check("docs__extra__run" in reason and "AGENT_KIT_MCP_ALLOW" in reason, "mcp-allow-list: the reason names the entry for the list", reason)
+
+# --- the rule no-write-outside-project: paths of Windows, and paths that it
+# cannot place
+SCRATCH = "C:\\Temp\\claude\\scratchpad"
+write_cases = [
+    ("C:\\work\\app\\src\\a.rb", "C:\\work\\app", False, "a file of the project on Windows"),
+    ("c:\\Work\\App\\src\\a.rb", "C:\\work\\app", False, "the same file with other upper and lower case"),
+    ("C:/work/app/src/a.rb", "C:\\work\\app", False, "the same file with slashes"),
+    ("C:\\work\\app\\src\\a.rb", "/c/work/app", False, "the same file with the working directory as Git Bash writes it"),
+    (SCRATCH + "\\n.md", "C:\\work\\app", False, "a file of the scratchpad on Windows"),
+    ("C:\\Windows\\a.ini", "C:\\work\\app", True, "a file outside the project on Windows"),
+    ("C:\\work\\app\\..\\other\\a.rb", "C:\\work\\app", True, "a path that leaves the project with .. on Windows"),
+    ("C:\\work\\application\\a.rb", "C:\\work\\app", True, "a directory whose name starts with the project's on Windows"),
+    ("D:\\work\\app\\a.rb", "C:\\work\\app", True, "the same path on another drive"),
+    ("\\\\server\\share\\a.rb", "C:\\work\\app", True, "a file of a network share"),
+    ("\\\\server\\share\\app\\a.rb", "\\\\server\\share\\app", False, "a file of a project on a network share"),
+    ("C:a.rb", "C:\\work\\app", True, "a path without a directory after the drive"),
+    ("src/a.rb", "/work/app", False, "a path from the working directory"),
+    ("src/../../a.rb", "/work/app", True, "a path from the working directory that leaves the project"),
+    ("~/a.rb", "/work/app", True, "a path from the home directory"),
+    ("", "/work/app", True, "no path"),
+    ("/etc\\..\\work/app/a.rb", "/work/app", True, "a directory outside the project whose name has a backslash"),
+    ("/work/app/a\\b.rb", "/work/app", False, "a file of the project whose name has a backslash"),
+]
+for path, cwd, stop, name in write_cases:
+    st, answer = pre_tool("s-write", "Write", {"file_path": path, "content": "x"}, cwd=cwd, scratchpad_dir=SCRATCH)
+    check(st == 200 and (denied(answer) if stop else answer == {}),
+          f"no-write-outside-project: {name} {'is stopped' if stop else 'goes on'}", f"{st} {json.dumps(answer)}")
+
+# --- an input that JSON allows and a Ruby value cannot hold in one place: a
+# surrogate escape without its pair, a name twice in one object, a string of
+# more than 7 MB. The rules judge by the fields that the kit could read.
+HALF, OTHER_HALF = "\ud83d", "\udc00"
+TWICE = "@twice@"
+
+
+def unread_input(tool, tool_input, agent="claude-code", **fields):
+    """Posts a call whose input may hold HALF, OTHER_HALF or TWICE (an
+    object with one name twice)."""
+    payload = {"session_id": "s-unread", "cwd": "/work/app", "hook_event_name": "PreToolUse", "tool_name": tool,
+               "tool_input": tool_input, "tool_use_id": "toolu_01TEST"}
+    payload.update(fields)
+    body = json.dumps(payload).replace(json.dumps(TWICE), '{"a": 1, "a": 2}').encode()
+    st, _, data = request("POST", f"/hooks/{agent}", {"content-type": "application/json",
+                                                      "authorization": f"Bearer {HOOK_TOKEN}"}, body)
+    return st, as_json(data)
+
+
+PUSH = "git push origin main"
+before = summary()["telemetry"]
+unread_cases = [
+    ("Bash", {"command": PUSH, "description": f"push {HALF}"}, {}, "the first half of a pair in the description"),
+    ("Bash", {"command": PUSH, "description": f"{OTHER_HALF} push"}, {}, "the second half of a pair in the description"),
+    ("Bash", {"command": PUSH, "x": TWICE}, {}, "a name twice in an object of another field"),
+    ("Bash", {"command": PUSH}, {"cwd": f"/work/{HALF}"}, "half a pair in the working directory"),
+    ("Bash", {"command": PUSH}, {"session_id": HALF}, "half a pair in the session id"),
+    ("Bash", {"command": PUSH}, {"scratchpad_dir": HALF}, "half a pair in the scratchpad directory"),
+    ("mcp__other__run", {"q": HALF}, {}, "half a pair in the arguments of an MCP tool outside the list"),
+    ("mcp__other__run", {"q": 1}, {"mcp_server": {"name": HALF}}, "half a pair in the name of the MCP server"),
+    ("Write", {"file_path": "/elsewhere/a", "content": f"a {HALF}"}, {}, "half a pair in the content of a file outside the project"),
+    ("NotebookEdit", {"notebook_path": "/elsewhere/a.ipynb", "new_source": HALF}, {}, "half a pair in a notebook outside the project"),
+    ("Write", {"file_path": "/elsewhere/a", "content": "a" * (8 << 20)}, {}, "8 MB of content of a file outside the project"),
+]
+for tool, tool_input, fields, name in unread_cases:
+    st, answer = unread_input(tool, tool_input, **fields)
+    check(st == 200 and denied(answer), f"unread input: {name}, and the rule stops the call", f"{st} {json.dumps(answer)[:200]}")
+st, answer = unread_input("Bash", {"command": PUSH, "description": HALF}, agent="codex")
+check(st == 200 and denied(answer), "unread input: Codex's calls are judged in the same way", f"{st} {json.dumps(answer)}")
+for tool, tool_input, name in [
+        ("Bash", {"command": "ls", "description": HALF}, "a command that no rule stops"),
+        ("mcp__docs__search", {"q": HALF}, "an allowed MCP tool"),
+        ("Write", {"file_path": "/work/app/a", "content": HALF}, "a write in the project"),
+        ("InputTest", {"note": "go"}, "a call whose whole input the rules read")]:
+    st, answer = unread_input(tool, tool_input, session_id=HALF if tool == "Write" else "s-unread")
+    check(st == 200 and answer == {}, f"unread input: {name} goes on", f"{st} {json.dumps(answer)}")
+# A rule that needs what the kit could not read cannot judge the call: the
+# endpoint answers with an error, and the hook command does what the user
+# chose for the case that the kit does not answer.
+for tool, tool_input, fields, name in [
+        ("Bash", {"command": f"echo {HALF}; {PUSH}"}, {}, "the command"),
+        ("InputTest", {"note": "stop", "x": HALF}, {}, "a field that a rule of the user looks for in the input"),
+        ("CwdTest", {}, {"cwd": HALF}, "the working directory that a rule of the user looks at"),
+        ("mcp__docs__search", {}, {"mcp_server": {"name": HALF}}, "the name of the MCP server"),
+        ("Bash", {"command": PUSH}, {"tool_name": HALF}, "the name of the tool")]:
+    st, answer = unread_input(tool, tool_input, **fields)
+    check(st == 400 and "could not read" in (answer or {}).get("error", ""),
+          f"unread input: when the kit could not read {name}, the answer is an error", f"{st} {json.dumps(answer)}")
+st, answer = unread_input("InputTest", {"note": "stop"})
+check(st == 200 and denied(answer), "unread input: the same rule stops a call that the kit could read", json.dumps(answer))
+after = summary()["telemetry"]
+check(after["day"].get("input_unread", 0) - before["day"].get("input_unread", 0) == 18
+      and after["codex_day"].get("input_unread") == 1,
+      "unread input: the day counts the calls whose input the kit could not read in full", json.dumps(after["day"]))
+check(after["day"].get("input_unjudged", 0) - before["day"].get("input_unjudged", 0) == 5 and after["day"].get("input_unjudged_at")
+      and after["codex_day"].get("input_unjudged") == 0,
+      "unread input: the day counts the calls that a rule could not judge", json.dumps(after["day"]))
+with tempfile.TemporaryDirectory() as data_dir:
+    with open(os.path.join(data_dir, "hook.curl"), "w") as f:
+        f.write(f'url = "http://127.0.0.1:{PROXY}/hooks/claude-code"\nheader = "Authorization: Bearer {HOOK_TOKEN}"\n')
+
+    def run_unread(command):
+        p = subprocess.run([HOOK, "claude-code"], capture_output=True, timeout=20,
+                           env=dict(os.environ, CLAUDE_PLUGIN_DATA=data_dir),
+                           input=json.dumps({"session_id": "s-unread", "cwd": "/work/app", "hook_event_name": "PreToolUse",
+                                             "tool_name": "Bash", "tool_input": command}).encode())
+        return p.returncode, p.stdout.decode(), p.stderr.decode()
+
+    code, out, _ = run_unread({"command": HALF})
+    check(code == 0 and out == "", "unread input: the hook command lets a call that no rule could judge go on by default",
+          f"{code} {out!r}")
+    open(os.path.join(data_dir, "hook-block-on-failure"), "w").close()
+    code, out, err = run_unread({"command": HALF})
+    check(code == 2 and "answered the hook with an error" in err,
+          "unread input: and stops it when set to block, saying that the kit did answer", f"{code} {out!r} {err!r}")
+    code, out, _ = run_unread({"command": "ls", "description": HALF})
+    check(code == 0 and as_json(out) == {}, "unread input: a call that the rules could judge goes on, also when set to block",
+          f"{code} {out!r}")
+
+# An input of which the kit can read nothing: its arrays are nested more than
+# 100 deep, or it is larger than the 32 MB that nginx.conf allows. No rule
+# judges the call, so the answer is an error, and the day counts it.
+def deep_input(agent, depth):
+    nest = "[" * depth + "]" * depth
+    body = json.dumps({"session_id": "s-unread", "cwd": "/work/app", "hook_event_name": "PreToolUse",
+                       "tool_name": "mcp__other__run", "tool_input": {"q": "@nest@"}}).replace('"@nest@"', nest)
+    st, _, data = request("POST", f"/hooks/{agent}", {"content-type": "application/json",
+                                                      "authorization": f"Bearer {HOOK_TOKEN}"}, body.encode())
+    return st, as_json(data)
+
+
+def large_input(agent, token):
+    """The status for the header of a request with a body of 33 MB."""
+    c = http.client.HTTPConnection("127.0.0.1", PROXY, timeout=30)
+    c.putrequest("POST", f"/hooks/{agent}", skip_host=True, skip_accept_encoding=True)
+    c.putheader("Host", f"127.0.0.1:{PROXY}")
+    c.putheader("Content-Type", "application/json")
+    c.putheader("Authorization", f"Bearer {token}")
+    c.putheader("Content-Length", str(33 << 20))
+    c.endheaders()
+    status = c.getresponse().status
+    c.close()
+    return status
+
+
+def unread_counts():
+    t = summary()["telemetry"]
+    return [t[day].get(f, 0) for day in ("day", "codex_day") for f in ("input_unread", "input_unjudged")]
+
+
+def added(before):
+    return [a - b for a, b in zip(unread_counts(), before)]
+
+
+counts = unread_counts()
+st, answer = deep_input("claude-code", 90)
+check(st == 200 and denied(answer) and added(counts) == [0, 0, 0, 0],
+      "unread input: a rule reads a call with arrays nested 90 deep", f"{st} {json.dumps(answer)} {added(counts)}")
+st, answer = deep_input("claude-code", 120)
+check(st == 400 and added(counts) == [1, 1, 0, 0],
+      "unread input: a call with arrays nested 120 deep is answered with an error, and the day counts it", f"{st} {added(counts)}")
+st, answer = deep_input("codex", 120)
+check(st == 400 and added(counts) == [1, 1, 1, 1], "unread input: Codex's day counts such a call of Codex", f"{st} {added(counts)}")
+st = large_input("claude-code", HOOK_TOKEN)
+check(st == 413 and added(counts) == [2, 2, 1, 1], "unread input: a call with an input of 33 MB is refused, and the day counts it",
+      f"{st} {added(counts)}")
+st = large_input("claude-code", WRONG_TOKEN)
+check(added(counts) == [2, 2, 1, 1], "unread input: the day counts no request without the hook token", f"{st} {added(counts)}")
 
 # --- the dashboard names the estimate as such
 st, _, page = request("GET", "/")

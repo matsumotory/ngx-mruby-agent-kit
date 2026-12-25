@@ -296,12 +296,30 @@ if "$MCP" add loop http://127.0.0.1:18499/mcp/notes >/dev/null 2>&1; then not_ok
 if "$MCP" add creds https://user:pw@notes.example.test/mcp >/dev/null 2>&1; then not_ok "add refuses user information in the URL"; else ok "add refuses user information in the URL"; fi
 out=$("$MCP" list)
 has "$out" "notes: https://notes.example.test/… -> http://127.0.0.1:18499/mcp/notes" && ok "list shows the registration, without the URL's path" || not_ok "list shows the registration, without the URL's path ($out)"
+out=$("$MCP" add keyed "https://k.example.test/api/s/$PK/mcp")
+has "$out" "can use the server without them" && has "$out" "http://127.0.0.1:18499/mcp/keyed" && ! has "$out" "$PK" \
+  && ok "add says who can use a server whose URL may hold a key" || not_ok "add says who can use a server whose URL may hold a key ($out)"
+"$MCP" remove keyed >/dev/null
+out=$("$MCP" add keyed "https://k.example.test/mcp?key=$QK")
+has "$out" "can use the server without them" && ! has "$out" "$QK" && ok "add says so for a query too" || not_ok "add says so for a query too ($out)"
+"$MCP" remove keyed >/dev/null
+out=$("$MCP" add keyed "https://k.example.test/mcp")
+has "$out" "can use the server without them" && not_ok "add says nothing of it for the path /mcp" || ok "add says nothing of it for the path /mcp"
+"$MCP" remove keyed >/dev/null
 "$MCP" add keyed "https://k.example.test/api/s/$PK/mcp" >/dev/null
 out=$("$MCP" list)
 has "$out" "$PK" && not_ok "list shows no key in a URL's path" || ok "list shows no key in a URL's path"
 "$MCP" remove keyed >/dev/null
 "$MCP" remove notes >/dev/null
 [ "$(reg notes)" = none ] && ok "remove removes the registration" || not_ok "remove removes the registration"
+
+# --- the plan of connect says it before the user agrees
+KP="$T/keyed-project"
+mkdir -p "$KP"
+printf '{"mcpServers":{"keyed":{"type":"http","url":"https://k.example.test/s/%s/mcp","headers":{"X-Team":"a"}}}}' "$PK" > "$KP/.mcp.json"
+out=$("$MCP" connect claude-code keyed plan --project "$KP")
+has "$out" "can use the server without them" && ! has "$out" "$PK" && ok "the plan of connect says who can use a server whose URL may hold a key" \
+  || not_ok "the plan of connect says who can use a server whose URL may hold a key ($out)"
 
 # --- Codex: a server that a project's .codex/config.toml defines
 PC="$T/codex-project"
@@ -313,6 +331,83 @@ if out=$("$MCP" connect codex docs apply --yes --project "$PC/sub" 2>&1); then n
 same "$CODEX_HOME/config.toml" "$T/before.toml" "the refused codex apply leaves config.toml"
 out=$("$MCP" connect codex docs plan --project "$T")
 has "$out" "-> http://127.0.0.1:18499/mcp/docs" && ok "codex: a project without its own config file is set up as before" || not_ok "codex: a project without its own config file is set up as before ($out)"
+
+# --- pins and diff show a name that holds control characters with their
+# codes. The proxy pins no such tool, but an earlier version of it did.
+out=$(python3 -I -B - "$ROOT/scripts" <<'END' | LC_ALL=C od -An -c
+import json
+import sys
+sys.path.insert(0, sys.argv[1])
+import mcp_settings as m
+names = ["search\x1b[2K\x1b[8m", "search\ndocs: no change waits for accept", "a\u202eb", "plain"]
+entry = {"h": "b" * 64, "at": 2, "text": '{"description":"changed \\u001b[31m","inputSchema":{}}'}
+data = {"pins": {"pin:docs:" + n: json.dumps({"h": "a" * 64, "at": 1, "text": '{"description":"first","inputSchema":{}}'})
+                 for n in names},
+        "changes": {"chg:docs:" + n: json.dumps(entry) for n in names}}
+m.control = lambda method, path, body=None: data
+m.diff("docs", None)
+m.show_pins("docs")
+END
+)
+if has "$out" "033" || has "$out" "342 200 256"; then not_ok "diff and pins print no control character of a tool's name"; else ok "diff and pins print no control character of a tool's name"; fi
+out=$(python3 -I -B - "$ROOT/scripts" <<'END'
+import json
+import sys
+sys.path.insert(0, sys.argv[1])
+import mcp_settings as m
+data = {"pins": {"pin:docs:x\ny": json.dumps({"h": "a" * 64, "at": 1, "text": "{}"})},
+        "changes": {"chg:docs:x\ny": json.dumps({"h": "b" * 64, "at": 2, "text": '{"a":1}'})}}
+m.control = lambda method, path, body=None: data
+m.diff("docs", None)
+END
+)
+has "$out" '== docs "x\ny"' && ! has "$out" "accept docs" && has "$out" "forget docs" \
+  && ok "diff names no accept command for such a tool, and says how to remove it" \
+  || not_ok "diff names no accept command for such a tool, and says how to remove it ($out)"
+
+# --- the temporary file of a write is a new file of the setup's own, and the
+# record of the URL, which may hold a key, has mode 600
+P9="$T/project9"
+mkdir -p "$P9"
+cp "$T/before.mcp.json" "$P9/.mcp.json"
+printf 'kept\n' > "$T/kept.txt"
+cp "$T/kept.txt" "$T/kept.before"
+ln -s "$T/kept.txt" "$P9/.mcp.json.agent-kit.tmp"
+# docs may be registered by an earlier part of this test.
+"$MCP" remove docs >/dev/null 2>&1 || true
+"$MCP" connect claude-code docs apply --yes --project "$P9" >/dev/null
+same "$T/kept.txt" "$T/kept.before" "apply leaves the file that another link of the directory points to"
+[ ! -L "$P9/.mcp.json" ] && grep -q 127.0.0.1:18499/mcp/docs "$P9/.mcp.json" && ok "apply writes .mcp.json as a file" || not_ok "apply writes .mcp.json as a file"
+v=$(find "$AGENT_KIT_STATE_DIR/records" "$AGENT_KIT_STATE_DIR/mcp" -type f ! -perm 600 | wc -l | tr -d ' ')
+[ "$v" = 0 ] && ok "the records and the registration have mode 600" || not_ok "the records and the registration have mode 600 ($v do not)"
+"$MCP" connect claude-code docs undo --project "$P9" >/dev/null
+same "$P9/.mcp.json" "$T/before.mcp.json" "undo gives .mcp.json back byte for byte beside such a link"
+same "$T/kept.txt" "$T/kept.before" "undo leaves the file that the link points to"
+
+# --- a project's .mcp.json whose real place is outside the project
+P10="$T/project10"
+mkdir -p "$P10" "$T/shared"
+cp "$T/before.mcp.json" "$T/shared/mcp.json"
+ln -s ../shared/mcp.json "$P10/.mcp.json"
+for action in plan "apply --yes"; do
+  if out=$("$MCP" connect claude-code docs $action --project "$P10" 2>&1); then not_ok "$action stops at a .mcp.json that is a link out of the project"; else
+    has "$out" "$T/shared/mcp.json" && has "$out" "--outside-project" && ok "$action stops at a .mcp.json that is a link out of the project, and names the file" || not_ok "$action stops at a .mcp.json that is a link out of the project, and names the file ($out)"
+  fi
+  same "$T/shared/mcp.json" "$T/before.mcp.json" "that file stays as it was"
+  [ "$(reg docs)" = none ] && ok "$action registers nothing then" || not_ok "$action registers nothing then"
+done
+out=$("$MCP" connect claude-code docs plan --outside-project --project "$P10" 2>&1) || true
+has "$out" "$T/shared/mcp.json" && ok "plan --outside-project names the file" || not_ok "plan --outside-project names the file"
+"$MCP" connect claude-code docs apply --yes --outside-project --project "$P10" >/dev/null 2>&1 || true
+[ -L "$P10/.mcp.json" ] && grep -q 127.0.0.1:18499/mcp/docs "$T/shared/mcp.json" && ok "apply --outside-project writes that file and keeps the link" || not_ok "apply --outside-project writes that file and keeps the link"
+mkdir -p "$T/elsewhere"
+cp "$T/shared/mcp.json" "$T/elsewhere/mcp.json"
+ln -sf ../elsewhere/mcp.json "$P10/.mcp.json"
+if "$MCP" connect claude-code docs undo --project "$P10" >/dev/null 2>&1; then not_ok "undo stops when the link leads out of the project to another file than at apply"; else ok "undo stops when the link leads out of the project to another file than at apply"; fi
+same "$T/elsewhere/mcp.json" "$T/shared/mcp.json" "that other file stays as it was"
+ln -sf ../shared/mcp.json "$P10/.mcp.json"
+"$MCP" connect claude-code docs undo --project "$P10" >/dev/null 2>&1 || true
+same "$T/shared/mcp.json" "$T/before.mcp.json" "undo gives the file that apply wrote back byte for byte"
 
 # The scripts write no bytecode beside them (it would hold this path).
 [ ! -e "$ROOT/scripts/__pycache__" ] && ok "no __pycache__ is written into scripts/" || not_ok "no __pycache__ is written into scripts/ (remove it, and run python3 with -B)"

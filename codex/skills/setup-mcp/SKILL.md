@@ -43,8 +43,10 @@ or URLs with keys. Use only the output of the commands below.
      and stops a tool whose description or schema changes until the user
      accepts the change (`KIT/bin/agent-kit-mcp diff`, which prints the
      `accept` command for that change); it stops the tools that it could
-     not pin, and every call to the server after a list that it could not
-     read, unless the user chooses `--allow-unpinned`. To keep a tool out of the model's context, Codex
+     not pin, and every call to the server after a list that Codex got and
+     the kit could not read, until the user reconnects the server and runs
+     `KIT/bin/agent-kit-mcp clear NAME`, unless the user chooses
+     `--allow-unpinned`. To keep a tool out of the model's context, Codex
      has `enabled_tools` and `disabled_tools` for the server.
    - It counts the calls per server, tool and day; it keeps no argument,
      result or token. A server that asks for an OAuth sign-in is not

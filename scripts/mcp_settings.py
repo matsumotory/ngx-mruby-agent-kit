@@ -9,10 +9,12 @@ at the kit and back.
     agent-kit-mcp remove NAME
     agent-kit-mcp url NAME
     agent-kit-mcp connect claude-code NAME plan|apply|undo [--yes] [--project DIR] [--allow ...] [--allow-unpinned]
+                                           [--outside-project]
     agent-kit-mcp connect codex NAME plan|apply|undo [--yes] [--project DIR] [--allow ...] [--allow-unpinned]
     agent-kit-mcp pins [NAME]
     agent-kit-mcp diff NAME [TOOL]
     agent-kit-mcp accept NAME TOOL HASH
+    agent-kit-mcp clear NAME
     agent-kit-mcp forget NAME
     agent-kit-mcp save-pins
 
@@ -23,8 +25,14 @@ changes the settings of a registered server and keeps the others.
 The registration is servers.json in the directory mcp of the kit's state
 directory; the proxy reads it when agent-kit-start runs. The pins live in
 the proxy's memory; save-pins (which agent-kit-start, agent-kit-stop,
-accept and forget run) keeps them in pins.json beside it, from where the
+accept, clear and forget run) keeps them in pins.json beside it, from where the
 proxy takes them back when it starts.
+
+clear ends the stops that wait because a session of the agent may still hold
+a description: that of a list which the kit could not read, and that of a
+change which a newer one replaced. Run it after the server was reconnected in
+every session of the agent that uses it. The pins and the newest changes
+stay; forget removes them as well.
 
 connect never reads, prints, copies or stores the value of a header or
 any other credential of the agent's configuration. It changes only the URL
@@ -34,7 +42,10 @@ of the server:
   is replaced in place, and nothing else of the file changes. undo puts the
   URL back; the file is then byte for byte what it was when nothing else
   changed it. No copy of the file is kept, because it holds the server's
-  headers.
+  headers. A .mcp.json that a symbolic link leads out of the project is
+  changed only with --outside-project, after the user has seen its place;
+  undo needs no option as long as the link leads to the file that apply
+  wrote.
 - Claude Code, a server of ~/.claude.json (local or user scope): Claude
   Code rewrites that file while it runs, so the kit does not write it.
   connect prints the claude mcp commands that move the server, with a
@@ -63,11 +74,14 @@ import re
 import shlex
 import stat
 import sys
+import time
 import urllib.error
+import urllib.parse
 import urllib.request
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from agent_settings import DEFAULT_PORT, kit_env, read_bytes, sha, state_dir, write_file  # noqa: E402
+from agent_settings import (DEFAULT_PORT, check_place, kit_env, read_bytes, real_place, sha, state_dir,  # noqa: E402
+                            write_file)
 
 NAME = re.compile(r"^[A-Za-z0-9_-]{1,64}$")
 URL = re.compile(r"^(https?)://([^/?#\s@]+)(/[^#\s]*)?$")
@@ -102,6 +116,19 @@ def shown(url):
         return "<a URL that is not valid>"
     rest = m.group(3) or ""
     return f"{m.group(1)}://{m.group(2)}" + ("/…" if rest not in ("", "/") else "")
+
+
+def reach_note(name, url):
+    """Who can use a server whose URL may hold a key: the kit adds the path
+    and the query to every request, so the key is no longer needed. Empty
+    for a URL without a query whose path is one short word, as /mcp."""
+    parts = urllib.parse.urlsplit(url)
+    segments = [s for s in parts.path.split("/") if s]
+    if not parts.query and (not segments or (len(segments) == 1 and len(segments[0]) <= 16)):
+        return ""
+    return (f"The kit adds the path and the query of this URL to every request for {name}. If they hold a key, whoever "
+            f"reaches {kit_url(name)} on this machine can use the server without them: another user of the machine, a "
+            "container, a program. A server that also takes the key in a header is safer behind the kit that way.")
 
 
 def load_servers():
@@ -230,6 +257,13 @@ def pin_text(value):
     return v.get("text"), v.get("at")
 
 
+def tool_shown(tool):
+    """A tool's name, which its server chose, for a terminal: as a JSON
+    string with escapes when it holds a character that a terminal acts on
+    (a control character, one that changes the direction of the text)."""
+    return tool if tool.isprintable() else json.dumps(tool)
+
+
 def show_pins(name):
     data = control("GET", "/api/mcp/pins")
     for group, label in (("pins", "pinned"), ("changes", "changed, waiting for accept")):
@@ -237,14 +271,15 @@ def show_pins(name):
             _, server, tool = key.split(":", 2)
             if name and server != name:
                 continue
-            print(f"{server} {tool}: {label}")
+            print(f"{server} {tool_shown(tool)}: {label}")
 
 
 def diff(name, tool):
     """Shows each change that waits (of one tool, or of every tool of the
     server) and the command that accepts that change and no other: it
     names the change's hash, and the proxy refuses it when the description
-    changed again since."""
+    changed again since. A change that a newer one replaced is shown as
+    well, because a session that listed the tools in between may hold it."""
     import difflib
     data = control("GET", "/api/mcp/pins")
     prefix = f"chg:{name}:"
@@ -261,19 +296,35 @@ def diff(name, tool):
             continue
         shown_any = True
         try:
-            h = json.loads(value).get("h", "")
+            entry = json.loads(value)
         except ValueError:
-            h = ""
-        old, _ = pin_text(data.get("pins", {}).get(f"pin:{name}:{t}"))
-        new, _ = pin_text(value)
-        print(f"== {name} {t}")
-        if old is None or new is None:
-            print("The description is longer than the kit keeps; compare it in the agent or at the server.")
-        else:
-            sys.stdout.write("".join(difflib.unified_diff(lines(old), lines(new), "pinned", "changed")))
-        print(f"\nTo accept this change, and only this one:\n  {SELF} accept {name} {shlex.quote(t)} {h[:HASH_SHOWN]}\n")
+            entry = {}
+        pinned, _ = pin_text(data.get("pins", {}).get(f"pin:{name}:{t}"))
+        changes = ([] if entry.get("past") else [(entry, "")]) + [
+            (c, ", an earlier change, which a session that listed the tools then may still hold")
+            for c in ([entry] if entry.get("past") else []) + list(reversed(entry.get("earlier") or []))]
+        for change, what in changes:
+            at = time.strftime("%Y-%m-%d %H:%M UTC", time.gmtime(change.get("at") or 0))
+            print(f"== {name} {tool_shown(t)} ({at}{what})")
+            new = change.get("text")
+            if pinned is None or new is None:
+                print("The description is longer than the kit keeps; compare it in the agent or at the server.")
+            else:
+                sys.stdout.write("".join(difflib.unified_diff(lines(pinned), lines(new), "pinned", "changed")))
+            if not t.isprintable():
+                print("\nThe name holds characters that a terminal acts on, so there is no command that accepts the change. "
+                      f"The kit does not pin such a tool any more; to remove its pin with the others of the server:\n"
+                      f"  {SELF} forget {name}\n")
+                continue
+            print(f"\nTo accept this change, and only this one:\n  {SELF} accept {name} {shlex.quote(t)} "
+                  f"{(change.get('h') or '')[:HASH_SHOWN]}\n")
+        if entry.get("more"):
+            print(f"{tool_shown(t)} changed more often than the kit keeps.")
+        if entry.get("more") or entry.get("past") or entry.get("earlier"):
+            print("To end the stop for the earlier changes without accepting them, reconnect the server in every session of "
+                  f"the agent that uses it, then run:\n  {SELF} clear {name}\n")
     if not shown_any:
-        print(f"{name}" + (f" {tool}" if tool is not None else "") + ": no change waits for accept")
+        print(f"{name}" + (f" {tool_shown(tool)}" if tool is not None else "") + ": no change waits for accept")
 
 
 # Claude Code ----------------------------------------------------------------
@@ -349,8 +400,10 @@ def claude_code(a):
     project = os.path.abspath(a.project)
     mcp_json = os.path.join(project, ".mcp.json")
     if a.action == "undo":
-        if os.path.exists(record_path(mcp_json, a.name)):
-            return url_unswap(a, mcp_json, record_path(mcp_json, a.name))
+        rec = record_path(mcp_json, a.name)
+        if os.path.exists(rec):
+            check_place(mcp_json, project, a.outside_project, json.load(open(rec)))
+            return url_unswap(a, mcp_json, rec)
         return claude_printed(a, project, None, None)
     if os.path.exists(record_path(mcp_json, a.name)):
         print(f"{mcp_json}: {a.name} already points at the kit; nothing to change")
@@ -367,6 +420,7 @@ def claude_code(a):
                  f"{a.name} --scope <scope>), then run this again.")
     scope, path, entry = found[0]
     if scope == "project":
+        check_place(path, project, a.outside_project)
         return url_swap(a, path, entry, "json", ("headers", "headersHelper"))
     return claude_printed(a, project, scope, entry)
 
@@ -421,16 +475,17 @@ def claude_printed(a, project, scope, entry):
           + ":\n")
     for line in commands(a.name, scope, project if scope == "local" else None, kit_url(a.name), headers, helper):
         print("  " + line)
+    if reach_note(a.name, url):
+        print("\n" + reach_note(a.name, url))
     if a.action == "plan" or not a.yes:
         if a.action == "apply":
             sys.exit("\napply needs --yes, after the user has agreed to the plan above")
         return
     register(a.name, url, a.allow_list, a.allow_unpinned)
     os.makedirs(os.path.dirname(rec), mode=0o700, exist_ok=True)
-    with open(rec, "w") as f:
-        json.dump({"kind": "printed", "url": url, "scope": scope, "headers": headers, "helper": helper,
-                   "project": project if scope == "local" else None, "registered": True}, f)
-    os.chmod(rec, 0o600)
+    record = {"kind": "printed", "url": url, "scope": scope, "headers": headers, "helper": helper,
+              "project": project if scope == "local" else None, "registered": True}
+    write_file(rec, json.dumps(record).encode(), 0o600)
     print(f"\n{servers_path()}: {a.name} registered. Run agent-kit-start to load it, then the commands above.")
 
 
@@ -569,11 +624,15 @@ def url_swap(a, path, entry, fmt, header_keys):
         new_lit = json.dumps(new_url)  # a TOML basic string of these characters is the same
     new = raw[:span[0]] + new_lit.encode() + raw[span[1]:]
     print(f"{path}: apply changes only the URL of {a.name}:\n  {shown(url)}\n  -> {new_url}")
+    if real_place(path):
+        print(f"{path} leads to {real_place(path)} (a symbolic link): apply writes that file, and the link stays,")
     print(f"and registers {a.name} in the kit ({servers_path()}) with the URL {shown(url)}"
           + (f", allowed tools {', '.join(a.allow_list)}" if a.allow_list is not None else ", every tool allowed")
           + (", tools that are not pinned allowed." if a.allow_unpinned else "."))
     print("The headers of the server stay as they are, and the agent sends them to the kit, which passes them on "
           "unchanged and never stores or shows them.")
+    if reach_note(a.name, url):
+        print(reach_note(a.name, url))
     if a.action == "plan" or not a.yes:
         if a.action == "apply":
             sys.exit("\napply needs --yes, after the user has agreed to the plan above")
@@ -582,9 +641,9 @@ def url_swap(a, path, entry, fmt, header_keys):
     mode = stat.S_IMODE(os.stat(path).st_mode)
     write_file(path, new, mode)
     os.makedirs(os.path.dirname(rec), mode=0o700, exist_ok=True)
-    with open(rec, "w") as f:
-        json.dump({"kind": "url-swap", "path": os.path.abspath(path), "old": old_lit, "new": new_lit,
-                   "applied_sha256": sha(new)}, f)
+    record = {"kind": "url-swap", "path": os.path.abspath(path), "old": old_lit, "new": new_lit,
+              "target": os.path.realpath(path), "applied_sha256": sha(new)}
+    write_file(rec, json.dumps(record).encode(), 0o600)
     print(f"{path}: written. Run agent-kit-start to load the registration; the agent uses the kit from its next "
           "connection to the server.")
 
@@ -641,6 +700,9 @@ def main():
     s.add_argument("--project", default=os.getcwd(), help="the project (default: this directory)")
     s.add_argument("--allow")
     s.add_argument("--allow-unpinned", action="store_true")
+    s.add_argument("--outside-project", action="store_true",
+                   help="claude-code: change .mcp.json also when a symbolic link leads out of the project; the user has "
+                        "seen the file that plan names, and agreed")
     s = sub.add_parser("pins")
     s.add_argument("name", nargs="?")
     s = sub.add_parser("diff")
@@ -650,6 +712,8 @@ def main():
     s.add_argument("name")
     s.add_argument("tool")
     s.add_argument("hash", help="the hash that agent-kit-mcp diff printed for the change")
+    s = sub.add_parser("clear")
+    s.add_argument("name")
     s = sub.add_parser("forget")
     s.add_argument("name")
     sub.add_parser("save-pins")
@@ -666,6 +730,9 @@ def main():
         e = register(a.name, a.url, allow_list(a.allow), a.allow_unpinned)
         print(f"{servers_path()}: {a.name} registered ({describe(e)}). Run agent-kit-start to load it, and point the "
               f"agent at {kit_url(a.name)}.")
+        note = reach_note(a.name, a.url)
+        if note:
+            print(note)
     elif a.cmd == "set":
         e = change(a.name, allow_list(a.allow), allow_list(a.allow_more), a.every_tool, a.unpinned)
         print(f"{servers_path()}: {a.name} {describe(e)}. Run agent-kit-start to load it.")
@@ -685,7 +752,15 @@ def main():
         diff(a.name, a.tool)
     elif a.cmd == "accept":
         out = control("POST", "/api/mcp/accept", {"server": a.name, "tool": a.tool, "hash": a.hash.lower()})
-        print(f"{a.name}: accepted {', '.join(out.get('accepted', [])) or 'nothing (no change was waiting)'}")
+        print(f"{a.name}: accepted {', '.join(map(tool_shown, out.get('accepted', []))) or 'nothing (no change was waiting)'}"
+              + (f"; another change of it waits: {SELF} diff {a.name} {shlex.quote(a.tool)}" if out.get("waiting") else ""))
+        save_pins(quiet=True)
+    elif a.cmd == "clear":
+        out = control("POST", "/api/mcp/clear", {"server": a.name})
+        print(f"{a.name}: " + ("cleared; the pins and the newest changes stay. A session that has not listed the tools again "
+                               "since may still hold a description that the kit could not read or that you have not "
+                               "accepted: reconnect the server in it" if out.get("cleared") else
+                               "no mark of a list that the kit could not read, and no earlier change, waits"))
         save_pins(quiet=True)
     elif a.cmd == "forget":
         control("POST", "/api/mcp/forget", {"server": a.name, "tool": None})

@@ -525,6 +525,7 @@ function telAttention(t, b) {
       `the stop threshold of ${planStop}%, so the kit stops each prompt of Claude Code until the window resets at ` +
       `${when(w.resets_at)}.`, "To go on now, raise or clear AGENT_KIT_PLAN_STOP_PERCENT in kit.env and run agent-kit-start."));
   }
+  items.push(...unjudgedItems([[t.day, "Claude Code"], [t.codex_day, "Codex"]]));
   for (const g of recentGroups(t.stopped_calls || [], (c) => `${c.session}\n${c.rule}\n${c.tool}`)) {
     const who = agentName(g.c);
     items.push(item("warning", `the rule ${g.c.rule} stopped ${callsText(g)}.`,
@@ -532,6 +533,25 @@ function telAttention(t, b) {
       { id: g.c.session, agent: g.c.agent || "claude-code" }));
   }
   return items;
+}
+
+// The tool calls that a rule could not judge, because the kit could not
+// read the part of their input that the rule looks at (JSON can hold values
+// that it cannot read): one item for each agent's day, while the last one is
+// recent.
+function unjudgedItems(days) {
+  const hourAgo = Date.now() / 1000 - 3600;
+  return days.filter(([d]) => d && d.input_unjudged && d.input_unjudged_at >= hourAgo).map(([d, who]) =>
+    item("warning", `The rules could not judge ${count(d.input_unjudged, "tool call", "tool calls")} of ${who} today, the last ` +
+      `at ${when(d.input_unjudged_at)}: the kit could not read the part of the input that a rule looks at.`,
+    "Check what the agent ran. Such a call goes on under the agent's own permissions, or stops if you chose at setup to " +
+      "stop calls when the kit does not answer.", d.input_unjudged_at));
+}
+
+// The calls of a day whose input the kit could not read whole, as a
+// sentence, or nothing.
+function unreadText(d) {
+  return d.input_unread ? ` The kit could not read the whole input of ${count(d.input_unread, "tool call", "tool calls")}.` : "";
 }
 
 // A value of an agent's day against a warning and a stop threshold: how far
@@ -584,7 +604,8 @@ function renderTelDay(t, b) {
     if (d.warned || d.plan_warned) prompts.push(`${count((d.warned || 0) + (d.plan_warned || 0), "warning", "warnings")} given`);
     lines.push(el("p", `${both ? `${who}: ` : ""}${count(d.prompts, "prompt", "prompts")}: ${prompts.join(", ")}. ` +
       `${count(d.tools, "tool run", "tool runs")}; ` +
-      (d.denied ? `${count(d.denied, "tool call", "tool calls")} stopped by the rules.` : "no tool call stopped by the rules.")));
+      (d.denied ? `${count(d.denied, "tool call", "tool calls")} stopped by the rules.` : "no tool call stopped by the rules.") +
+      unreadText(d)));
   }
   if (both) lines.push(el("p", "Each agent's day is compared with the thresholds apart, before each of its prompts."));
   document.getElementById("tel-day-more").replaceChildren(...lines);
@@ -764,10 +785,11 @@ function renderTelemetry(t, b) {
 // and the four figures of the page stay those of the two tracks above.
 
 function agAttention(a) {
-  return recentGroups(a.stopped_calls || [], (c) => `${c.session}\n${c.rule}\n${c.tool}`).map((g) =>
-    item("warning", `the rule ${g.c.rule} stopped ${callsText(g)} (Antigravity CLI).`,
-      "The agent was told the reason; if the call was right, change the rule or make the change yourself.", g.c.at,
-      { id: g.c.session }));
+  return unjudgedItems([[a.day, "Antigravity CLI"]]).concat(
+    recentGroups(a.stopped_calls || [], (c) => `${c.session}\n${c.rule}\n${c.tool}`).map((g) =>
+      item("warning", `the rule ${g.c.rule} stopped ${callsText(g)} (Antigravity CLI).`,
+        "The agent was told the reason; if the call was right, change the rule or make the change yourself.", g.c.at,
+        { id: g.c.session })));
 }
 
 // The tools of a session, most calls first: one line each.
@@ -792,13 +814,14 @@ function renderAgDay(a, b) {
   const d = a.day;
   document.getElementById("ag-today-h").textContent = `Today, ${dayRange(b)}`;
   document.getElementById("ag-day").textContent = `${count(d.calls, "tool call", "tool calls")}; ` +
-    (d.denied ? `${count(d.denied, "tool call", "tool calls")} stopped by the rules.` : "no tool call stopped by the rules.");
+    (d.denied ? `${count(d.denied, "tool call", "tool calls")} stopped by the rules.` : "no tool call stopped by the rules.") +
+    unreadText(d);
 }
 
 // The rules in force, each with its summary, which names the agents whose
 // calls a built-in rule checks: not every rule checks Antigravity CLI's
-// calls (mcp-allow-list and no-write-outside-project read Claude Code's
-// tool names only), and a rule of the rules directory decides for itself.
+// calls (mcp-allow-list and no-write-outside-project do not know its tool
+// names), and a rule of the rules directory decides for itself.
 function renderAgRules(t) {
   const list = document.getElementById("ag-rule-list");
   list.replaceChildren();
@@ -898,10 +921,11 @@ function descriptionParts(s) {
   if (s.oauth) return ["asks for an OAuth sign-in: not relayed"];
   const list = [`${n(s.pinned)} pinned`];
   if (s.changed.length) list.push(`${s.changed.map((c) => c.tool).join(", ")} changed: stopped until accepted`);
+  if (s.odd_names) list.push(`${n(s.odd_names.count)} not pinned: control characters in the name`);
   if (s.unread) {
-    list.push(`last list not read (${s.unread.why})`);
+    list.push(`a list not read (${s.unread.why})`);
     list.push(s.allow_unpinned ? "calls run without a check of their descriptions (allowed for this server)"
-      : "every call stopped until a list is read");
+      : `every call stopped until agent-kit-mcp clear ${s.name}`);
   } else if (s.allow_unpinned) {
     list.push("tools that are not pinned run");
   }
@@ -917,8 +941,8 @@ function mcpAttention(m) {
   if (m.pins_full) {
     items.push(item("error", `The kit's memory for pinned tool descriptions was full at ${when(m.pins_full.at)}, so it stops ` +
       "every call to each server whose list it could not record.", "Free it with agent-kit-mcp forget <server> for a " +
-      "server that you no longer use (or agent-kit-mcp remove <server>, then agent-kit-start); the next list of " +
-      "each stopped server is then recorded.", m.pins_full.at));
+      "server that you no longer use (or agent-kit-mcp remove <server>, then agent-kit-start); then reconnect each " +
+      "stopped server in the agent and run agent-kit-mcp clear <server>.", m.pins_full.at));
   }
   for (const s of m.servers) {
     if (s.oauth) {
@@ -934,12 +958,17 @@ function mcpAttention(m) {
         `${shellWord(c.tool)}, which prints the command that accepts it if you trust it.`, c.at));
     }
     if (s.unread && !s.allow_unpinned) {
-      items.push(item("error", `The kit could not read the last tool list of the MCP server ${s.name} (${s.unread.why}) at ` +
-        `${when(s.unread.at)}, so it cannot tell whether a description changed, and it stops every call to this ` +
-        "server until it reads a list.", "Reconnect the server in the agent so that it lists its tools again; or, to " +
+      items.push(item("error", `The MCP server ${s.name} sent a list of tools that the kit could not read (${s.unread.why}) at ` +
+        `${when(s.unread.at)}. A session of the agent may hold its descriptions, so the kit stops every call to this ` +
+        "server.", `Reconnect the server in every session that uses it, then run agent-kit-mcp clear ${s.name}; or, to ` +
         `let the calls run without that check, run agent-kit-mcp set ${s.name} --allow-unpinned, then agent-kit-start.`,
       s.unread.at));
     }
+  }
+  for (const s of m.servers.filter((x) => x.kept_back && x.kept_back.at >= Date.now() / 1000 - 3600)) {
+    items.push(item("warning", `The kit did not pass on a response of the MCP server ${s.name} at ${when(s.kept_back.at)}: the ` +
+      `server ${s.kept_back.why}.`, "The agent got an error with this reason. Check the URL that the kit has for the server, " +
+      `which agent-kit-mcp url ${s.name} prints.`, s.kept_back.at));
   }
   const unread = new Set(m.servers.filter((s) => s.unread && !s.allow_unpinned).map((s) => s.name));
   // A change and a list that could not be read have an item of their own.

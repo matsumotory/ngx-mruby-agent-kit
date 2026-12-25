@@ -113,11 +113,30 @@ rm -rf "$CF"
 echo "== the check of what a pull request publishes (test/check_public_text.py)"
 python3 -I test/check_public_text_test.py
 
+echo "== the version of the plugins"
+# A change of what the plugins install needs a new version, or it does not
+# reach who has the plugin already (test/check_version.py). The base is the
+# commit that AGENT_KIT_TEST_BASE names (CI: the commit before the change),
+# or origin/main.
+python3 -I test/check_version_test.py
+if [ -n "${AGENT_KIT_TEST_BASE:-}" ]; then
+  python3 -I test/check_version.py "$AGENT_KIT_TEST_BASE"
+  echo "ok - the version of the plugins"
+elif git rev-parse -q --verify 'origin/main^{commit}' >/dev/null; then
+  python3 -I test/check_version.py origin/main
+  echo "ok - the version of the plugins"
+else
+  echo "skip - the version of the plugins: there is no origin/main to compare with; name the base in AGENT_KIT_TEST_BASE"
+fi
+
 echo "== settings: setup and undo of each agent"
 sh test/settings_test.sh
 
 echo "== the commands that post to the kit bypass a proxy of the environment"
 python3 -I test/noproxy_test.py
+
+echo "== the hook command passes on the kit's answers and no others"
+python3 -I test/hook_command_test.py
 
 echo "== MCP servers: setup and undo of each agent"
 sh test/mcp_settings_test.sh
@@ -231,7 +250,7 @@ printf '%s\n' "$AGENT_KIT_CONTROL_TOKEN" "$AGENT_KIT_HOOK_TOKEN" "$AGENT_KIT_TES
 # allowed, and thresholds of the day and of the plan usage that
 # test/companion_test.py reaches.
 AGENT_KIT_RULES=no-push-to-main,mcp-allow-list,no-write-outside-project
-AGENT_KIT_MCP_ALLOW=docs,tracker__read_issue
+AGENT_KIT_MCP_ALLOW=docs,tracker__read_issue,plugin_p_db,claude_ai_Docs_Team
 AGENT_KIT_DAY_WARN_TOKENS=5000
 AGENT_KIT_DAY_STOP_COST_USD=0.5
 AGENT_KIT_PLAN_WARN_PERCENT=70

@@ -22,4 +22,10 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+          # The commit and its parents: the first parent is the base of a
+          # pull request's merge commit, and the commit before on main.
+          fetch-depth: 2
       - run: sh test/run.sh
+        env:
+          # test/check_version.py compares the plugins' version with it.
+          AGENT_KIT_TEST_BASE: HEAD^1
