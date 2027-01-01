@@ -73,6 +73,28 @@ else
   cat "$CF/out"; rm -rf "$CF"; echo "not ok - check_files finds bytecode and a home path in a binary file"; exit 1
 fi
 rm -rf "$CF"
+# The check names each job that a draft skips under the name of a required
+# check, in the ways that a workflow can write it, and passes the others.
+CF=$(mktemp -d "${TMPDIR:-/tmp}/agent-kit-check-files.XXXXXX")
+mkdir -p "$CF/.github/workflows"
+{
+  printf 'jobs:\n'
+  printf '  good:\n    name: ${{ github.event.pull_request.draft && %s || %s }} # two names\n' "'good-draft'" "'good'"
+  printf '    if: github.event.pull_request.draft == false\n'
+  printf '  always:\n    runs-on: ubuntu-24.04\n'
+  printf '  same:\n    name: ${{ github.event.pull_request.draft && %s || %s }}\n' "'same'" "'same'"
+  printf '    if: github.event.pull_request.draft == false\n'
+  printf '  folded: # a comment\n# another\n\n    if: >-\n      !github.event.pull_request.draft\n'
+  printf '  last:\n    runs-on: ubuntu-24.04\n    if: github.event.pull_request.draft != true'
+} > "$CF/.github/workflows/w.yml"
+( cd "$CF" && git init -q && git add .github && python3 -I "$ROOT/test/check_files.py" ) > "$CF/out" 2>&1 && cf=0 || cf=$?
+if [ "$cf" -ne 0 ] && [ "$(grep -c 'w.yml: the job ' "$CF/out" || true)" -eq 3 ] \
+    && grep -q "the job same is" "$CF/out" && grep -q "the job folded is" "$CF/out" && grep -q "the job last is" "$CF/out"; then
+  echo "ok - check_files finds a job that a draft skips under the name of a required check"
+else
+  cat "$CF/out"; rm -rf "$CF"; echo "not ok - check_files finds a job that a draft skips under the name of a required check"; exit 1
+fi
+rm -rf "$CF"
 # The check finds values in the forms of the providers' keys and tokens,
 # and in the forms that the tests make (a prefix followed by random hex),
 # names each line once without the value, and passes lines that name

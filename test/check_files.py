@@ -13,6 +13,9 @@
   run. A prefix alone, as the documents and the proxy's code name it
   (sk-ant-oat, sk-), is not a value. A finding names the file and the line,
   never the value.
+- A workflow's job whose condition reads pull_request.draft has another
+  name in a draft than its id, which is the name that a required check has.
+  GitHub counts a skipped job as a pass of a required check.
 
 Run from the root of the checkout: python3 -I test/check_files.py
 """
@@ -35,6 +38,10 @@ errors = []
 link = re.compile(r"\]\(([^)\s]+)\)")
 home = re.compile(r"/(Users|home)/[A-Za-z0-9._-]+/")
 home_bytes = re.compile(rb"/(Users|home)/[A-Za-z0-9._-]+/")
+job = re.compile(r"^  ([A-Za-z0-9_-]+):[^\n]*\n((?:    .*\n)+)", re.M)
+job_if = re.compile(r"^    if:.*(?:\n {5,}.*)*", re.M)
+draft_name = re.compile(
+    r"^    name: \$\{\{ github\.event\.pull_request\.draft && '([^']+)' \|\| '([^']+)' \}\}(?: +#.*)?$", re.M)
 # The forms of the providers' keys and tokens, and the forms that the tests
 # make at run time, are listed once, in CREDENTIALS of
 # test/check_public_text.py, which reads the text that a pull request
@@ -65,6 +72,16 @@ for p in tracked:
         continue
     if p != "test/check_files.py" and home.search(text):
         errors.append(f"{p}: contains a local home directory path")
+    if p.startswith(".github/workflows/"):
+        lines = [s.rstrip() for s in text.splitlines()]
+        lines = [s for s in lines if s and not s.lstrip().startswith("#")]
+        for name, body in job.findall(("\n".join(lines) + "\n").split("\njobs:", 1)[-1]):
+            condition = job_if.search(body)
+            if not condition or "pull_request.draft" not in condition.group():
+                continue
+            m = draft_name.search(body)
+            if not m or m.group(1) == name or m.group(2) != name:
+                errors.append(f"{p}: the job {name} is skipped in a draft and needs another name there")
     if not p.endswith(".md"):
         continue
     base = p.rsplit("/", 1)[0] if "/" in p else ""
