@@ -396,16 +396,31 @@ class CommandTest(Case):
         result = run([self.base, "HEAD"], self.repo)
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
 
-    def test_merge_commits_are_skipped(self):
+    def test_merge_commits_of_the_branch_are_read(self):
+        # A branch that took in main: the message of its own merge goes to
+        # main with the pull request and is read; the commits and the merges
+        # that are on main already are not.
+        main = self.git("rev-parse", "--abbrev-ref", "HEAD").strip()
         self.git("checkout", "-q", "-b", "topic")
         self.write("docs/a.md", "a\n")
         self.commit("docs: a")
-        self.git("checkout", "-q", "-")
-        self.write("docs/b.md", "b\n")
-        self.commit("docs: b")
-        self.git("merge", "-q", "--no-ff", "-m", j("merge on this ", "Mac"), "topic")
-        result = run([self.base, "HEAD"], self.repo)
+        self.git("checkout", "-q", "-b", "other", main)
+        self.write("docs/b.md", j("The ", "owner", " decided this.\n"))
+        self.commit(j("docs: b, on this ", "Mac"))
+        self.git("checkout", "-q", main)
+        self.git("merge", "-q", "--no-ff", "-m", j("other, on this ", "Mac"), "other")
+        self.git("checkout", "-q", "topic")
+        self.git("merge", "-q", "--no-ff", "-m", "Merge branch 'main' into topic", main)
+        result = run([main, "topic"], self.repo)
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn("(added lines: 1, commit messages: 2,", result.stderr, result.stderr)
+        self.git("commit", "-q", "--amend", "-m", j("merge on this ", "Mac"))
+        merge = self.git("rev-parse", "HEAD").strip()
+        result = run([main, "topic"], self.repo)
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        self.assertEqual(result.stdout.splitlines(), [
+            "the message of commit %s, line 1: developer's machine: %s"
+            % (merge[:12], cpt.FIX_MACHINE)], result.stdout)
 
     def test_all(self):
         self.write("docs/a.md", j("The ", "owner", " decided this.\n"))
