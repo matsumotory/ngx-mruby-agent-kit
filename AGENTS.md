@@ -235,13 +235,21 @@ deletion.
   command is under "Build and test"); the `public-text` workflow runs it
   on every pull request that is ready for review, and again when the
   title or the description is edited. A finding is fixed by rewriting the
-  line: no marker or setting turns a finding off. The check finds the
-  forms of these kinds of information, not every case of them: what it
-  does not report is still left out. It reads the lines that the head adds
-  since the merge base, and the message of every commit of the branch,
-  merges included. It does not read a line that one commit adds and a
-  later one removes, which the merge commit takes to `main` all the same:
-  read `git log -p --cc origin/main..HEAD` for those before the merge.
+  line in a new commit: no marker or setting turns a finding off. The
+  check finds the forms of these kinds of information, not every case of
+  them: what it does not report is still left out.
+- The check reads the lines that the head adds since the merge base, and,
+  of every commit of the branch, merges included, the message and the lines
+  that the commit adds, because the merge commit takes all of them to
+  `main`. Of a merge it reads the lines that no parent has. A line that one
+  commit adds and a later one removes is printed with its commit. A secret
+  there fails the check: revoke it first, then ask the repository's owner
+  what to do with the commit, without quoting the value. A line of another
+  kind there does not fail it, since a new commit has repaired the head:
+  name the commit in the pull request. A finding in the message of a commit
+  fails it, and no new commit changes a message: ask the owner too. Run the
+  check before the first push, when nothing is public yet. Commits are
+  rewritten only with the permission of the repository's owner.
 
 A possible vulnerability is reported and fixed in private
 ([SECURITY.md](SECURITY.md)): nothing of it goes into an issue, a pull
@@ -266,10 +274,10 @@ description of the pull request (`.github/workflows/public-text.yml`). Run
 both before you mark a pull request ready, and quote their last lines in
 the pull request. The last line of the second, on stderr, says what it
 read, so that the quote shows whether the title and the description were
-checked: `check_public_text: no findings (added lines: 412, commit
-messages: 3, title: read, description: read)`. A check that cannot run on
-your machine is named in the pull request with the reason; it is not left
-to CI to find.
+checked: `check_public_text: no findings (added lines: 412, lines of the
+commits: 430, commit messages: 3, title: read, description: read)`. A
+check that cannot run on your machine is named in the pull request with
+the reason; it is not left to CI to find.
 
 A test that writes an agent's settings (Claude Code's, Codex's, the
 kit's state) points `HOME`, `CLAUDE_CONFIG_DIR`, `CODEX_HOME` and every

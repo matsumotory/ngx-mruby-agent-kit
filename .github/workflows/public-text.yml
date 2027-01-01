@@ -1,6 +1,6 @@
 # Checks what a pull request publishes against "What public records hold"
-# in AGENTS.md: the lines that it adds, the messages of its commits, and
-# its title and description (test/check_public_text.py). The author runs
+# in AGENTS.md: the lines that it adds, the lines and the message of each of
+# its commits, and its title and description (test/check_public_text.py). The author runs
 # the same command before marking the pull request ready; the run here
 # also covers the title and the description, which live on GitHub and
 # change when they are edited.
