@@ -258,24 +258,6 @@ figures of "Today", and the rest), system fonts, no frame around a part,
 the reading order from the order of the sections and the space between
 them, and red only on the word "Error:".
 
-### What these principles changed on the page
-
-| Principle | Before | Now |
-|---|---|---|
-| 9 (WCAG 2.2.2) | The page read its values every 5 seconds with no way to stop it | A button stops and resumes the reload, "Read now" reads once, and the choice survives a reload of the page |
-| 9 | The time of the values followed a sentence about the page | The time opens the line under the title, and the line says "old" after 10 seconds without new values |
-| 10 | Nothing said how many items need attention; the figures turned grey when the proxy did not answer | The count opens the line under the title, the page's title and a status region; the figures keep their color, and the line says from when they are |
-| 1, 2 | An item of "Needs attention" was one sentence without a state word; red marked words in the day's line, the tables, the counts of stopped calls and the records | Each item starts with "Error:" (red) or "Warning:" (bold), with what to do on its own line; errors first, then the newest; no other red |
-| 1 | A provider's 401 or 403 was marked, its other statuses were not told apart; each stopped tool call of the last hour was its own item | A provider's status below 500 is an error, with advice that names spend limits and billing; a 5xx is a warning. Recent stops of one rule and tool (or server, tool and reason) are one item with their count |
-| 3 | The time columns gave each cell its own unit ("900 ms", "1.4 s", "1 min 24 s") | One unit per column, milliseconds, named in the header |
-| 8 | Each reading closed an opened session id and sent the keyboard focus to the top of the page | An opened `<details>` stays open and the focused summary keeps the focus |
-| 11 | "Today" was one or two sentences full of figures | Two figures per track, four on the page, each with what it is compared to and a bar from 0 to a limit under its comparison; the other counts of the day in one line under them; each "Today" names the span of its day |
-| 12 | The stopped tool calls of the telemetry were listed as the API gave them, up to 20 | The ten newest of each list, with a line that says how many of the records that `/api/summary` returned are listed and that it returns the 20 newest at most |
-| 13 | Empty cells held "-"; the first cell of a row was a data cell | Empty cells say "none", "not reported" or "not recorded"; the first cell is a row header |
-| 14 | The page did not say where its values are as JSON | The notes link to `/api/summary` |
-| 15 | On a narrow screen, each list sized its names to its own longest name, so the values started at a different place in each list | One width for the names of every list; the values start at one edge |
-| 1 (reading order) | On a narrow screen, the one-line list of sessions came before today's figures | Today's figures come first, then the sessions |
-
 ## Principles not adopted
 
 - **Charts.** A chart needs a data table beside it to be accessible
