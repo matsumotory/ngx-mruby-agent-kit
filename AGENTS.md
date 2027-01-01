@@ -189,8 +189,9 @@ pull request lists the pages that it read, with the date.
   as new commits. Once something is committed, do not tidy it up with an
   amend, a rebase, a reset or a force push, not even before the push. The
   only reason to rewrite history is content that must not be seen outside,
-  such as a secret. Ask the repository's owner first, and do not describe
-  the removed content in public.
+  such as a secret, or anything else that "What public records hold"
+  leaves out. Ask the repository's owner first, and do not describe the
+  removed content in public.
 - Commit messages: the subject says what changed. The body says what
   changed, why, and what was checked. The pull request's description says
   the same, so that the merge commit keeps it for the whole change. Commits
