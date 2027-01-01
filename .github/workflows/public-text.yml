@@ -30,6 +30,12 @@ defaults:
 
 jobs:
   check:
+    # The name that main's ruleset requires is "check". GitHub counts a
+    # skipped job as a pass of a required check, so a draft's run must not
+    # carry that name: the pull request could be merged without the check
+    # right after it is marked ready. GitHub shows the name of a skipped job
+    # as the text of this expression.
+    name: ${{ github.event.pull_request.draft && 'check-draft' || 'check' }}
     if: github.event.pull_request.draft == false
     runs-on: ubuntu-24.04
     timeout-minutes: 10
