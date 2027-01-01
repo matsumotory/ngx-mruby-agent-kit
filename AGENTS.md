@@ -241,7 +241,7 @@ deletion.
   since the merge base, and the message of every commit of the branch,
   merges included. It does not read a line that one commit adds and a
   later one removes, which the merge commit takes to `main` all the same:
-  read `git log -p origin/main..HEAD` for those before the merge.
+  read `git log -p --cc origin/main..HEAD` for those before the merge.
 
 A possible vulnerability is reported and fixed in private
 ([SECURITY.md](SECURITY.md)): nothing of it goes into an issue, a pull
