@@ -138,7 +138,8 @@ pull request lists the pages that it read, with the date.
 - Every pull request is reviewed by an agent or a person that did not
   write it. The reviewer posts the findings on the pull request, split into
   "must fix" (blocks the merge) and "should fix".
-- A pull request is merged, by squash, when all of these hold:
+- A pull request is merged, with a merge commit (`gh pr merge --merge`),
+  when all of these hold:
   1. the change is inside the agreed scope: the proposal in ngx_mruby, an
      issue of this repository, or a fix of a defect with its evidence;
   2. the review is recorded on the pull request and no "must fix" item is
@@ -153,8 +154,19 @@ pull request lists the pages that it read, with the date.
      records hold" leaves out.
   When a condition cannot be met, the pull request says which condition
   and why, and the repository's owner is asked instead of merging. The
-  commit on `main` takes the pull request's title as its subject and its
+  merge commit takes the pull request's title as its subject and its
   description as its body.
+- Squash and rebase are not used. A squash makes one commit of the branch:
+  `main` then shows the change as if it had been written at once, and
+  `git log` does not have the reasons of its steps, their order, or what
+  was tried and dropped. A rebase gives the commits new hashes, so the
+  head that was reviewed and checked is not in the history of `main`. To
+  read `main` by pull request, or in a script, use
+  `git log --first-parent`. To search for the commit that broke something
+  without stopping at a step that was never checked by itself, start with
+  `git bisect start --first-parent`. `git revert -m 1 <merge commit>`
+  takes back a whole pull request; to merge that branch again later,
+  revert that revert first.
 - A pull request that changes what the plugins install raises `version`,
   in the form X.Y.Z, in the three manifests (`.claude-plugin/plugin.json`,
   `.codex-plugin/plugin.json` and `.antigravity-plugin/plugin.json`), to
@@ -169,8 +181,10 @@ pull request lists the pages that it read, with the date.
   it is missing.
 - Commit messages: the subject says what changed. The body says what
   changed, why, and what was checked. The pull request's description says
-  the same, so that the squashed commit keeps it. Commits that a workflow
-  makes by itself are outside this rule.
+  the same, so that the merge commit keeps it for the whole change. Every
+  commit of the branch goes to `main`, so each one holds a change that one
+  reason explains. Commits that a workflow makes by itself are outside
+  this rule.
 - Commits, pull requests and files hold only what "What public records
   hold" allows.
 
@@ -223,7 +237,11 @@ deletion.
   title or the description is edited. A finding is fixed by rewriting the
   line: no marker or setting turns a finding off. The check finds the
   forms of these kinds of information, not every case of them: what it
-  does not report is still left out.
+  does not report is still left out. It reads the lines that the head adds
+  since the merge base, and the message of every commit of the branch,
+  merges included. It does not read a line that one commit adds and a
+  later one removes, which the merge commit takes to `main` all the same:
+  read `git log -p origin/main..HEAD` for those before the merge.
 
 A possible vulnerability is reported and fixed in private
 ([SECURITY.md](SECURITY.md)): nothing of it goes into an issue, a pull
