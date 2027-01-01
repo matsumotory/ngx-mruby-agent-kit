@@ -346,7 +346,7 @@ class CommandTest(Case):
         self.assertFalse(R in out + result.stderr, "the output holds the made value")
         self.assertEqual(len(out.splitlines()), 4, hide(out))
         self.assertEqual(result.stderr.splitlines()[-1],
-                         "check_public_text: 4 finding(s) (added lines: 4, lines of the commits: 4, "
+                         "check_public_text: 3 finding(s) (added lines: 4, lines of the commits: 4, "
                          "commit messages: 1, "
                          "title: not given, description: read). Rewrite each line as "
                          "\"What public records hold\" in AGENTS.md says.", hide(result.stderr))
@@ -422,10 +422,40 @@ class CommandTest(Case):
         self.git("commit", "-q", "--amend", "-m", j("merge on this ", "Mac"))
         merge = self.git("rev-parse", "HEAD").strip()
         result = run([main, "topic"], self.repo)
-        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertEqual(result.stdout.splitlines(), [
             "the message of commit %s, line 1: developer's machine: %s"
-            % (merge[:12], cpt.FIX_MACHINE)], result.stdout)
+            % (merge[:12], cpt.FIX_KEPT_MESSAGE)], result.stdout)
+
+    def test_message_that_no_commit_can_change(self):
+        # A later commit does not change a message, so a check that failed
+        # here could pass again only after a rewrite of the branch.
+        self.write("docs/a.md", "a\n")
+        self.commit(j("docs: a\n\nWritten in Docker ", "Desktop"))
+        first = self.git("rev-parse", "HEAD").strip()
+        self.write("docs/b.md", "b\n")
+        self.commit("docs: b")
+        result = run([self.base, "HEAD"], self.repo)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertEqual(result.stdout.splitlines(), [
+            "the message of commit %s, line 3: developer's machine: %s"
+            % (first[:12], cpt.FIX_KEPT_MESSAGE)], result.stdout)
+        self.assertIn(cpt.ADVICE, result.stderr, result.stderr)
+
+    def test_secret_in_a_message(self):
+        # It has to be revoked, and no commit does that.
+        self.write("docs/a.md", "a\n")
+        self.commit("docs: a\n\nkey %s\n" % j("sk", "-ant-", "api03-", R))
+        first = self.git("rev-parse", "HEAD").strip()
+        self.write("docs/b.md", "b\n")
+        self.commit("docs: b")
+        result = run([self.base, "HEAD"], self.repo)
+        self.assertEqual(result.returncode, 1, hide(result.stdout + result.stderr))
+        self.assertEqual(result.stdout.splitlines(), [
+            "the message of commit %s, line 3: secret: %s"
+            % (first[:12], cpt.FIX_MESSAGE_SECRET)], hide(result.stdout))
+        self.assertIn(cpt.ADVICE, result.stderr, hide(result.stderr))
+        self.assertFalse(R in result.stdout + result.stderr, "the output holds the made value")
 
     def test_secret_that_a_later_commit_removes(self):
         # The merge takes both commits to main, so the head is not enough.
@@ -462,7 +492,7 @@ class CommandTest(Case):
             result.stdout)
         self.assertIn(cpt.ADVICE, result.stderr, result.stderr)
         self.assertEqual(result.stderr.splitlines()[-1],
-                         "check_public_text: no findings, 1 line(s) kept by earlier commits "
+                         "check_public_text: no findings, 1 line(s) that only a commit holds "
                          "(added lines: 1, lines of the commits: 2, commit messages: 2, "
                          "title: not given, description: not given)", result.stderr)
 

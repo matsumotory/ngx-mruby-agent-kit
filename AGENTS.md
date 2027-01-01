@@ -242,14 +242,15 @@ deletion.
   of every commit of the branch, merges included, the message and the lines
   that the commit adds, because the merge commit takes all of them to
   `main`. Of a merge it reads the lines that no parent has. A line that one
-  commit adds and a later one removes is printed with its commit. A secret
-  there fails the check: revoke it first, then ask the repository's owner
-  what to do with the commit, without quoting the value. A line of another
-  kind there does not fail it, since a new commit has repaired the head:
-  name the commit in the pull request. A finding in the message of a commit
-  fails it, and no new commit changes a message: ask the owner too. Run the
-  check before the first push, when nothing is public yet. Commits are
-  rewritten only with the permission of the repository's owner.
+  commit adds and a later one removes, and a line of a commit's message, are
+  printed with the commit, and no new commit takes them away. A secret there
+  fails the check: revoke it first, then ask the repository's owner what to
+  do with the commit, without quoting the value. A line of another kind
+  there does not fail it, because a check that stayed red would ask for a
+  rewrite of the branch: name the commit in the pull request, without
+  quoting the line. Run the check before the first push, when nothing is
+  public yet. Commits are rewritten only with the permission of the
+  repository's owner.
 
 A possible vulnerability is reported and fixed in private
 ([SECURITY.md](SECURITY.md)): nothing of it goes into an issue, a pull

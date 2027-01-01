@@ -39,12 +39,12 @@ For each finding it prints the place, the kind and how to rewrite it, never
 the matched text, and it exits with 1. It exits with 0 when it finds
 nothing, and with 2 on a usage or git error.
 
-A line that only an earlier commit adds, and HEAD no longer, is printed
-with its commit. A secret there is a finding: it has to be revoked, and
-deleting the line revokes nothing. A line of the other kinds there does
-not change the exit status: the head is repaired by a new commit, and a
-check that stayed red would ask for a rewrite of the history, which only
-the repository's owner permits.
+A line that only an earlier commit adds, and HEAD no longer, and a line of
+the message of a commit are printed with the commit. A secret there is a
+finding: it has to be revoked, and a new commit revokes nothing. A line of
+the other kinds there does not change the exit status: no new commit takes
+it away, and a check that stayed red would ask for a rewrite of the
+history, which only the repository's owner permits.
 
 The last line, on stderr, says what it read, so that a pull request can
 quote it:
@@ -128,6 +128,12 @@ FIX_KEPT_SECRET = ("the head does not add this line, but the merge takes the "
 FIX_KEPT = ("the head does not add this line, but the merge takes the commit "
             "to the base branch: name the commit in the pull request, without "
             "quoting the line")
+# For the message of a commit, which no later commit changes.
+FIX_MESSAGE_SECRET = ("revoke the value, then ask the repository's owner what "
+                      "to do with the commit: no new commit changes its message")
+FIX_KEPT_MESSAGE = ("no new commit changes this message, and the merge takes "
+                    "it to the base branch: name the commit in the pull "
+                    "request, without quoting the line")
 ADVICE = ("check_public_text: a new commit does not take a line or a message "
           "out of the commit that holds it, and the merge takes every commit "
           "of the branch to the base branch. Revoke a secret first: a branch "
@@ -402,15 +408,21 @@ def scan_commit_lines(root, base, head, at_head, out, kept):
     return read
 
 
-def scan_commit_messages(root, base, head, out):
-    """Returns the number of messages read. A message holds no NUL."""
+def scan_commit_messages(root, base, head, out, kept):
+    """A secret goes to out, and a line of another kind to kept. Returns the
+    number of messages read. A message holds no NUL."""
     log = git(root, "log", "-z", "--no-patch", "--no-show-signature",
               "--format=%H%n%B", "%s..%s" % (base, head), "--")
     messages = [m for m in log.decode("utf-8", "replace").split("\0") if m]
     for message in messages:
         commit, _, text = message.partition("\n")
-        scan_text(text, "the message of commit %s" % commit[:12],
-                  STAGE1 + STAGE2, out)
+        for number, line in enumerate(text.splitlines(), 1):
+            for kind, _ in scan_line(line, STAGE1 + STAGE2):
+                place = "the message of commit %s, line %d: %s" % (commit[:12], number, kind)
+                if kind == SECRET_KIND:
+                    out.append("%s: %s" % (place, FIX_MESSAGE_SECRET))
+                else:
+                    kept.append("%s: %s" % (place, FIX_KEPT_MESSAGE))
     return len(messages)
 
 
@@ -470,7 +482,8 @@ def main(argv=None):
 
     root = git(os.getcwd(), "rev-parse", "--show-toplevel").decode().strip()
     out = []
-    # The lines that only an earlier commit adds, other than secrets.
+    # The lines that only a commit holds, in its message or because a later
+    # commit removes them, other than secrets.
     kept = []
     # Whether a commit holds what was found, and not only the title or the
     # description, which an edit changes.
@@ -489,7 +502,8 @@ def main(argv=None):
         read.append("added lines: %d" % lines)
         read.append("lines of the commits: %d" % scan_commit_lines(
             root, args.base, args.head, at_head, out, kept))
-        read.append("commit messages: %d" % scan_commit_messages(root, args.base, args.head, out))
+        read.append("commit messages: %d" % scan_commit_messages(
+            root, args.base, args.head, out, kept))
         in_commits = bool(out or kept)
     if args.title_file:
         scan_file(args.title_file, "the title of the pull request", out)
@@ -511,7 +525,7 @@ def main(argv=None):
               % (len(out), ", ".join(read)), file=sys.stderr)
         return 1
     print("check_public_text: no findings%s (%s)" % (
-        ", %d line(s) kept by earlier commits" % len(kept) if kept else "",
+        ", %d line(s) that only a commit holds" % len(kept) if kept else "",
         ", ".join(read)), file=sys.stderr)
     return 0
 
