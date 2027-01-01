@@ -10,8 +10,9 @@ With BASE and HEAD, it reads:
 
 - the lines that HEAD adds since its merge base with BASE, outside binary
   files, with the patterns of stage 1;
-- the messages of the commits of BASE..HEAD that are not merges, with the
-  patterns of stages 1 and 2;
+- the messages of the commits of BASE..HEAD, those of merges included,
+  with the patterns of stages 1 and 2: the merge commit of a pull request
+  takes every commit of its branch to main;
 - the title and the body of the pull request, from the files given, or
   from the event payload of GitHub Actions (--event-file), with the
   patterns of stages 1 and 2.
@@ -333,7 +334,7 @@ def scan_added_lines(root, base, head, out):
 
 
 def scan_commit_messages(root, base, head, out):
-    commits = git(root, "rev-list", "--no-merges", "%s..%s" % (base, head)).decode().split()
+    commits = git(root, "rev-list", "%s..%s" % (base, head)).decode().split()
     for commit in commits:
         message = git(root, "log", "-1", "--format=%B", commit).decode("utf-8", "replace")
         scan_text(message, "the message of commit %s" % commit[:12],
