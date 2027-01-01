@@ -179,12 +179,19 @@ pull request lists the pages that it read, with the date.
   it installed until the version changes, so without a new one a fix does
   not reach who has the plugin already. `test/check_version.py` fails when
   it is missing.
-- Put into one pull request, and into one commit, only changes that share
-  one reason and can be reverted on their own. Keep code together with its
-  tests and the documentation of the change, and keep together changes
-  that do not work apart. Make one improvement at a time, and write what
-  it was expected to change and what happened when it ran. The number of
-  pull requests is not a goal.
+- A pull request contains changes for only one purpose. Write the purpose
+  as one sentence that says for whom something changes, and how. A change
+  that works without the rest and is useful on its own goes into its own
+  pull request, even when it touches the same part of the dashboard or was
+  found in the same inspection. Each improvement gets its own pull request
+  too, whose body describes the effect that was expected and the result
+  that was observed when it ran. Code, the tests that check it and the
+  documentation that explains it go into the same pull request, and so do
+  changes that do not work apart and fixes for problems that the pull
+  request itself caused. The number of lines does not decide this, and the
+  number of pull requests is not a goal. A review first checks that the
+  pull request has only one purpose. Give each commit one reason, and
+  commit when something works and when an attempt fails.
 - Commits and pull requests record what was done, in the order it was
   done. For an approach that was tried and dropped, the body says what was
   tried, what happened and why it was dropped. Changes and fixes go on top
