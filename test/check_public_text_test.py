@@ -348,8 +348,8 @@ class CommandTest(Case):
         self.assertEqual(result.stderr.splitlines()[-1],
                          "check_public_text: 3 finding(s) (added lines: 4, lines of the commits: 4, "
                          "commit messages: 1, "
-                         "title: not given, description: read). Rewrite each line as "
-                         "\"What public records hold\" in AGENTS.md says.", hide(result.stderr))
+                         "title: not given, description: read). Do what each line says; "
+                         "the rules are in \"What public records hold\" in AGENTS.md.", hide(result.stderr))
 
     def test_added_line_that_starts_with_two_plus_signs(self):
         # In a hunk, "+++ " is an added line, not the header of a file.

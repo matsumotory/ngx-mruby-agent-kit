@@ -248,9 +248,10 @@ deletion.
   command is under "Build and test"); the `public-text` workflow runs it
   on every pull request that is ready for review, and again when the
   title or the description is edited. A finding is fixed by rewriting the
-  line in a new commit: no marker or setting turns a finding off. The
-  check finds the forms of these kinds of information, not every case of
-  them: what it does not report is still left out.
+  line in a new commit, except for what only a commit holds (the next
+  item): no marker or setting turns a finding off. The check finds the
+  forms of these kinds of information, not every case of them: what it does
+  not report is still left out.
 - The check reads the lines that the head adds since the merge base, and,
   of every commit of the branch, merges included, the message and the lines
   that the commit adds, because the merge commit takes all of them to
@@ -261,9 +262,10 @@ deletion.
   do with the commit, without quoting the value. A line of another kind
   there does not fail it, because a check that stayed red would ask for a
   rewrite of the branch: name the commit in the pull request, without
-  quoting the line. Run the check before the first push, when nothing is
-  public yet. Commits are rewritten only with the permission of the
-  repository's owner.
+  quoting the line, and ask the owner before the merge, as for every
+  condition of the merge that cannot be met (the sixth one here). Run the
+  check before the first push, when nothing is public yet. Commits are
+  rewritten only with the permission of the repository's owner.
 
 A possible vulnerability is reported and fixed in private
 ([SECURITY.md](SECURITY.md)): nothing of it goes into an issue, a pull

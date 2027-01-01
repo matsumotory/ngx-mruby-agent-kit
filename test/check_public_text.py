@@ -52,7 +52,7 @@ quote it:
     check_public_text: no findings (added lines: 412, lines of the commits: 430, commit messages: 3, title: read, description: read)
 
 There is no marker or setting that turns a finding off: a finding is fixed
-by rewriting the text, in a new commit.
+by rewriting the text, in a new commit, except for what only a commit holds.
 
 Only the standard library of Python 3 is used. test/check_files.py reads
 the tracked files with the forms of CREDENTIALS below.
@@ -520,8 +520,8 @@ def main(argv=None):
     if in_commits:
         print(ADVICE, file=sys.stderr)
     if out:
-        print("check_public_text: %d finding(s) (%s). Rewrite each line as "
-              "\"What public records hold\" in AGENTS.md says."
+        print("check_public_text: %d finding(s) (%s). Do what each line says; "
+              "the rules are in \"What public records hold\" in AGENTS.md."
               % (len(out), ", ".join(read)), file=sys.stderr)
         return 1
     print("check_public_text: no findings%s (%s)" % (
