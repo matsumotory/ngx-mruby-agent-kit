@@ -179,12 +179,25 @@ pull request lists the pages that it read, with the date.
   it installed until the version changes, so without a new one a fix does
   not reach who has the plugin already. `test/check_version.py` fails when
   it is missing.
+- Put into one pull request, and into one commit, only changes that share
+  one reason and can be reverted on their own. Keep code together with its
+  tests and the documentation of the change, and keep together changes
+  that do not work apart. Make one improvement at a time, and write what
+  it was expected to change and what happened when it ran. The number of
+  pull requests is not a goal.
+- Commits and pull requests record what was done, in the order it was
+  done. For an approach that was tried and dropped, the body says what was
+  tried, what happened and why it was dropped. Changes and fixes go on top
+  as new commits. Once something is committed, do not tidy it up with an
+  amend, a rebase, a reset or a force push, not even before the push. The
+  only reason to rewrite history is content that must not be seen outside,
+  such as a secret, or anything else that "What public records hold"
+  leaves out. Discuss with the repository's owner first whether it is right
+  to do so, and do not describe the removed content in public.
 - Commit messages: the subject says what changed. The body says what
   changed, why, and what was checked. The pull request's description says
-  the same, so that the merge commit keeps it for the whole change. Every
-  commit of the branch goes to `main`, so each one holds a change that one
-  reason explains. Commits that a workflow makes by itself are outside
-  this rule.
+  the same, so that the merge commit keeps it for the whole change. Commits
+  that a workflow makes by itself are outside this rule.
 - Commits, pull requests and files hold only what "What public records
   hold" allows.
 
