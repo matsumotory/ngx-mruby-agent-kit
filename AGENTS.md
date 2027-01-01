@@ -125,6 +125,14 @@ than has been checked. A change that names a provider's API or client
 checks the provider's published terms and brand rules first, and its
 pull request lists the pages that it read, with the date.
 
+## What the documents hold
+
+Keep four kinds of documents: what the kit does now, proposals, finished
+proposals, and the results and sources of evaluations. Write the present
+behavior and the reason for it in a sentence or two. Leave out how the work
+went, what something was before, and the numbers of pull requests and
+issues; commits and pull requests keep those.
+
 ## Branches and pull requests
 
 - Never push to `main`. Every change goes through a pull request from a
